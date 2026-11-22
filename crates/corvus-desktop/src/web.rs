@@ -202,6 +202,8 @@ struct StudioStateSnapshot {
     health: Option<corvus_core::HealthStatus>,
     sessions: Vec<corvus_core::SessionSummary>,
     workspace_root: String,
+    workspace_is_git: bool,
+    git_subrepos: Vec<String>,
     initial_file: Option<String>,
     file_tree: Vec<FileTreeEntry>,
     settings: DesktopSettings,
@@ -309,6 +311,49 @@ fn list_direct_children(dir: &Path, max_entries: usize) -> Result<Vec<FileTreeEn
     });
     entries.truncate(max_entries);
     Ok(entries)
+}
+
+fn is_inside_git_repo(dir: &Path) -> bool {
+    dir.ancestors().any(|anc| anc.join(".git").exists())
+}
+
+fn detect_git_subrepos(dir: &Path) -> Vec<String> {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut subrepos = Vec::new();
+    for item in rd.flatten() {
+        let name = item.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') || should_skip_tree_entry(&name) {
+            continue;
+        }
+        let path = item.path();
+        if path.is_dir() && path.join(".git").exists() {
+            subrepos.push(name);
+        }
+    }
+    subrepos.sort_by_key(|a| a.to_ascii_lowercase());
+    subrepos.truncate(8);
+    subrepos
+}
+
+fn validate_git_repo_for_agent(repo_path: &Path) -> Result<()> {
+    if is_inside_git_repo(repo_path) {
+        return Ok(());
+    }
+    let subrepos = detect_git_subrepos(repo_path);
+    if subrepos.is_empty() {
+        bail!(
+            "La carpeta '{}' no es un repositorio Git. Corvus ejecuta las sesiones agénticas en Git worktrees aislados con checkpoints Zero-Trust: abre una carpeta que contenga un repositorio Git (o inicializa uno desde 'Nuevo Workspace').",
+            repo_path.display()
+        );
+    }
+    bail!(
+        "La carpeta '{}' no es un repositorio Git, aunque contiene subproyectos con Git. Corvus ejecuta las sesiones agénticas sobre Git worktrees aislados con checkpoints Zero-Trust.\n\nRepositorios Git detectados dentro de esta carpeta: {}.\n\nUsa 'Abrir carpeta' (o abre directamente `corvus desktop {}`) para trabajar con el agente sobre uno de esos proyectos.",
+        repo_path.display(),
+        subrepos.join(", "),
+        repo_path.join(&subrepos[0]).display()
+    );
 }
 
 /// Inicia el servidor HTTP/REST de Corvus Studio y devuelve la dirección real, el token activo y el `JoinHandle`.
@@ -1103,6 +1148,12 @@ async fn handle_api_state(
         (Vec::new(), Vec::new(), None, Vec::new())
     };
 
+    let workspace_is_git = is_inside_git_repo(&workspace_root);
+    let git_subrepos = if workspace_is_git {
+        Vec::new()
+    } else {
+        detect_git_subrepos(&workspace_root)
+    };
     let file_tree = list_direct_children(&workspace_root, 240).unwrap_or_default();
     let initial_file = ctx
         .initial_file
@@ -1118,6 +1169,8 @@ async fn handle_api_state(
         health,
         sessions,
         workspace_root: workspace_root.display().to_string(),
+        workspace_is_git,
+        git_subrepos,
         initial_file,
         file_tree,
         settings,
@@ -1431,6 +1484,19 @@ fn push_job_step(ctx: &StudioContext, job_id: &str, step: JobTraceStep) {
     }
 }
 
+fn complete_job_step(ctx: &StudioContext, job_id: &str, title: &str, status: &str) {
+    let mut jobs = ctx.jobs.lock().expect("lock jobs");
+    if let Some(job) = jobs.get_mut(job_id)
+        && let Some(step) = job
+            .steps
+            .iter_mut()
+            .rev()
+            .find(|s| s.title == title && s.status == "running")
+    {
+        step.status = status.to_string();
+    }
+}
+
 fn push_job_thinking(ctx: &StudioContext, job_id: &str, text: String) {
     if text.trim().is_empty() {
         return;
@@ -1452,6 +1518,7 @@ async fn ensure_session_for_job(
     if let Some(id) = requested_session {
         return Ok(id);
     }
+    validate_git_repo_for_agent(&repo_path)?;
     let payload = send_ipc_request(
         &ctx.socket_path,
         &IpcRequest::CreateSession {
@@ -1555,6 +1622,7 @@ async fn run_async_chat_prompt(
     }
 
     if agent_mode == "multi_fanout" {
+        validate_git_repo_for_agent(&repo_path)?;
         set_job_phase(
             &ctx,
             job_id,
@@ -1601,6 +1669,7 @@ async fn run_async_chat_prompt(
         let IpcPayload::FanOutCompleted(report) = payload else {
             bail!("Respuesta inesperada de corvusd en FanOutRun: {payload:?}");
         };
+        complete_job_step(&ctx, job_id, "Fan-Out Paralelo", "done");
 
         let mut total_tokens = 0usize;
         let mut lines = vec![format!(
@@ -1661,10 +1730,10 @@ async fn run_async_chat_prompt(
         let (plan_resp, i1, t1, tb1) = send_session_prompt(
             &ctx,
             session_id,
-            format!("Analiza la petición y traza un plan concreto y breve antes de actuar:\n\n{prompt}"),
+            format!("Analiza la petición y traza un plan breve de máximo 5 puntos sin modificar archivos:\n\n{prompt}"),
             images.clone(),
             Some(ro_tools.clone()),
-            Some("Eres el Agente Planificador de Corvus (solo lectura). Inspecciona lo mínimo necesario y devuelve un plan técnico claro y conciso.".to_string()),
+            Some("Eres el Agente Planificador de Corvus (solo lectura). Inspecciona lo mínimo necesario y devuelve un plan técnico conciso de máximo 5 puntos.".to_string()),
         )
         .await?;
         total_iter = total_iter.saturating_add(i1);
@@ -1695,10 +1764,10 @@ async fn run_async_chat_prompt(
         let (exec_resp, i2, t2, tb2) = send_session_prompt(
             &ctx,
             session_id,
-            format!("Ejecuta la solución según el plan validado.\n\nPlan:\n{plan_resp}\n\nObjetivo original:\n{prompt}"),
+            format!("Ejecuta los cambios mínimos y necesarios según este plan:\n\n{plan_resp}\n\nObjetivo original:\n{prompt}"),
             images,
             enabled_tools,
-            Some("Eres el Agente Implementador de Corvus. Ejecuta las herramientas permitidas para completar la tarea con precisión.".to_string()),
+            Some("Eres el Agente Implementador de Corvus. Ejecuta únicamente los cambios necesarios con las herramientas permitidas, verifica el resultado y nunca afirmes cambios que no hayas aplicado.".to_string()),
         )
         .await?;
         total_iter = total_iter.saturating_add(i2);
@@ -1729,10 +1798,10 @@ async fn run_async_chat_prompt(
         let (qa_resp, i3, t3, tb3) = send_session_prompt(
             &ctx,
             session_id,
-            format!("Revisa el diff o el resultado del Implementador frente al objetivo y redacta la respuesta final verificada en español para el usuario.\n\nResultado Implementador:\n{exec_resp}\n\nObjetivo:\n{prompt}"),
+            format!("Verifica brevemente el resultado frente al objetivo y redacta una respuesta final concisa y honesta en español para el usuario.\n\nResultado Implementador:\n{exec_resp}\n\nObjetivo:\n{prompt}"),
             Vec::new(),
             Some(ro_tools),
-            Some("Eres el Agente Revisor QA de Corvus (solo lectura). Verifica consistencia, seguridad y presenta la respuesta final al usuario.".to_string()),
+            Some("Eres el Agente Revisor QA de Corvus (solo lectura). Verifica brevemente el resultado frente al objetivo y redacta una respuesta final clara y honesta en español para el usuario.".to_string()),
         )
         .await?;
         total_iter = total_iter.saturating_add(i3);
@@ -1767,6 +1836,127 @@ async fn run_async_chat_prompt(
         total_tokens,
         tripped_breaker,
     })
+}
+
+fn finalize_matching_tool_step(steps: &mut [JobTraceStep], tool_name: &str, new_status: &str) {
+    let target_title = format!("Tool → {tool_name}");
+    if let Some(step) = steps
+        .iter_mut()
+        .rev()
+        .find(|s| s.kind == "tool" && s.status == "running" && s.title == target_title)
+    {
+        step.status = new_status.to_string();
+    }
+}
+
+fn close_dangling_running_steps(steps: &mut [JobTraceStep], status: JobStatus) {
+    if status == JobStatus::Running {
+        return;
+    }
+    let terminal_status = match status {
+        JobStatus::Done => "done",
+        JobStatus::Error | JobStatus::Running => "error",
+    };
+    for step in steps {
+        if step.status == "running" {
+            step.status = terminal_status.to_string();
+        }
+    }
+}
+
+fn reconcile_job_trace_from_events(
+    events: Vec<corvus_core::AgentEventEnvelope>,
+    started_at_utc: chrono::DateTime<chrono::Utc>,
+    existing_steps: Vec<JobTraceStep>,
+    existing_thinking: Vec<String>,
+    status: JobStatus,
+) -> (Vec<JobTraceStep>, Vec<String>) {
+    let mut event_steps = Vec::new();
+    let mut event_thoughts = Vec::new();
+    for env in events {
+        if env.timestamp < started_at_utc {
+            continue;
+        }
+        match env.event {
+            AgentEvent::MemoryRetrieved { nodes_count, .. } => {
+                event_steps.push(JobTraceStep {
+                    kind: "memory".to_string(),
+                    title: "Memoria recuperada".to_string(),
+                    detail: format!("{nodes_count} nodos del Context Graph"),
+                    status: "done".to_string(),
+                });
+            }
+            AgentEvent::LlmTurnStarted {
+                iteration,
+                model,
+                estimated_tokens,
+            } => {
+                event_steps.push(JobTraceStep {
+                    kind: "llm".to_string(),
+                    title: format!("Turno LLM #{iteration}"),
+                    detail: format!("{model} (~{estimated_tokens} tok)"),
+                    status: "done".to_string(),
+                });
+            }
+            AgentEvent::AgentThinking { iteration, content } => {
+                event_thoughts.push(format!("[Turno #{iteration}] {content}"));
+            }
+            AgentEvent::ToolCallRequested {
+                tool_name,
+                arguments_preview,
+            } => {
+                event_steps.push(JobTraceStep {
+                    kind: "tool".to_string(),
+                    title: format!("Tool → {tool_name}"),
+                    detail: arguments_preview,
+                    status: "running".to_string(),
+                });
+            }
+            AgentEvent::ToolCallCompleted {
+                tool_name,
+                success,
+                output_preview,
+            } => {
+                finalize_matching_tool_step(
+                    &mut event_steps,
+                    &tool_name,
+                    if success { "done" } else { "error" },
+                );
+                event_steps.push(JobTraceStep {
+                    kind: "tool".to_string(),
+                    title: format!("Tool ← {tool_name}"),
+                    detail: output_preview,
+                    status: if success { "done" } else { "error" }.to_string(),
+                });
+            }
+            AgentEvent::ToolCallBlocked { tool_name, reason } => {
+                finalize_matching_tool_step(&mut event_steps, &tool_name, "warn");
+                event_steps.push(JobTraceStep {
+                    kind: "policy".to_string(),
+                    title: format!("Tool bloqueada: {tool_name}"),
+                    detail: reason,
+                    status: "warn".to_string(),
+                });
+            }
+            AgentEvent::CheckpointCreated {
+                checkpoint_id,
+                label,
+                ..
+            } => {
+                event_steps.push(JobTraceStep {
+                    kind: "checkpoint".to_string(),
+                    title: format!("Checkpoint {checkpoint_id}"),
+                    detail: label,
+                    status: "done".to_string(),
+                });
+            }
+            _ => {}
+        }
+    }
+    event_steps.extend(existing_steps);
+    close_dangling_running_steps(&mut event_steps, status);
+    event_thoughts.extend(existing_thinking);
+    (event_steps, event_thoughts)
 }
 
 async fn handle_api_job_status(
@@ -1805,86 +1995,17 @@ async fn handle_api_job_status(
         )
         .await
     {
-        let mut event_steps = Vec::new();
-        let mut event_thoughts = Vec::new();
-        for env in events {
-            if env.timestamp < job_snapshot.started_at_utc {
-                continue;
-            }
-            match env.event {
-                AgentEvent::MemoryRetrieved { nodes_count, .. } => {
-                    event_steps.push(JobTraceStep {
-                        kind: "memory".to_string(),
-                        title: "Memoria recuperada".to_string(),
-                        detail: format!("{nodes_count} nodos del Context Graph"),
-                        status: "done".to_string(),
-                    });
-                }
-                AgentEvent::LlmTurnStarted {
-                    iteration,
-                    model,
-                    estimated_tokens,
-                } => {
-                    event_steps.push(JobTraceStep {
-                        kind: "llm".to_string(),
-                        title: format!("Turno LLM #{iteration}"),
-                        detail: format!("{model} (~{estimated_tokens} tok)"),
-                        status: "done".to_string(),
-                    });
-                }
-                AgentEvent::AgentThinking { iteration, content } => {
-                    event_thoughts.push(format!("[Turno #{iteration}] {content}"));
-                }
-                AgentEvent::ToolCallRequested {
-                    tool_name,
-                    arguments_preview,
-                } => {
-                    event_steps.push(JobTraceStep {
-                        kind: "tool".to_string(),
-                        title: format!("Tool → {tool_name}"),
-                        detail: arguments_preview,
-                        status: "running".to_string(),
-                    });
-                }
-                AgentEvent::ToolCallCompleted {
-                    tool_name,
-                    success,
-                    output_preview,
-                } => {
-                    event_steps.push(JobTraceStep {
-                        kind: "tool".to_string(),
-                        title: format!("Tool ← {tool_name}"),
-                        detail: output_preview,
-                        status: if success { "done" } else { "error" }.to_string(),
-                    });
-                }
-                AgentEvent::ToolCallBlocked { tool_name, reason } => {
-                    event_steps.push(JobTraceStep {
-                        kind: "policy".to_string(),
-                        title: format!("Tool bloqueada: {tool_name}"),
-                        detail: reason,
-                        status: "warn".to_string(),
-                    });
-                }
-                AgentEvent::CheckpointCreated {
-                    checkpoint_id,
-                    label,
-                    ..
-                } => {
-                    event_steps.push(JobTraceStep {
-                        kind: "checkpoint".to_string(),
-                        title: format!("Checkpoint {checkpoint_id}"),
-                        detail: label,
-                        status: "done".to_string(),
-                    });
-                }
-                _ => {}
-            }
-        }
-        event_steps.extend(job_snapshot.steps);
-        job_snapshot.steps = event_steps;
-        event_thoughts.extend(job_snapshot.thinking);
-        job_snapshot.thinking = event_thoughts;
+        let (steps, thinking) = reconcile_job_trace_from_events(
+            events,
+            job_snapshot.started_at_utc,
+            job_snapshot.steps,
+            job_snapshot.thinking,
+            job_snapshot.status,
+        );
+        job_snapshot.steps = steps;
+        job_snapshot.thinking = thinking;
+    } else {
+        close_dangling_running_steps(&mut job_snapshot.steps, job_snapshot.status);
     }
 
     let body = serde_json::to_vec(&job_snapshot)?;
@@ -2907,6 +3028,7 @@ mod tests {
     async fn studio_server_forwards_chat_attachments_images_tool_toggles_and_traces() {
         let tmp = TempDir::new().expect("tempdir");
         let ws = tmp.path().join("ws");
+        std::fs::create_dir_all(ws.join(".git")).unwrap();
         std::fs::create_dir_all(ws.join("src")).unwrap();
         std::fs::write(ws.join("src/lib.rs"), "fn a() {}\nfn b() {}\nfn c() {}\n").unwrap();
 
@@ -3171,5 +3293,165 @@ mod tests {
         assert!(ok_resp.contains("pub fn ok()"));
 
         handle.abort();
+    }
+
+    #[test]
+    fn studio_ui_and_backend_coherence_validator() {
+        for tool in [
+            "read_file",
+            "write_file",
+            "list_files",
+            "run_in_sandbox",
+            "git_diff",
+        ] {
+            let marker = format!("key: '{tool}'");
+            assert!(
+                STUDIO_HTML.contains(&marker),
+                "El panel de herramientas UI debe declarar '{tool}'"
+            );
+        }
+
+        let lower = STUDIO_HTML.to_ascii_lowercase();
+        for forbidden_attr in [
+            "onclick=",
+            "oninput=",
+            "onchange=",
+            "onkeydown=",
+            "onsubmit=",
+            "ondragover=",
+            "ondrop=",
+        ] {
+            assert!(
+                !lower.contains(forbidden_attr),
+                "La UI no debe usar atributos inline '{forbidden_attr}'"
+            );
+        }
+
+        assert!(
+            !STUDIO_HTML.contains("alert("),
+            "La UI no debe usar alert()"
+        );
+        assert!(
+            !STUDIO_HTML.contains("confirm("),
+            "La UI no debe usar confirm()"
+        );
+        assert!(
+            !STUDIO_HTML.contains("window.prompt("),
+            "La UI no debe usar window.prompt()"
+        );
+        assert!(
+            STUDIO_HTML.contains("!navigator.userAgent.includes('CorvusADE/')"),
+            "El registro del Service Worker debe estar desactivado dentro de CorvusADE/"
+        );
+
+        let mut actions = HashSet::new();
+        let mut cursor = 0usize;
+        let needle = "data-act=\"";
+        while let Some(pos) = STUDIO_HTML[cursor..].find(needle) {
+            let start = cursor + pos + needle.len();
+            if let Some(end_rel) = STUDIO_HTML[start..].find('"') {
+                actions.insert(&STUDIO_HTML[start..start + end_rel]);
+                cursor = start + end_rel + 1;
+            } else {
+                break;
+            }
+        }
+        assert!(
+            actions.len() >= 80,
+            "Se esperaban >= 80 acciones data-act declaradas, encontradas {}",
+            actions.len()
+        );
+        for act in actions {
+            let case_arm = format!("case '{act}':");
+            assert!(
+                STUDIO_HTML.contains(&case_arm),
+                "Acción data-act='{act}' sin manejador '{case_arm}' en el script"
+            );
+        }
+    }
+
+    #[test]
+    fn reconcile_job_trace_clears_running_states_on_completion_and_block() {
+        let sid = SessionId::new();
+        let started = chrono::Utc::now() - chrono::Duration::seconds(2);
+        let events = vec![
+            corvus_core::AgentEventEnvelope::new(
+                sid,
+                AgentEvent::ToolCallRequested {
+                    tool_name: "read_file".to_string(),
+                    arguments_preview: "{}".to_string(),
+                },
+            ),
+            corvus_core::AgentEventEnvelope::new(
+                sid,
+                AgentEvent::ToolCallCompleted {
+                    tool_name: "read_file".to_string(),
+                    success: true,
+                    output_preview: "ok".to_string(),
+                },
+            ),
+            corvus_core::AgentEventEnvelope::new(
+                sid,
+                AgentEvent::ToolCallRequested {
+                    tool_name: "write_file".to_string(),
+                    arguments_preview: "{}".to_string(),
+                },
+            ),
+            corvus_core::AgentEventEnvelope::new(
+                sid,
+                AgentEvent::ToolCallBlocked {
+                    tool_name: "write_file".to_string(),
+                    reason: "Herramienta desactivada".to_string(),
+                },
+            ),
+        ];
+
+        let existing = vec![JobTraceStep {
+            kind: "phase".to_string(),
+            title: "Fan-Out Paralelo".to_string(),
+            detail: "2 candidatos".to_string(),
+            status: "running".to_string(),
+        }];
+
+        let (steps, _) =
+            reconcile_job_trace_from_events(events, started, existing, Vec::new(), JobStatus::Done);
+        assert!(
+            steps.iter().all(|s| s.status != "running"),
+            "No deben quedar pasos 'running' cuando el job termina: {steps:?}"
+        );
+        assert!(
+            steps
+                .iter()
+                .any(|s| s.title == "Tool → read_file" && s.status == "done")
+        );
+        assert!(
+            steps
+                .iter()
+                .any(|s| s.title == "Tool → write_file" && s.status == "warn")
+        );
+        assert!(
+            steps
+                .iter()
+                .any(|s| s.title == "Fan-Out Paralelo" && s.status == "done")
+        );
+    }
+
+    #[test]
+    fn validate_git_repo_for_agent_reports_detected_subrepos() {
+        let tmp = TempDir::new().expect("tempdir");
+        let subrepo = tmp.path().join("demo-app");
+        std::fs::create_dir_all(subrepo.join(".git")).expect("mkdir .git");
+        std::fs::create_dir_all(tmp.path().join(".hidden-git/.git")).expect("mkdir .hidden");
+
+        let err = validate_git_repo_for_agent(tmp.path())
+            .expect_err("La raíz sin .git debe devolver error guiado");
+        let msg = format!("{err:#}");
+        assert!(msg.contains("Git worktrees"), "mensaje inesperado: {msg}");
+        assert!(msg.contains("demo-app"), "debe listar demo-app: {msg}");
+        assert!(
+            !msg.contains(".hidden-git"),
+            "no debe listar directorios ocultos: {msg}"
+        );
+        assert!(validate_git_repo_for_agent(&subrepo).is_ok());
     }
 }

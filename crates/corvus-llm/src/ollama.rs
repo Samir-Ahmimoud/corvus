@@ -68,8 +68,7 @@ impl OllamaProvider {
         inject_fallback_tool_prompt: bool,
     ) -> std::result::Result<OllamaChatResponse, OllamaHttpError> {
         let url = format!("{}/api/chat", self.base_url);
-        let mut messages: Vec<OllamaChatMessage> =
-            req.messages.iter().map(OllamaChatMessage::from).collect();
+        let mut messages = build_ollama_messages(&req.messages);
 
         if inject_fallback_tool_prompt && !req.tools.is_empty() {
             inject_compact_tools_into_messages(&mut messages, &req.tools);
@@ -336,15 +335,62 @@ fn extract_inline_thinking(raw_content: &str) -> (String, Option<String>) {
     (cleaned, combined)
 }
 
+fn strip_channel_markers(raw: &str) -> String {
+    if !raw.contains("<|") && !raw.contains("<channel|>") {
+        return raw.to_string();
+    }
+    let mut out = raw.to_string();
+    for marker in [
+        "<|channel>thought",
+        "<channel|>",
+        "<|thought|>",
+        "<|/thought|>",
+    ] {
+        out = out.replace(marker, "");
+    }
+    out
+}
+
+fn build_ollama_messages(messages: &[ChatMessage]) -> Vec<OllamaChatMessage> {
+    let mut out: Vec<OllamaChatMessage> = Vec::with_capacity(messages.len());
+    let mut last_was_tool_result = false;
+
+    for msg in messages {
+        if msg.role == ChatRole::Tool {
+            let tool_name = msg.tool_name.as_deref().unwrap_or("tool");
+            let block = format!("[Resultado de herramienta '{tool_name}']\n{}", msg.content);
+            if last_was_tool_result && let Some(prev) = out.last_mut() {
+                prev.content.push_str("\n\n");
+                prev.content.push_str(&block);
+            } else {
+                out.push(OllamaChatMessage {
+                    role: "user",
+                    content: block,
+                    images: Vec::new(),
+                    tool_name: None,
+                });
+                last_was_tool_result = true;
+            }
+            continue;
+        }
+
+        last_was_tool_result = false;
+        out.push(OllamaChatMessage::from(msg));
+    }
+
+    out
+}
+
 fn map_ollama_response(raw: OllamaChatResponse) -> LlmResponse {
     let native_thought = raw
         .message
         .thinking
         .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToOwned::to_owned);
-    let (content, inline_thought) = extract_inline_thinking(&raw.message.content);
+        .map(strip_channel_markers)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let sanitized_raw = strip_channel_markers(&raw.message.content);
+    let (content, inline_thought) = extract_inline_thinking(&sanitized_raw);
     let thinking = match (native_thought, inline_thought) {
         (Some(a), Some(b)) => Some(format!("{a}\n\n{b}")),
         (Some(a), None) | (None, Some(a)) => Some(a),

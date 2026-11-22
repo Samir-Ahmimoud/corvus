@@ -980,6 +980,45 @@ async fn handle_send_prompt_advanced(
     }
 }
 
+fn compose_effective_system_rules(
+    system_override: Option<&str>,
+    active_tools: &[corvus_core::ToolDefinition],
+    allowed_tools: Option<&std::collections::HashSet<String>>,
+) -> String {
+    let base = system_override
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(DEFAULT_SYSTEM_RULES);
+
+    let mut parts = vec![
+        base.to_string(),
+        "Regla de veracidad: si una herramienta falla o es bloqueada por política, informa honestamente del motivo y NUNCA afirmes que el archivo fue creado, modificado o verificado.".to_string(),
+    ];
+
+    if active_tools.is_empty() {
+        parts.push(
+            "Restricción de este turno: NO tienes herramientas habilitadas. No emitas bloques <tool_call> ni simules acciones sobre archivos o comandos; responde únicamente en texto."
+                .to_string(),
+        );
+    } else if allowed_tools.is_some() {
+        let active_names: Vec<&str> = active_tools.iter().map(|t| t.name.as_str()).collect();
+        let disabled_names: Vec<String> = default_tools()
+            .into_iter()
+            .map(|t| t.name)
+            .filter(|name| !active_names.contains(&name.as_str()))
+            .collect();
+        if !disabled_names.is_empty() {
+            parts.push(format!(
+                "Restricción de herramientas de este turno — permitidas: [{}]; DESACTIVADAS (prohibidas): [{}]. No invoques herramientas desactivadas; si la petición requiere una herramienta desactivada, rechaza honestamente esa acción e indica qué herramienta debe activar el usuario.",
+                active_names.join(", "),
+                disabled_names.join(", ")
+            ));
+        }
+    }
+
+    parts.join("\n\n")
+}
+
 async fn run_prompt_on_session(
     state: &Arc<DaemonState>,
     session: &SessionSummary,
@@ -1017,6 +1056,11 @@ async fn run_prompt_on_session(
             .collect(),
         None => default_tools(),
     };
+    let effective_rules = compose_effective_system_rules(
+        system_override.as_deref(),
+        &tools,
+        allowed_tools_set.as_ref(),
+    );
 
     let worktree_executor = WorktreeToolExecutor::new(
         session.worktree_path.clone(),
@@ -1046,16 +1090,10 @@ async fn run_prompt_on_session(
         circuit_breaker: policy.circuit_breaker,
     };
 
-    let effective_rules = system_override
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(DEFAULT_SYSTEM_RULES);
-
     let run_result = agent
         .run_with_images(
             &req,
-            effective_rules,
+            &effective_rules,
             &ctx.snippets,
             &history,
             &tools,
@@ -3065,5 +3103,35 @@ mod tests {
             &e.event,
             AgentEvent::AgentThinking { content, .. } if content.contains("Analizando petición con imagen")
         )));
+    }
+
+    #[test]
+    fn compose_effective_system_rules_declares_disabled_and_empty_tool_constraints() {
+        let empty = std::collections::HashSet::new();
+        let no_tools_rules = compose_effective_system_rules(None, &[], Some(&empty));
+        assert!(no_tools_rules.contains("Regla de veracidad"));
+        assert!(no_tools_rules.contains("NO tienes herramientas habilitadas"));
+
+        let ro_set: std::collections::HashSet<String> =
+            ["read_file".to_string(), "list_files".to_string()]
+                .into_iter()
+                .collect();
+        let active_ro: Vec<_> = default_tools()
+            .into_iter()
+            .filter(|t| ro_set.contains(&t.name))
+            .collect();
+        let filtered_rules =
+            compose_effective_system_rules(Some("Regla personalizada."), &active_ro, Some(&ro_set));
+        assert!(filtered_rules.starts_with("Regla personalizada."));
+        assert!(filtered_rules.contains("permitidas: [read_file, list_files]"));
+        assert!(filtered_rules.contains("DESACTIVADAS (prohibidas):"));
+        assert!(filtered_rules.contains("write_file"));
+        assert!(filtered_rules.contains("run_in_sandbox"));
+
+        let all_tools = default_tools();
+        let unrestricted_rules = compose_effective_system_rules(None, &all_tools, None);
+        assert!(unrestricted_rules.contains(DEFAULT_SYSTEM_RULES));
+        assert!(unrestricted_rules.contains("Regla de veracidad"));
+        assert!(!unrestricted_rules.contains("DESACTIVADAS"));
     }
 }

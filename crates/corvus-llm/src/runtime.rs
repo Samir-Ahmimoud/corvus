@@ -291,7 +291,10 @@ impl NativeAgentLoop {
 
                         history.push(ChatMessage {
                             role: ChatRole::Tool,
-                            content: format!("ERROR (política denegada): {reason}"),
+                            content: format!(
+                                "ERROR CRÍTICO — ACCIÓN NO EJECUTADA (política denegada en '{}'): {reason}. La operación NO se realizó y NO se creó ni modificó ningún archivo. Informa honestamente al usuario que esta herramienta está bloqueada/desactivada y NO afirmes que el cambio fue aplicado.",
+                                call.name
+                            ),
                             images: Vec::new(),
                             tool_call_id: Some(call.id.clone()),
                             tool_name: Some(call.name.clone()),

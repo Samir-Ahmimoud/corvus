@@ -274,6 +274,22 @@ Texto intermedio
         assert!(parse_tool_calls_from_text("<tool_call>{\"arguments\": {}}</tool_call>").is_err());
         assert!(parse_tool_calls_from_text("<tool_call>{\"name\": \"read_file\"}").is_err());
 
+        // 6b. Llamadas en <tool_call> con claves aplanadas (emitidas por Gemma 4) o alias parameters/args.
+        let flat_read = parse_tool_calls_from_text(
+            r#"<tool_call>{"name": "read_file", "path": "src/calc.py"}</tool_call>"#,
+        )
+        .unwrap();
+        assert_eq!(flat_read[0].name, "read_file");
+        assert_eq!(flat_read[0].arguments["path"], "src/calc.py");
+
+        let flat_sbx = parse_tool_calls_from_text(
+            r#"<tool_call>{"name": "run_in_sandbox", "command": "python3", "args": ["test_calc.py"]}</tool_call>"#,
+        )
+        .unwrap();
+        assert_eq!(flat_sbx[0].name, "run_in_sandbox");
+        assert_eq!(flat_sbx[0].arguments["command"], "python3");
+        assert_eq!(flat_sbx[0].arguments["args"], json!(["test_calc.py"]));
+
         // 7. Texto conversacional libre devuelve vector vacío.
         let free = "Todo compiló correctamente y los tests pasaron.";
         assert!(parse_tool_calls_from_text(free).unwrap().is_empty());
@@ -1089,5 +1105,143 @@ Texto intermedio
         )));
 
         server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn ollama_provider_formats_tool_results_as_merged_user_turn_and_cleans_channel_tags() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let raw_req = read_http_request(&mut stream).await;
+            let (_, body_str) = raw_req.split_once("\r\n\r\n").unwrap();
+            let parsed_req: serde_json::Value = serde_json::from_str(body_str).unwrap();
+            let msgs = parsed_req["messages"].as_array().unwrap();
+            assert!(
+                msgs.iter().all(|m| m["role"] != "tool"),
+                "En modo Ollama no deben enviarse roles 'tool' sueltos: {msgs:?}"
+            );
+            assert_eq!(msgs.len(), 4);
+            assert_eq!(msgs[3]["role"], "user");
+            let tool_turn = msgs[3]["content"].as_str().unwrap();
+            assert!(tool_turn.contains("[Resultado de herramienta 'read_file']\ncontenido 1"));
+            assert!(tool_turn.contains("[Resultado de herramienta 'git_diff']\n+diff ok"));
+
+            let body = json!({
+                "model": "gemma4:e4b-it-qat",
+                "message": {
+                    "role": "assistant",
+                    "thinking": "<|channel>thought\nAnalizando salida limpia<channel|>",
+                    "content": "<|thought|>Respuesta verificada<|/thought|>"
+                },
+                "done": true,
+                "done_reason": "stop",
+                "prompt_eval_count": 20,
+                "eval_count": 10
+            })
+            .to_string();
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(resp.as_bytes()).await.unwrap();
+        });
+
+        let provider = OllamaProvider::new(format!("http://{addr}"));
+        let history = vec![
+            ChatMessage {
+                role: ChatRole::User,
+                content: "Lee y compara".to_string(),
+                images: Vec::new(),
+                tool_call_id: None,
+                tool_name: None,
+            },
+            ChatMessage {
+                role: ChatRole::Assistant,
+                content: "<tool_call>{\"name\":\"read_file\",\"arguments\":{\"path\":\"a.rs\"}}</tool_call>\n<tool_call>{\"name\":\"git_diff\",\"arguments\":{}}</tool_call>".to_string(),
+                images: Vec::new(),
+                tool_call_id: None,
+                tool_name: None,
+            },
+            ChatMessage {
+                role: ChatRole::Tool,
+                content: "contenido 1".to_string(),
+                images: Vec::new(),
+                tool_call_id: Some("c1".to_string()),
+                tool_name: Some("read_file".to_string()),
+            },
+            ChatMessage {
+                role: ChatRole::Tool,
+                content: "+diff ok".to_string(),
+                images: Vec::new(),
+                tool_call_id: Some("c2".to_string()),
+                tool_name: Some("git_diff".to_string()),
+            },
+        ];
+
+        let compiled = ContextCompiler::compile(
+            "gemma4:e4b-it-qat",
+            CapabilityProfile::LocalCompact,
+            "Reglas del sistema",
+            &[],
+            &history,
+            &default_tools(),
+        );
+        let res = provider.chat(compiled).await.unwrap();
+        assert_eq!(res.thinking.as_deref(), Some("Analizando salida limpia"));
+        assert_eq!(res.content, "Respuesta verificada");
+
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn run_in_sandbox_splits_inline_command_arguments_safely() {
+        assert_eq!(
+            crate::tools::split_command_line("python3 test_calc.py").unwrap(),
+            vec!["python3", "test_calc.py"]
+        );
+        assert_eq!(
+            crate::tools::split_command_line("python3 -c \"assert 2 + 2 == 4\"").unwrap(),
+            vec!["python3", "-c", "assert 2 + 2 == 4"]
+        );
+        assert_eq!(
+            crate::tools::split_command_line("echo 'hola mundo'").unwrap(),
+            vec!["echo", "hola mundo"]
+        );
+        assert!(crate::tools::split_command_line("python3 \"sin cerrar").is_err());
+
+        let worktree = TempDir::new().unwrap();
+        let sandbox = Arc::new(MockSandboxProvider::new(SandboxExecOutput {
+            exit_code: 0,
+            stdout: "OK".to_string(),
+            stderr: String::new(),
+            timed_out: false,
+            truncated: false,
+            duration_ms: 4,
+        }));
+        let executor = WorktreeToolExecutor::new(
+            worktree.path(),
+            sandbox.clone(),
+            NetworkPolicy::DenyAll,
+            ResourceLimits::default(),
+        );
+
+        let out = executor
+            .execute_tool(&ToolCallRequest {
+                id: "call_sbx".to_string(),
+                name: "run_in_sandbox".to_string(),
+                arguments: json!({
+                    "command": "python3 test_calc.py",
+                    "args": []
+                }),
+            })
+            .await
+            .unwrap();
+        assert!(out.contains("exit_code: 0"));
+        let calls = sandbox.recorded_calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].command, "python3");
+        assert_eq!(calls[0].args, vec!["test_calc.py".to_string()]);
     }
 }

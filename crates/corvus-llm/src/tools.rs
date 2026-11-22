@@ -97,7 +97,7 @@ pub fn default_tools() -> Vec<ToolDefinition> {
                 "properties": {
                     "command": {
                         "type": "string",
-                        "description": "Ejecutable o comando a lanzar dentro del sandbox."
+                        "description": "Ejecutable base a lanzar dentro del sandbox (p. ej. 'python3' o 'cargo'); pasa los parámetros en 'args'."
                     },
                     "args": {
                         "type": "array",
@@ -431,7 +431,21 @@ fn parse_tool_call_object(
     let raw_args = if let Some(args) = obj.get("arguments") {
         args.clone()
     } else if allow_missing_arguments {
-        obj.get("parameters").cloned().unwrap_or_else(|| json!({}))
+        if let Some(params) = obj.get("parameters") {
+            params.clone()
+        } else if let Some(args_obj) = obj
+            .get("args")
+            .filter(|v| (v.is_object() || v.is_string()) && !obj.contains_key("command"))
+        {
+            args_obj.clone()
+        } else {
+            let flat: serde_json::Map<String, Value> = obj
+                .iter()
+                .filter(|(k, _)| !matches!(k.as_str(), "name" | "id"))
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            Value::Object(flat)
+        }
     } else {
         return Err("Falta el campo \"arguments\" en la llamada a herramienta.".to_string());
     };
@@ -751,9 +765,9 @@ impl WorktreeToolExecutor {
         let sandbox = self.sandbox.as_ref().ok_or_else(|| {
             CorvusError::Sandbox("No hay SandboxProvider configurado para run_in_sandbox".into())
         })?;
-        let command = require_str_arg(args, "command")?.to_string();
+        let mut command = require_str_arg(args, "command")?.to_string();
 
-        let cmd_args = match args.get("args") {
+        let mut cmd_args = match args.get("args") {
             None | Some(Value::Null) => Vec::new(),
             Some(Value::Array(items)) => items
                 .iter()
@@ -771,6 +785,12 @@ impl WorktreeToolExecutor {
                 ));
             }
         };
+
+        if cmd_args.is_empty() && command.chars().any(char::is_whitespace) {
+            let mut tokens = split_command_line(&command)?;
+            command = tokens.remove(0);
+            cmd_args = tokens;
+        }
 
         let req = SandboxExecRequest {
             worktree_path: self.worktree_root.clone(),
@@ -863,6 +883,90 @@ impl ToolExecutor for WorktreeToolExecutor {
             ))),
         }
     }
+}
+
+/// Divide una línea de comando simple respetando comillas y escapes sin invocar shell.
+pub(crate) fn split_command_line(raw: &str) -> Result<Vec<String>> {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Quote {
+        None,
+        Single,
+        Double,
+    }
+
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let mut in_token = false;
+    let mut quote = Quote::None;
+    let mut chars = raw.chars();
+
+    while let Some(ch) = chars.next() {
+        match quote {
+            Quote::Single => {
+                if ch == '\'' {
+                    quote = Quote::None;
+                } else {
+                    current.push(ch);
+                }
+            }
+            Quote::Double => {
+                if ch == '"' {
+                    quote = Quote::None;
+                } else if ch == '\\' {
+                    let Some(next) = chars.next() else {
+                        return Err(CorvusError::Llm(
+                            "Comillas sin cerrar en el comando de run_in_sandbox.".to_string(),
+                        ));
+                    };
+                    current.push(next);
+                } else {
+                    current.push(ch);
+                }
+            }
+            Quote::None => {
+                if ch.is_whitespace() {
+                    if in_token {
+                        tokens.push(std::mem::take(&mut current));
+                        in_token = false;
+                    }
+                } else if ch == '\'' {
+                    quote = Quote::Single;
+                    in_token = true;
+                } else if ch == '"' {
+                    quote = Quote::Double;
+                    in_token = true;
+                } else if ch == '\\' {
+                    in_token = true;
+                    if let Some(next) = chars.next() {
+                        current.push(next);
+                    } else {
+                        return Err(CorvusError::Llm(
+                            "Escape '\\' incompleto al final del comando de run_in_sandbox."
+                                .to_string(),
+                        ));
+                    }
+                } else {
+                    current.push(ch);
+                    in_token = true;
+                }
+            }
+        }
+    }
+
+    if quote != Quote::None {
+        return Err(CorvusError::Llm(
+            "Comillas sin cerrar en el comando de run_in_sandbox.".to_string(),
+        ));
+    }
+    if in_token {
+        tokens.push(current);
+    }
+    if tokens.is_empty() {
+        return Err(CorvusError::Llm(
+            "El comando de run_in_sandbox no puede estar vacío.".to_string(),
+        ));
+    }
+    Ok(tokens)
 }
 
 /// Trunca una cadena de texto respetando límites de caracteres UTF-8.
