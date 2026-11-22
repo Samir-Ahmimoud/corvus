@@ -6,7 +6,7 @@ Este documento describe la arquitectura del workspace Rust **`corvus`** (Edition
 
 ## 1. Mapa del Workspace y Crates
 
-El proyecto está organizado en 6 crates privados (`publish = false`, D-19) dentro de [Cargo.toml](../Cargo.toml):
+El proyecto está organizado en 8 crates privados (`publish = false`, D-19) dentro de [Cargo.toml](../Cargo.toml):
 
 | Crate / Binario | Tipo | Ruta | Responsabilidad arquitectónica | Dependencias clave declaradas |
 | :--- | :--- | :--- | :--- | :--- |
@@ -14,8 +14,10 @@ El proyecto está organizado en 6 crates privados (`publish = false`, D-19) dent
 | **`corvus-git`** | Librería | [`crates/corvus-git/`](../crates/corvus-git/Cargo.toml) | Creación y limpieza de Git *worktrees* aislados (`WorktreeInfo`), *checkpoints* sombra (`CheckpointInfo`), cálculo de *diffs* (`DiffSummary`) y *rollback* sin ensuciar `git log` | `corvus-core`, `tokio`, `thiserror`, `tracing`, `uuid`, `chrono` |
 | **`corvus-sandbox`** | Librería | [`crates/corvus-sandbox/`](../crates/corvus-sandbox/Cargo.toml) | Implementación Linux-first de `SandboxProvider` (`bwrap`/namespaces), proxy HTTP *allowlist* según `NetworkPolicy` y bóveda *Secretless* con borrado de RAM (`zeroize`) | `corvus-core`, `tokio`, `serde`, `serde_json`, `zeroize`, `async-trait`, `libc`, `thiserror` |
 | **`corvus-llm`** | Librería | [`crates/corvus-llm/`](../crates/corvus-llm/Cargo.toml) | Compilador de Contexto por `CapabilityProfile`, adaptador de `LlmProvider` para Ollama (`gemma4:e4b-it-qat`, etc.) y runtime nativo de agente en Rust | `corvus-core`, `tokio`, `reqwest`, `serde`, `serde_json`, `async-trait`, `thiserror` |
-| **`corvus-daemon`** (`corvusd`) | Binario | [`crates/corvus-daemon/`](../crates/corvus-daemon/Cargo.toml) | Daemon persistente en segundo plano: servidor Unix Domain Socket (JSON-lines + verificación `SO_PEERCRED`), persistencia SQLite (`rusqlite`), gestión de sesiones y bus de eventos | `corvus-core`, `corvus-git`, `corvus-sandbox`, `corvus-llm`, `tokio`, `rusqlite`, `toml`, `anyhow`, `libc`, `clap` |
-| **`corvus-cli`** (`corvus`) | Binario | [`crates/corvus-cli/`](../crates/corvus-cli/Cargo.toml) | Cliente ligero de terminal (subcomandos CLI con `clap` + interfaz interactiva TUI con `ratatui` y `crossterm`) conectado a `corvusd` por Unix Socket | `corvus-core`, `tokio`, `clap`, `ratatui`, `crossterm`, `serde_json`, `anyhow`, `reqwest` |
+| **`corvus-graph`** | Librería | [`crates/corvus-graph/`](../crates/corvus-graph/Cargo.toml) | Context Graph Temporal embebido (SQLite FTS5 + `petgraph`/PPR), 4 vistas `Jev-Mem`, invalidación temporal, evolución A-MEM, aislamiento 2 capas (`MemoryScope`), sanitizador y bóveda Obsidian bidireccional | `corvus-core`, `rusqlite`, `petgraph`, `sha2`, `serde`, `serde_json`, `chrono`, `uuid`, `thiserror`, `tokio`, `async-trait` |
+| **`corvus-system1`** | Librería | [`crates/corvus-system1/`](../crates/corvus-system1/Cargo.toml) | Plano `DecisionPlane` 100% local y offline entrenable (Feature Hashing FNV-1a + SGD + Brier Score) para enrutamiento de memoria, triaje de Inbox y seguridad | `corvus-core`, `rusqlite`, `serde`, `serde_json`, `chrono`, `uuid`, `thiserror`, `async-trait` |
+| **`corvus-daemon`** (`corvusd`) | Binario | [`crates/corvus-daemon/`](../crates/corvus-daemon/Cargo.toml) | Daemon persistente en segundo plano: servidor Unix Domain Socket (`SO_PEERCRED`), persistencia SQLite (`corvusd.db`, `graph.db`, `system1.db`), bóveda Obsidian, sesiones y bus de eventos | `corvus-core`, `corvus-git`, `corvus-sandbox`, `corvus-llm`, `corvus-graph`, `corvus-system1`, `tokio`, `rusqlite`, `toml`, `anyhow`, `libc`, `clap` |
+| **`corvus-cli`** (`corvus`) | Binario | [`crates/corvus-cli/`](../crates/corvus-cli/Cargo.toml) | Cliente de terminal (`corvus`, `corvus memory`, `corvus inbox`, `corvus system1`) + TUI `ratatui` con pestaña Inbox de 1 tecla (`[a]`/`[x]`) conectado a `corvusd` por Unix Socket | `corvus-core`, `tokio`, `clap`, `ratatui`, `crossterm`, `serde_json`, `anyhow`, `reqwest` |
 
 ### Estructura interna de `corvus-core`
 
@@ -40,7 +42,10 @@ flowchart TD
     Daemon --> Git["corvus-git (Worktrees aislados y Checkpoints sombra)"]
     Daemon --> Llm["corvus-llm (ContextCompiler y LlmProvider)"]
     Daemon --> Sandbox["corvus-sandbox (SandboxProvider bwrap y Proxy)"]
+    Daemon --> Graph["corvus-graph (Context Graph FTS5 y petgraph PPR)"]
+    Daemon --> Sys1["corvus-system1 (DecisionPlane local entrenable offline)"]
 
+    Graph -->|"2 capas sanitizadas y Markdown bidireccional"| VaultObsidian["Boveda Obsidian (global y projects)"]
     Git -->|"opera en host fuera del sandbox"| Repo["Repositorio Git padre y .corvus-worktrees"]
     Llm -->|"HTTP local (reqwest)"| Ollama["Ollama local (gemma4:e4b-it-qat) u otros LLM"]
     Sandbox -->|"bwrap sin .git padre y con ResourceLimits"| Worktree["Worktree de sesion aislado"]
@@ -48,7 +53,6 @@ flowchart TD
     Sandbox -->|"NetworkPolicy Allowlist"| Proxy["Proxy HTTP Allowlist (inyecta secretos)"]
     Proxy -->|"Solo hosts permitidos"| ExtNet["Hosts externos autorizados"]
 
-    Daemon -.->|"Hito 2 (traits en corvus-core)"| Hito2["MemoryGraph (SQLite y petgraph/PPR) + DecisionPlane (System-One)"]
     Daemon -.->|"Hito 3 (traits en corvus-core)"| Hito3["SkillRegistry (skill.toml, SHA-256, WASM) + AgentBackend (BYOA)"]
 ```
 
@@ -168,11 +172,11 @@ En [`crates/corvus-core/src/types.rs`](../crates/corvus-core/src/types.rs), `Cap
 
 ---
 
-## 6. Contratos preparados en `corvus-core::traits` para Hito 2 y Hito 3
+## 6. Contratos de `corvus-core::traits` (Implementados en Hito 2 y preparados para Hito 3)
 
-Para cumplir la hoja de ruta por *vertical slices* (D-17) sin tener que rediseñar el núcleo ni romper el protocolo entre crates, [`crates/corvus-core/src/traits.rs`](../crates/corvus-core/src/traits.rs) ya define los contratos asíncronos (`Send + Sync`) de los próximos hitos:
+Para cumplir la hoja de ruta por *vertical slices* (D-17) sin tener que rediseñar el núcleo ni romper el protocolo entre crates, [`crates/corvus-core/src/traits.rs`](../crates/corvus-core/src/traits.rs) define los contratos asíncronos (`Send + Sync`):
 
-### Hito 2: Memoria en Grafo y Plano System-One
+### Hito 2 (Implementado): Memoria en Grafo (`corvus-graph`) y Plano System-One (`corvus-system1`)
 
 1. **`MemoryGraph`** (D-02, D-10, D-12):
    ```rust

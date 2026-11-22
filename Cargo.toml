@@ -5,6 +5,8 @@ members = [
     "crates/corvus-git",
     "crates/corvus-sandbox",
     "crates/corvus-llm",
+    "crates/corvus-graph",
+    "crates/corvus-system1",
     "crates/corvus-daemon",
     "crates/corvus-cli",
 ]
@@ -36,8 +38,12 @@ crossterm = "0.28"
 async-trait = "0.1"
 libc = "0.2"
 tempfile = "3"
+petgraph = "0.7"
+sha2 = "0.10"
 
 corvus-core = { path = "crates/corvus-core" }
 corvus-git = { path = "crates/corvus-git" }
 corvus-sandbox = { path = "crates/corvus-sandbox" }
 corvus-llm = { path = "crates/corvus-llm" }
+corvus-graph = { path = "crates/corvus-graph" }
+corvus-system1 = { path = "crates/corvus-system1" }

@@ -7,15 +7,18 @@ use std::time::Duration;
 use async_trait::async_trait;
 use chrono::Utc;
 use corvus_core::{
-    AgentEvent, AgentEventEnvelope, AgentRunRequest, CorvusError, HealthStatus, IpcPayload,
-    IpcRequest, IpcResponse, LlmProvider, NetworkPolicy, ProjectPolicy, Result, SandboxProvider,
-    SessionId, SessionStatus, SessionSummary, ToolCallRequest,
+    AgentEvent, AgentEventEnvelope, AgentRunRequest, CapabilityProfile, CorvusError, GraphView,
+    HealthStatus, IpcPayload, IpcRequest, IpcResponse, LlmProvider, MemoryLayer, MemoryScope,
+    NetworkPolicy, ProjectId, ProjectPolicy, Result, SandboxProvider, SessionId, SessionStatus,
+    SessionSummary, ToolCallRequest, default_vault_path,
 };
 use corvus_git::{CheckpointManager, WorktreeManager, is_git_available};
+use corvus_graph::{ContextGraph, NewNodeInput};
 use corvus_llm::{
     NativeAgentLoop, OllamaProvider, ToolExecutor, WorktreeToolExecutor, default_tools,
 };
 use corvus_sandbox::{LinuxBwrapSandbox, SecretVault};
+use corvus_system1::LocalSystemOne;
 use tokio::sync::{RwLock, mpsc, watch};
 use tracing::{debug, info, warn};
 
@@ -30,6 +33,8 @@ const DEFAULT_SYSTEM_RULES: &str = "Eres corvus, un agente de ingeniería de sof
 /// Estado compartido del daemon `corvusd`.
 pub struct DaemonState {
     store: EventStore,
+    graph: Arc<ContextGraph>,
+    system1: Arc<LocalSystemOne>,
     vault: Arc<RwLock<SecretVault>>,
     sandbox: Arc<LinuxBwrapSandbox>,
     ollama: Arc<OllamaProvider>,
@@ -39,16 +44,44 @@ pub struct DaemonState {
 }
 
 impl DaemonState {
-    /// Crea el estado del daemon usando SQLite en `db_path`, socket Unix y Ollama en `ollama_url`.
+    /// Crea el estado del daemon usando SQLite en `db_path`, bóveda por defecto, socket Unix y Ollama en `ollama_url`.
+    #[allow(dead_code)]
     pub fn new(
         db_path: impl AsRef<Path>,
         socket_path: impl Into<PathBuf>,
         ollama_url: impl Into<String>,
     ) -> Result<Self> {
-        let store = EventStore::open(db_path.as_ref())?;
+        Self::new_with_vault(db_path, default_vault_path(), socket_path, ollama_url)
+    }
+
+    /// Crea el estado del daemon configurando explícitamente la bóveda Markdown `vault_path`
+    /// y abriendo `graph.db` y `system1.db` en el mismo directorio que `db_path`.
+    pub fn new_with_vault(
+        db_path: impl AsRef<Path>,
+        vault_path: impl AsRef<Path>,
+        socket_path: impl Into<PathBuf>,
+        ollama_url: impl Into<String>,
+    ) -> Result<Self> {
+        let db_path = db_path.as_ref();
+        let store = EventStore::open(db_path)?;
+        let graph = Arc::new(ContextGraph::open(
+            sibling_db_path(db_path, "graph.db"),
+            vault_path.as_ref(),
+        )?);
+        let system1 = Arc::new(LocalSystemOne::open(&sibling_db_path(
+            db_path,
+            "system1.db",
+        ))?);
         let ollama = Arc::new(OllamaProvider::new(ollama_url));
         let llm_provider: Arc<dyn LlmProvider> = ollama.clone();
-        Ok(Self::build(store, socket_path.into(), ollama, llm_provider))
+        Ok(Self::build(
+            store,
+            graph,
+            system1,
+            socket_path.into(),
+            ollama,
+            llm_provider,
+        ))
     }
 
     /// Crea el estado del daemon inyectando un [`LlmProvider`] personalizado (útil para tests).
@@ -59,9 +92,38 @@ impl DaemonState {
         ollama_url: impl Into<String>,
         provider: Arc<dyn LlmProvider>,
     ) -> Result<Self> {
-        let store = EventStore::open(db_path.as_ref())?;
+        let vault_path = sibling_db_path(db_path.as_ref(), "vault");
+        Self::with_vault_and_provider(db_path, vault_path, socket_path, ollama_url, provider)
+    }
+
+    /// Crea el estado del daemon inyectando tanto `vault_path` como un [`LlmProvider`] personalizado.
+    #[allow(dead_code)]
+    pub fn with_vault_and_provider(
+        db_path: impl AsRef<Path>,
+        vault_path: impl AsRef<Path>,
+        socket_path: impl Into<PathBuf>,
+        ollama_url: impl Into<String>,
+        provider: Arc<dyn LlmProvider>,
+    ) -> Result<Self> {
+        let db_path = db_path.as_ref();
+        let store = EventStore::open(db_path)?;
+        let graph = Arc::new(ContextGraph::open(
+            sibling_db_path(db_path, "graph.db"),
+            vault_path.as_ref(),
+        )?);
+        let system1 = Arc::new(LocalSystemOne::open(&sibling_db_path(
+            db_path,
+            "system1.db",
+        ))?);
         let ollama = Arc::new(OllamaProvider::new(ollama_url));
-        Ok(Self::build(store, socket_path.into(), ollama, provider))
+        Ok(Self::build(
+            store,
+            graph,
+            system1,
+            socket_path.into(),
+            ollama,
+            provider,
+        ))
     }
 
     /// Crea el estado del daemon a partir de un [`EventStore`] ya abierto y un [`LlmProvider`].
@@ -72,12 +134,23 @@ impl DaemonState {
         ollama_url: impl Into<String>,
         provider: Arc<dyn LlmProvider>,
     ) -> Self {
+        let vault_dir =
+            std::env::temp_dir().join(format!("corvus-mem-vault-{}", uuid::Uuid::new_v4()));
+        let graph = Arc::new(
+            ContextGraph::open_in_memory(vault_dir)
+                .expect("ContextGraph en memoria no debería fallar"),
+        );
+        let system1 = Arc::new(
+            LocalSystemOne::open_in_memory().expect("LocalSystemOne en memoria no debería fallar"),
+        );
         let ollama = Arc::new(OllamaProvider::new(ollama_url));
-        Self::build(store, socket_path.into(), ollama, provider)
+        Self::build(store, graph, system1, socket_path.into(), ollama, provider)
     }
 
     fn build(
         store: EventStore,
+        graph: Arc<ContextGraph>,
+        system1: Arc<LocalSystemOne>,
         socket_path: PathBuf,
         ollama: Arc<OllamaProvider>,
         llm_provider: Arc<dyn LlmProvider>,
@@ -88,6 +161,8 @@ impl DaemonState {
 
         Self {
             store,
+            graph,
+            system1,
             vault,
             sandbox,
             ollama,
@@ -121,6 +196,20 @@ impl DaemonState {
         &self.store
     }
 
+    /// Referencia al Context Graph temporal y bóveda Obsidian.
+    #[must_use]
+    #[allow(dead_code)]
+    pub fn graph(&self) -> &Arc<ContextGraph> {
+        &self.graph
+    }
+
+    /// Referencia al plano de decisiones System-One local.
+    #[must_use]
+    #[allow(dead_code)]
+    pub fn system1(&self) -> &Arc<LocalSystemOne> {
+        &self.system1
+    }
+
     /// Referencia a la bóveda *secretless* en memoria.
     #[must_use]
     #[allow(dead_code)]
@@ -140,6 +229,13 @@ impl DaemonState {
     #[allow(dead_code)]
     pub fn ollama(&self) -> &Arc<OllamaProvider> {
         &self.ollama
+    }
+}
+
+fn sibling_db_path(db_path: &Path, filename: &str) -> PathBuf {
+    match db_path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent.join(filename),
+        _ => PathBuf::from(filename),
     }
 }
 
@@ -296,6 +392,86 @@ async fn dispatch_request(state: &Arc<DaemonState>, req: IpcRequest) -> Result<I
         IpcRequest::VaultList => {
             let entries = state.vault.read().await.list_metadata();
             Ok(IpcPayload::VaultEntries(entries))
+        }
+        IpcRequest::MemoryAdd {
+            repo_path,
+            global,
+            view,
+            layer,
+            title,
+            short_summary,
+            body,
+            tags,
+        } => {
+            handle_memory_add(
+                state,
+                MemoryAddArgs {
+                    repo_path,
+                    global,
+                    view,
+                    layer,
+                    title,
+                    short_summary,
+                    body,
+                    tags,
+                },
+            )
+            .await
+        }
+        IpcRequest::MemoryCorrect {
+            repo_path,
+            target_node_id,
+            new_title,
+            new_summary,
+            new_body,
+            reason,
+        } => {
+            handle_memory_correct(
+                state,
+                MemoryCorrectArgs {
+                    repo_path,
+                    target_node_id,
+                    new_title,
+                    new_summary,
+                    new_body,
+                    reason,
+                },
+            )
+            .await
+        }
+        IpcRequest::MemoryQuery {
+            repo_path,
+            query,
+            views,
+            max_nodes,
+            include_global,
+        } => handle_memory_query(state, repo_path, query, views, max_nodes, include_global).await,
+        IpcRequest::MemoryStats { repo_path } => handle_memory_stats(state, repo_path).await,
+        IpcRequest::MemorySyncVault => {
+            let report = spawn_graph(Arc::clone(&state.graph), |graph| graph.sync_vault()).await?;
+            Ok(IpcPayload::VaultSynced(report))
+        }
+        IpcRequest::InboxList { status } => {
+            let proposals = spawn_graph(Arc::clone(&state.graph), move |graph| {
+                graph.list_inbox(status)
+            })
+            .await?;
+            Ok(IpcPayload::InboxProposals(proposals))
+        }
+        IpcRequest::InboxDecide {
+            proposal_id,
+            approve,
+            note,
+        } => handle_inbox_decide(state, proposal_id, approve, note).await,
+        IpcRequest::SystemOneStatus => {
+            let metrics =
+                spawn_system1(Arc::clone(&state.system1), |system1| system1.metrics()).await?;
+            Ok(IpcPayload::SystemOneMetrics(metrics))
+        }
+        IpcRequest::SystemOneTrain => {
+            let metrics =
+                spawn_system1(Arc::clone(&state.system1), |system1| system1.retrain()).await?;
+            Ok(IpcPayload::SystemOneMetrics(metrics))
         }
         IpcRequest::Shutdown => {
             info!("Petición IPC Shutdown recibida; señalizando apagado limpio");
@@ -479,6 +655,51 @@ async fn run_prompt_on_session(
     let history = spawn_store(state.store.clone(), move |s| s.list_messages(session_id)).await?;
     let policy = load_project_policy(&session.repo_path).await?;
 
+    let repo_path_for_mem = session.repo_path.clone();
+    let prompt_for_mem = prompt.clone();
+    let profile = session.profile;
+    let system1_for_mem = Arc::clone(&state.system1);
+    let graph_for_mem = Arc::clone(&state.graph);
+
+    let (project_id, routing, retrieved) = tokio::task::spawn_blocking(move || -> Result<_> {
+        let project_id = ProjectId::from_repo_path(&repo_path_for_mem);
+        let routing = system1_for_mem.route_memory_views(&prompt_for_mem, profile)?;
+        let retrieved = graph_for_mem.retrieve_with_views(
+            project_id,
+            &prompt_for_mem,
+            routing.views.clone(),
+            routing.max_nodes,
+            true,
+        )?;
+        Ok((project_id, routing, retrieved))
+    })
+    .await
+    .map_err(|e| {
+        CorvusError::Storage(format!(
+            "Error en tarea bloqueante de recuperación de memoria: {e}"
+        ))
+    })??;
+
+    let used_summaries_only = profile.summary_only_memory();
+    let memory_snippets: Vec<String> = retrieved
+        .iter()
+        .map(|node| {
+            if used_summaries_only {
+                format!("[{}] {}: {}", node.view, node.title, node.short_summary)
+            } else {
+                let body = node.body.as_deref().unwrap_or("").trim();
+                if body.is_empty() {
+                    format!("[{}] {}: {}", node.view, node.title, node.short_summary)
+                } else {
+                    format!(
+                        "[{}] {}: {}\n{}",
+                        node.view, node.title, node.short_summary, body
+                    )
+                }
+            }
+        })
+        .collect();
+
     let (event_tx, mut event_rx) = mpsc::channel::<AgentEvent>(128);
     let store_for_events = state.store.clone();
     let forwarder = tokio::spawn(async move {
@@ -491,6 +712,14 @@ async fn run_prompt_on_session(
             }
         }
     });
+
+    let _ = event_tx
+        .send(AgentEvent::MemoryRetrieved {
+            nodes_count: retrieved.len(),
+            views: routing.views,
+            used_summaries_only,
+        })
+        .await;
 
     let worktree_executor = WorktreeToolExecutor::new(
         session.worktree_path.clone(),
@@ -522,7 +751,7 @@ async fn run_prompt_on_session(
         .run(
             &req,
             DEFAULT_SYSTEM_RULES,
-            &[],
+            &memory_snippets,
             &history,
             &tools,
             Some(&event_tx),
@@ -537,6 +766,7 @@ async fn run_prompt_on_session(
 
     let run_result = run_result?;
 
+    let prompt_copy = prompt.clone();
     let response_text = run_result.final_response.clone();
     let prompt_for_store = prompt;
     spawn_store(state.store.clone(), move |s| {
@@ -554,6 +784,66 @@ async fn run_prompt_on_session(
         },
     );
     spawn_store(state.store.clone(), move |s| s.append_event(&diff_event)).await?;
+
+    let graph_for_episode = Arc::clone(&state.graph);
+    let system1_for_episode = Arc::clone(&state.system1);
+    let repo_for_episode = session.repo_path.clone();
+    let response_for_episode = run_result.final_response.clone();
+    let files_changed = diff.files.len();
+
+    let (ep_node, proposal_opt) = tokio::task::spawn_blocking(move || -> Result<_> {
+        let (ep_node, proposal_opt) = graph_for_episode.ingest_episode(
+            session_id,
+            project_id,
+            &repo_for_episode,
+            &prompt_copy,
+            &response_for_episode,
+            files_changed,
+        )?;
+        if let Some(ref proposal) = proposal_opt {
+            let (action, confidence, _decision_id) = system1_for_episode.triage_inbox_proposal(
+                proposal.kind,
+                &proposal.title,
+                &proposal.sanitized_summary,
+            )?;
+            graph_for_episode.update_proposal_triage(&proposal.id, &action, confidence)?;
+        }
+        Ok((ep_node, proposal_opt))
+    })
+    .await
+    .map_err(|e| {
+        CorvusError::Storage(format!(
+            "Error en tarea bloqueante de ingesta episódica: {e}"
+        ))
+    })??;
+
+    let recorded_env = AgentEventEnvelope::new(
+        session_id,
+        AgentEvent::MemoryRecorded {
+            node_id: ep_node.id,
+            layer: ep_node.layer,
+            is_global: matches!(ep_node.scope, MemoryScope::Global),
+        },
+    );
+    let proposal_env = proposal_opt.map(|proposal| {
+        AgentEventEnvelope::new(
+            session_id,
+            AgentEvent::InboxProposalCreated {
+                proposal_id: proposal.id,
+                kind: proposal.kind,
+                title: proposal.title,
+            },
+        )
+    });
+
+    spawn_store(state.store.clone(), move |s| {
+        s.append_event(&recorded_env)?;
+        if let Some(ref env) = proposal_env {
+            s.append_event(env)?;
+        }
+        Ok(())
+    })
+    .await?;
 
     Ok(IpcPayload::PromptCompleted {
         session_id,
@@ -621,6 +911,12 @@ async fn handle_rollback(
         },
     );
     spawn_store(state.store.clone(), move |s| s.append_event(&env)).await?;
+
+    let rollback_ctx = format!("rollback checkpoint={} session={session_id}", rolled.id);
+    spawn_system1(Arc::clone(&state.system1), move |system1| {
+        system1.record_rollback_feedback(&rollback_ctx)
+    })
+    .await?;
 
     Ok(IpcPayload::RolledBack {
         session_id,
@@ -710,6 +1006,208 @@ async fn handle_vault_set(
     Ok(IpcPayload::VaultUpdated { metadata })
 }
 
+struct MemoryAddArgs {
+    repo_path: Option<PathBuf>,
+    global: bool,
+    view: GraphView,
+    layer: MemoryLayer,
+    title: String,
+    short_summary: String,
+    body: String,
+    tags: Vec<String>,
+}
+
+async fn handle_memory_add(state: &Arc<DaemonState>, args: MemoryAddArgs) -> Result<IpcPayload> {
+    if !args.global && args.repo_path.is_none() {
+        return Err(CorvusError::Config(
+            "MemoryAdd requiere `repo_path` cuando `global = false`".to_string(),
+        ));
+    }
+
+    let node = spawn_graph(Arc::clone(&state.graph), move |graph| {
+        let scope = if args.global {
+            MemoryScope::Global
+        } else {
+            let repo = args.repo_path.as_deref().ok_or_else(|| {
+                CorvusError::Config(
+                    "MemoryAdd requiere `repo_path` cuando `global = false`".to_string(),
+                )
+            })?;
+            MemoryScope::Project(ProjectId::from_repo_path(repo))
+        };
+
+        graph.add_node(NewNodeInput {
+            scope,
+            view: args.view,
+            layer: args.layer,
+            title: args.title,
+            short_summary: args.short_summary,
+            body: args.body,
+            tags: args.tags,
+            confidence: 1.0,
+            source_session_id: None,
+        })
+    })
+    .await?;
+
+    Ok(IpcPayload::MemoryAdded {
+        node: node.to_summary(1.0),
+    })
+}
+
+struct MemoryCorrectArgs {
+    repo_path: PathBuf,
+    target_node_id: String,
+    new_title: String,
+    new_summary: String,
+    new_body: String,
+    reason: String,
+}
+
+async fn handle_memory_correct(
+    state: &Arc<DaemonState>,
+    args: MemoryCorrectArgs,
+) -> Result<IpcPayload> {
+    let (new_node, superseded_id) = spawn_graph(Arc::clone(&state.graph), move |graph| {
+        let project_id = ProjectId::from_repo_path(&args.repo_path);
+        graph.record_correction(
+            project_id,
+            &args.target_node_id,
+            &args.new_title,
+            &args.new_summary,
+            &args.new_body,
+            &args.reason,
+        )
+    })
+    .await?;
+
+    Ok(IpcPayload::MemoryCorrected {
+        new_node: new_node.to_summary(1.0),
+        superseded_id,
+    })
+}
+
+async fn handle_memory_query(
+    state: &Arc<DaemonState>,
+    repo_path: PathBuf,
+    query: String,
+    views: Vec<GraphView>,
+    max_nodes: Option<usize>,
+    include_global: bool,
+) -> Result<IpcPayload> {
+    let graph = Arc::clone(&state.graph);
+    let system1 = Arc::clone(&state.system1);
+    tokio::task::spawn_blocking(move || {
+        let project_id = ProjectId::from_repo_path(&repo_path);
+        let (routed_views, effective_max) = if views.is_empty() {
+            let routing = system1.route_memory_views(&query, CapabilityProfile::LocalMedium)?;
+            (routing.views, max_nodes.unwrap_or(routing.max_nodes))
+        } else {
+            (views, max_nodes.unwrap_or(0))
+        };
+
+        let nodes = graph.retrieve_with_views(
+            project_id,
+            &query,
+            routed_views.clone(),
+            effective_max,
+            include_global,
+        )?;
+        Ok(IpcPayload::MemoryQueryResult {
+            nodes,
+            routed_views,
+        })
+    })
+    .await
+    .map_err(|e| {
+        CorvusError::Storage(format!(
+            "Error en tarea bloqueante de consulta de memoria: {e}"
+        ))
+    })?
+}
+
+async fn handle_memory_stats(
+    state: &Arc<DaemonState>,
+    repo_path: Option<PathBuf>,
+) -> Result<IpcPayload> {
+    let stats = spawn_graph(Arc::clone(&state.graph), move |graph| {
+        let pid = repo_path.as_deref().map(ProjectId::from_repo_path);
+        graph.stats(pid)
+    })
+    .await?;
+    Ok(IpcPayload::MemoryStats(stats))
+}
+
+async fn handle_inbox_decide(
+    state: &Arc<DaemonState>,
+    proposal_id: String,
+    approve: bool,
+    note: Option<String>,
+) -> Result<IpcPayload> {
+    let graph = Arc::clone(&state.graph);
+    let system1 = Arc::clone(&state.system1);
+
+    let (proposal, promoted_node, system1_metrics, source_session_id) =
+        tokio::task::spawn_blocking(move || -> Result<_> {
+            let (proposal, promoted) =
+                graph.decide_inbox_proposal(&proposal_id, approve, note.as_deref())?;
+            let system1_metrics = system1.record_inbox_feedback(
+                proposal.kind,
+                &proposal.title,
+                &proposal.sanitized_summary,
+                approve,
+            )?;
+            let source_session_id = match proposal.source_node_id.as_deref() {
+                Some(node_id) => graph
+                    .store()
+                    .get_node(node_id)?
+                    .and_then(|node| node.source_session_id),
+                None => None,
+            };
+            let promoted_summary = promoted.map(|node| Box::new(node.to_summary(1.0)));
+            Ok((
+                proposal,
+                promoted_summary,
+                system1_metrics,
+                source_session_id,
+            ))
+        })
+        .await
+        .map_err(|e| {
+            CorvusError::Storage(format!("Error en tarea bloqueante de decisión Inbox: {e}"))
+        })??;
+
+    if let Some(sid) = source_session_id {
+        let accuracy_pct = (system1_metrics.accuracy * 100.0).round().clamp(0.0, 100.0) as u8;
+        let decided_env = AgentEventEnvelope::new(
+            sid,
+            AgentEvent::InboxProposalDecided {
+                proposal_id: proposal.id.clone(),
+                approved: approve,
+            },
+        );
+        let trained_env = AgentEventEnvelope::new(
+            sid,
+            AgentEvent::SystemOneTrained {
+                labeled_examples: system1_metrics.labeled_examples,
+                accuracy_pct,
+            },
+        );
+        spawn_store(state.store.clone(), move |s| {
+            s.append_event(&decided_env)?;
+            s.append_event(&trained_env)?;
+            Ok(())
+        })
+        .await?;
+    }
+
+    Ok(IpcPayload::InboxDecided {
+        proposal: Box::new(proposal),
+        promoted_node,
+        system1_metrics,
+    })
+}
+
 async fn require_session(store: &EventStore, session_id: SessionId) -> Result<SessionSummary> {
     spawn_store(store.clone(), move |s| s.get_session(session_id))
         .await?
@@ -733,6 +1231,30 @@ where
     tokio::task::spawn_blocking(move || f(&store))
         .await
         .map_err(|e| CorvusError::Storage(format!("Error en tarea bloqueante de SQLite: {e}")))?
+}
+
+async fn spawn_graph<F, T>(graph: Arc<ContextGraph>, f: F) -> Result<T>
+where
+    F: FnOnce(&ContextGraph) -> Result<T> + Send + 'static,
+    T: Send + 'static,
+{
+    tokio::task::spawn_blocking(move || f(&graph))
+        .await
+        .map_err(|e| {
+            CorvusError::Storage(format!("Error en tarea bloqueante de ContextGraph: {e}"))
+        })?
+}
+
+async fn spawn_system1<F, T>(system1: Arc<LocalSystemOne>, f: F) -> Result<T>
+where
+    F: FnOnce(&LocalSystemOne) -> Result<T> + Send + 'static,
+    T: Send + 'static,
+{
+    tokio::task::spawn_blocking(move || f(&system1))
+        .await
+        .map_err(|e| {
+            CorvusError::Storage(format!("Error en tarea bloqueante de System-One: {e}"))
+        })?
 }
 
 /// Guardia RAII que garantiza restaurar el estado de la sesión si `SendPrompt`
@@ -778,9 +1300,14 @@ impl Drop for BusySessionGuard {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::VecDeque;
     use std::process::Command;
+    use std::sync::Mutex;
 
-    use corvus_core::{CapabilityProfile, ResourceLimits, SandboxExecOutput, SandboxExecRequest};
+    use corvus_core::{
+        CompiledLlmRequest, LlmResponse, LlmUsage, ModelInfo, ResourceLimits, SandboxExecOutput,
+        SandboxExecRequest,
+    };
     use serde_json::json;
     use tempfile::TempDir;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -1004,5 +1531,209 @@ mod tests {
         }
 
         let _ = server_task.await;
+    }
+
+    struct SessionMockLlm {
+        responses: Mutex<VecDeque<Result<LlmResponse>>>,
+        recorded: Mutex<Vec<CompiledLlmRequest>>,
+    }
+
+    impl SessionMockLlm {
+        fn new(responses: Vec<Result<LlmResponse>>) -> Self {
+            Self {
+                responses: Mutex::new(VecDeque::from(responses)),
+                recorded: Mutex::new(Vec::new()),
+            }
+        }
+
+        fn recorded(&self) -> Vec<CompiledLlmRequest> {
+            self.recorded.lock().unwrap().clone()
+        }
+    }
+
+    #[async_trait]
+    impl LlmProvider for SessionMockLlm {
+        async fn chat(&self, req: CompiledLlmRequest) -> Result<LlmResponse> {
+            self.recorded.lock().unwrap().push(req);
+            self.responses
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or_else(|| Err(CorvusError::Llm("Sin respuestas mock".to_string())))
+        }
+
+        async fn list_models(&self) -> Result<Vec<ModelInfo>> {
+            Ok(vec![])
+        }
+
+        fn provider_name(&self) -> &'static str {
+            "session-mock"
+        }
+    }
+
+    #[tokio::test]
+    async fn new_with_vault_opens_sibling_dbs_and_memory_add_validates_repo_path() {
+        let tmp = TempDir::new().unwrap();
+        let db_path = tmp.path().join("data/corvusd.db");
+        let vault_path = tmp.path().join("obsidian-vault");
+        let state = Arc::new(
+            DaemonState::new_with_vault(
+                &db_path,
+                &vault_path,
+                tmp.path().join("corvusd.sock"),
+                "http://127.0.0.1:11434",
+            )
+            .unwrap(),
+        );
+
+        assert!(tmp.path().join("data/graph.db").exists());
+        assert!(tmp.path().join("data/system1.db").exists());
+        assert_eq!(state.graph().vault_root(), vault_path.as_path());
+
+        let err_resp = handle_request(
+            &state,
+            IpcRequest::MemoryAdd {
+                repo_path: None,
+                global: false,
+                view: GraphView::Semantic,
+                layer: MemoryLayer::Semantic,
+                title: "Sin repo".to_string(),
+                short_summary: "Debe fallar".to_string(),
+                body: String::new(),
+                tags: vec![],
+            },
+        )
+        .await;
+        assert!(matches!(
+            err_resp,
+            IpcResponse::Err { code, .. } if code == "config_error"
+        ));
+    }
+
+    #[tokio::test]
+    async fn frontier_injects_full_memory_body_and_rollback_records_system1_feedback() {
+        let tmp = TempDir::new().unwrap();
+        let repo = init_repo();
+        let db_path = tmp.path().join("data/corvusd.db");
+        let vault_path = tmp.path().join("vault");
+        let mock = Arc::new(SessionMockLlm::new(vec![Ok(LlmResponse {
+            content: "Respuesta con memoria completa.".to_string(),
+            tool_calls: vec![],
+            usage: LlmUsage {
+                prompt_tokens: 30,
+                completion_tokens: 10,
+                total_tokens: 40,
+            },
+            raw_finish_reason: Some("stop".to_string()),
+        })]));
+
+        let state = Arc::new(
+            DaemonState::with_vault_and_provider(
+                &db_path,
+                &vault_path,
+                tmp.path().join("corvusd.sock"),
+                "http://127.0.0.1:11434",
+                mock.clone(),
+            )
+            .unwrap(),
+        );
+
+        let add_resp = handle_request(
+            &state,
+            IpcRequest::MemoryAdd {
+                repo_path: Some(repo.path().to_path_buf()),
+                global: false,
+                view: GraphView::Semantic,
+                layer: MemoryLayer::Semantic,
+                title: "Diseño modular".to_string(),
+                short_summary: "Separar puertos y adaptadores".to_string(),
+                body: "DETALLE_FRONTIER_COMPLETO: Mantener traits en corvus-core.".to_string(),
+                tags: vec!["arquitectura".to_string()],
+            },
+        )
+        .await;
+        assert!(matches!(add_resp, IpcResponse::Ok { .. }));
+
+        let session = match handle_request(
+            &state,
+            IpcRequest::CreateSession {
+                repo_path: repo.path().to_path_buf(),
+                branch_name: None,
+                model: "frontier-test".to_string(),
+                profile: CapabilityProfile::Frontier,
+                network_policy: NetworkPolicy::DenyAll,
+            },
+        )
+        .await
+        {
+            IpcResponse::Ok {
+                payload: IpcPayload::SessionCreated(s),
+            } => s,
+            other => panic!("esperaba SessionCreated, obtenido: {other:?}"),
+        };
+
+        let prompt_resp = handle_request(
+            &state,
+            IpcRequest::SendPrompt {
+                session_id: session.session_id,
+                prompt: "¿Cómo organizamos el diseño modular?".to_string(),
+            },
+        )
+        .await;
+        assert!(matches!(
+            prompt_resp,
+            IpcResponse::Ok {
+                payload: IpcPayload::PromptCompleted { .. }
+            }
+        ));
+
+        let recorded = mock.recorded();
+        assert_eq!(recorded.len(), 1);
+        let sys_msg = &recorded[0].messages[0].content;
+        assert!(sys_msg.contains("DETALLE_FRONTIER_COMPLETO"));
+
+        let events = match handle_request(
+            &state,
+            IpcRequest::GetEvents {
+                session_id: session.session_id,
+                limit: None,
+            },
+        )
+        .await
+        {
+            IpcResponse::Ok {
+                payload: IpcPayload::Events(ev),
+            } => ev,
+            other => panic!("esperaba Events, obtenido: {other:?}"),
+        };
+        assert!(events.iter().any(|e| matches!(
+            e.event,
+            AgentEvent::MemoryRetrieved {
+                nodes_count,
+                used_summaries_only: false,
+                ..
+            } if nodes_count >= 1
+        )));
+
+        let before_metrics = state.system1().metrics().unwrap();
+        let rb_resp = handle_request(
+            &state,
+            IpcRequest::Rollback {
+                session_id: session.session_id,
+                checkpoint_id: corvus_core::CheckpointId::new("0001-init"),
+            },
+        )
+        .await;
+        assert!(matches!(
+            rb_resp,
+            IpcResponse::Ok {
+                payload: IpcPayload::RolledBack { .. }
+            }
+        ));
+        let after_metrics = state.system1().metrics().unwrap();
+        assert_eq!(
+            after_metrics.labeled_examples,
+            before_metrics.labeled_examples + 1
+        );
     }
 }

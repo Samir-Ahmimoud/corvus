@@ -5,9 +5,10 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow};
 use corvus_core::{
-    AgentEventEnvelope, CapabilityProfile, CheckpointId, CheckpointInfo, DiffSummary, HealthStatus,
-    IpcPayload, IpcRequest, IpcResponse, NetworkPolicy, SecretMetadata, SessionId, SessionSummary,
-    default_socket_path,
+    AgentEventEnvelope, CapabilityProfile, CheckpointId, CheckpointInfo, DiffSummary, GraphStats,
+    GraphView, HealthStatus, InboxProposal, InboxProposalStatus, IpcPayload, IpcRequest,
+    IpcResponse, MemoryLayer, MemoryNodeSummary, NetworkPolicy, SecretMetadata, SessionId,
+    SessionSummary, SystemOneMetrics, VaultSyncReport, default_socket_path,
 };
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
@@ -22,6 +23,34 @@ pub struct PromptOutcome {
     pub total_tokens: usize,
     pub tripped_breaker: Option<String>,
     pub diff: DiffSummary,
+}
+
+/// Datos de entrada para crear un nodo en el Context Graph mediante IPC.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MemoryAddInput {
+    pub repo_path: Option<PathBuf>,
+    pub global: bool,
+    pub view: GraphView,
+    pub layer: MemoryLayer,
+    pub title: String,
+    pub short_summary: String,
+    pub body: String,
+    pub tags: Vec<String>,
+}
+
+/// Resultado de una consulta al Context Graph junto con las vistas enrutadas.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MemoryQueryOutcome {
+    pub nodes: Vec<MemoryNodeSummary>,
+    pub routed_views: Vec<GraphView>,
+}
+
+/// Resultado de aprobar o rechazar una propuesta del Inbox junto con las métricas de System-One.
+#[derive(Debug, Clone, PartialEq)]
+pub struct InboxDecisionOutcome {
+    pub proposal: InboxProposal,
+    pub promoted_node: Option<MemoryNodeSummary>,
+    pub system1_metrics: SystemOneMetrics,
 }
 
 /// Cliente JSON-lines sobre Unix Domain Socket para el daemon `corvusd`.
@@ -279,6 +308,148 @@ impl IpcClient {
         }
     }
 
+    /// Inserta un nuevo nodo en el Context Graph (memoria de proyecto o global).
+    pub async fn memory_add(&self, input: MemoryAddInput) -> Result<MemoryNodeSummary> {
+        let req = IpcRequest::MemoryAdd {
+            repo_path: input.repo_path,
+            global: input.global,
+            view: input.view,
+            layer: input.layer,
+            title: input.title,
+            short_summary: input.short_summary,
+            body: input.body,
+            tags: input.tags,
+        };
+        match self.send(&req).await? {
+            IpcPayload::MemoryAdded { node } => Ok(node),
+            other => Err(unexpected_payload("MemoryAdd", other)),
+        }
+    }
+
+    /// Corrige un nodo existente creando su reemplazo causal e invalidando el anterior.
+    pub async fn memory_correct(
+        &self,
+        repo_path: PathBuf,
+        target_node_id: String,
+        new_title: String,
+        new_summary: String,
+        new_body: String,
+        reason: String,
+    ) -> Result<(MemoryNodeSummary, String)> {
+        let req = IpcRequest::MemoryCorrect {
+            repo_path,
+            target_node_id,
+            new_title,
+            new_summary,
+            new_body,
+            reason,
+        };
+        match self.send(&req).await? {
+            IpcPayload::MemoryCorrected {
+                new_node,
+                superseded_id,
+            } => Ok((new_node, superseded_id)),
+            other => Err(unexpected_payload("MemoryCorrect", other)),
+        }
+    }
+
+    /// Consulta el Context Graph mediante enrutamiento por vistas y PPR.
+    pub async fn memory_query(
+        &self,
+        repo_path: PathBuf,
+        query: String,
+        views: Vec<GraphView>,
+        max_nodes: Option<usize>,
+        include_global: bool,
+    ) -> Result<MemoryQueryOutcome> {
+        let req = IpcRequest::MemoryQuery {
+            repo_path,
+            query,
+            views,
+            max_nodes,
+            include_global,
+        };
+        match self.send(&req).await? {
+            IpcPayload::MemoryQueryResult {
+                nodes,
+                routed_views,
+            } => Ok(MemoryQueryOutcome {
+                nodes,
+                routed_views,
+            }),
+            other => Err(unexpected_payload("MemoryQuery", other)),
+        }
+    }
+
+    /// Obtiene estadísticas agregadas del Context Graph y la bóveda Obsidian.
+    pub async fn memory_stats(&self, repo_path: Option<PathBuf>) -> Result<GraphStats> {
+        match self.send(&IpcRequest::MemoryStats { repo_path }).await? {
+            IpcPayload::MemoryStats(stats) => Ok(stats),
+            other => Err(unexpected_payload("MemoryStats", other)),
+        }
+    }
+
+    /// Sincroniza bidireccionalmente el grafo SQLite con la bóveda Markdown Obsidian.
+    pub async fn memory_sync_vault(&self) -> Result<VaultSyncReport> {
+        match self.send(&IpcRequest::MemorySyncVault).await? {
+            IpcPayload::VaultSynced(report) => Ok(report),
+            other => Err(unexpected_payload("MemorySyncVault", other)),
+        }
+    }
+
+    /// Lista las propuestas del Inbox filtradas opcionalmente por estado.
+    pub async fn inbox_list(
+        &self,
+        status: Option<InboxProposalStatus>,
+    ) -> Result<Vec<InboxProposal>> {
+        match self.send(&IpcRequest::InboxList { status }).await? {
+            IpcPayload::InboxProposals(proposals) => Ok(proposals),
+            other => Err(unexpected_payload("InboxList", other)),
+        }
+    }
+
+    /// Aprueba o rechaza una propuesta del Inbox y devuelve las métricas System-One actualizadas.
+    pub async fn inbox_decide(
+        &self,
+        proposal_id: String,
+        approve: bool,
+        note: Option<String>,
+    ) -> Result<InboxDecisionOutcome> {
+        let req = IpcRequest::InboxDecide {
+            proposal_id,
+            approve,
+            note,
+        };
+        match self.send(&req).await? {
+            IpcPayload::InboxDecided {
+                proposal,
+                promoted_node,
+                system1_metrics,
+            } => Ok(InboxDecisionOutcome {
+                proposal: *proposal,
+                promoted_node: promoted_node.map(|node| *node),
+                system1_metrics,
+            }),
+            other => Err(unexpected_payload("InboxDecide", other)),
+        }
+    }
+
+    /// Consulta el estado y métricas calibradas actuales de System-One.
+    pub async fn system1_status(&self) -> Result<SystemOneMetrics> {
+        match self.send(&IpcRequest::SystemOneStatus).await? {
+            IpcPayload::SystemOneMetrics(metrics) => Ok(metrics),
+            other => Err(unexpected_payload("SystemOneStatus", other)),
+        }
+    }
+
+    /// Reentrena el clasificador System-One local con los ejemplos etiquetados acumulados.
+    pub async fn system1_train(&self) -> Result<SystemOneMetrics> {
+        match self.send(&IpcRequest::SystemOneTrain).await? {
+            IpcPayload::SystemOneMetrics(metrics) => Ok(metrics),
+            other => Err(unexpected_payload("SystemOneTrain", other)),
+        }
+    }
+
     /// Solicita el apagado ordenado del daemon `corvusd`.
     pub async fn shutdown(&self) -> Result<()> {
         match self.send(&IpcRequest::Shutdown).await? {
@@ -296,7 +467,9 @@ fn unexpected_payload(op: &str, payload: IpcPayload) -> anyhow::Error {
 mod tests {
     use super::*;
     use chrono::Utc;
-    use corvus_core::{FileChangeStatus, FileDiffStat, SessionStatus};
+    use corvus_core::{
+        FileChangeStatus, FileDiffStat, InboxProposalKind, MemoryScope, ProjectId, SessionStatus,
+    };
     use tempfile::TempDir;
     use tokio::net::UnixListener;
 
@@ -407,5 +580,248 @@ mod tests {
 
         let err = client.shutdown().await.unwrap_err();
         assert_eq!(err.to_string(), "[NOT_ALLOWED] Apagado rechazado en test");
+    }
+
+    #[tokio::test]
+    async fn hito2_memory_inbox_and_system1_roundtrip_works() {
+        let tmp = TempDir::new().unwrap();
+        let sock = tmp.path().join("hito2.sock");
+        let repo_path = PathBuf::from("/tmp/repo-hito2");
+        let project_id = ProjectId::from_repo_path(&repo_path);
+        let vault_path = tmp.path().join("vault");
+        let vault_clone = vault_path.clone();
+
+        let _server = spawn_mock_server(sock.clone(), move |req| {
+            let vault_dir = vault_clone.clone();
+            async move {
+                let now = Utc::now();
+                let sample_node = MemoryNodeSummary {
+                    id: "node-123".to_string(),
+                    scope: MemoryScope::Project(project_id),
+                    view: GraphView::Semantic,
+                    title: "Convención async".to_string(),
+                    short_summary: "Usar tokio::sync en daemons".to_string(),
+                    body: Some("Detalle completo".to_string()),
+                    score: 0.91,
+                    valid_from: now,
+                    valid_to: None,
+                };
+                let sample_metrics = SystemOneMetrics {
+                    total_decisions: 10,
+                    labeled_examples: 8,
+                    accuracy: 0.875,
+                    brier_score: 0.12,
+                    model_version: 3,
+                    last_trained_at: Some(now),
+                };
+
+                match req {
+                    IpcRequest::MemoryAdd { title, .. } => {
+                        let mut node = sample_node;
+                        node.title = title;
+                        IpcResponse::ok(IpcPayload::MemoryAdded { node })
+                    }
+                    IpcRequest::MemoryCorrect {
+                        target_node_id,
+                        new_title,
+                        ..
+                    } => {
+                        let mut node = sample_node;
+                        node.id = "node-124".to_string();
+                        node.title = new_title;
+                        IpcResponse::ok(IpcPayload::MemoryCorrected {
+                            new_node: node,
+                            superseded_id: target_node_id,
+                        })
+                    }
+                    IpcRequest::MemoryQuery { views, .. } => {
+                        let routed_views = if views.is_empty() {
+                            vec![GraphView::Semantic, GraphView::Causal]
+                        } else {
+                            views
+                        };
+                        IpcResponse::ok(IpcPayload::MemoryQueryResult {
+                            nodes: vec![sample_node],
+                            routed_views,
+                        })
+                    }
+                    IpcRequest::MemoryStats { .. } => {
+                        IpcResponse::ok(IpcPayload::MemoryStats(GraphStats {
+                            total_nodes: 14,
+                            active_nodes: 12,
+                            superseded_nodes: 2,
+                            total_edges: 9,
+                            project_nodes: 10,
+                            global_nodes: 4,
+                            pending_inbox: 1,
+                            vault_path: vault_dir,
+                        }))
+                    }
+                    IpcRequest::MemorySyncVault => {
+                        IpcResponse::ok(IpcPayload::VaultSynced(VaultSyncReport {
+                            exported_files: 6,
+                            imported_updates: 2,
+                            vault_path: vault_dir,
+                        }))
+                    }
+                    IpcRequest::InboxList { .. } => {
+                        IpcResponse::ok(IpcPayload::InboxProposals(vec![InboxProposal {
+                            id: "prop-001".to_string(),
+                            kind: InboxProposalKind::PromoteToGlobal,
+                            project_id: Some(project_id),
+                            source_node_id: Some("node-123".to_string()),
+                            title: "Preferir Result tipado".to_string(),
+                            sanitized_summary: "Usar CorvusError en núcleo".to_string(),
+                            sanitized_body: "Cuerpo sanitizado".to_string(),
+                            rationale: "Repetido en 3 sesiones".to_string(),
+                            recommended_action: "approve".to_string(),
+                            confidence: 0.78,
+                            status: InboxProposalStatus::Pending,
+                            created_at: now,
+                            decided_at: None,
+                        }]))
+                    }
+                    IpcRequest::InboxDecide {
+                        proposal_id,
+                        approve,
+                        ..
+                    } => {
+                        let proposal = InboxProposal {
+                            id: proposal_id,
+                            kind: InboxProposalKind::PromoteToGlobal,
+                            project_id: Some(project_id),
+                            source_node_id: Some("node-123".to_string()),
+                            title: "Preferir Result tipado".to_string(),
+                            sanitized_summary: "Usar CorvusError en núcleo".to_string(),
+                            sanitized_body: "Cuerpo sanitizado".to_string(),
+                            rationale: "Repetido en 3 sesiones".to_string(),
+                            recommended_action: "approve".to_string(),
+                            confidence: 0.78,
+                            status: if approve {
+                                InboxProposalStatus::Approved
+                            } else {
+                                InboxProposalStatus::Rejected
+                            },
+                            created_at: now,
+                            decided_at: Some(now),
+                        };
+                        let promoted_node = approve.then(|| {
+                            Box::new(MemoryNodeSummary {
+                                id: "global-001".to_string(),
+                                scope: MemoryScope::Global,
+                                view: GraphView::Semantic,
+                                title: "Preferir Result tipado".to_string(),
+                                short_summary: "Usar CorvusError en núcleo".to_string(),
+                                body: None,
+                                score: 1.0,
+                                valid_from: now,
+                                valid_to: None,
+                            })
+                        });
+                        let mut metrics = sample_metrics;
+                        metrics.labeled_examples += 1;
+                        IpcResponse::ok(IpcPayload::InboxDecided {
+                            proposal: Box::new(proposal),
+                            promoted_node,
+                            system1_metrics: metrics,
+                        })
+                    }
+                    IpcRequest::SystemOneStatus => {
+                        IpcResponse::ok(IpcPayload::SystemOneMetrics(sample_metrics))
+                    }
+                    IpcRequest::SystemOneTrain => {
+                        let mut metrics = sample_metrics;
+                        metrics.model_version += 1;
+                        IpcResponse::ok(IpcPayload::SystemOneMetrics(metrics))
+                    }
+                    other => IpcResponse::err("UNHANDLED", format!("{other:?}")),
+                }
+            }
+        })
+        .await;
+
+        let client = IpcClient::new(sock);
+
+        let added = client
+            .memory_add(MemoryAddInput {
+                repo_path: Some(repo_path.clone()),
+                global: false,
+                view: GraphView::Semantic,
+                layer: MemoryLayer::Semantic,
+                title: "Regla nueva".to_string(),
+                short_summary: "Resumen corto".to_string(),
+                body: "Cuerpo".to_string(),
+                tags: vec!["rust".to_string()],
+            })
+            .await
+            .expect("memory_add");
+        assert_eq!(added.title, "Regla nueva");
+
+        let (corrected, superseded_id) = client
+            .memory_correct(
+                repo_path.clone(),
+                "node-123".to_string(),
+                "Regla v2".to_string(),
+                "Resumen v2".to_string(),
+                "Cuerpo v2".to_string(),
+                "Obsoleta".to_string(),
+            )
+            .await
+            .expect("memory_correct");
+        assert_eq!(corrected.id, "node-124");
+        assert_eq!(superseded_id, "node-123");
+
+        let query_res = client
+            .memory_query(
+                repo_path.clone(),
+                "async".to_string(),
+                vec![],
+                Some(5),
+                true,
+            )
+            .await
+            .expect("memory_query");
+        assert_eq!(query_res.nodes.len(), 1);
+        assert_eq!(
+            query_res.routed_views,
+            vec![GraphView::Semantic, GraphView::Causal]
+        );
+
+        let stats = client
+            .memory_stats(Some(repo_path))
+            .await
+            .expect("memory_stats");
+        assert_eq!(stats.total_nodes, 14);
+        assert_eq!(stats.pending_inbox, 1);
+        assert_eq!(stats.vault_path, vault_path);
+
+        let sync = client.memory_sync_vault().await.expect("memory_sync_vault");
+        assert_eq!(sync.exported_files, 6);
+        assert_eq!(sync.imported_updates, 2);
+
+        let proposals = client
+            .inbox_list(Some(InboxProposalStatus::Pending))
+            .await
+            .expect("inbox_list");
+        assert_eq!(proposals.len(), 1);
+        assert_eq!(proposals[0].id, "prop-001");
+
+        let decision = client
+            .inbox_decide("prop-001".to_string(), true, Some("ok".to_string()))
+            .await
+            .expect("inbox_decide");
+        assert_eq!(decision.proposal.status, InboxProposalStatus::Approved);
+        assert_eq!(
+            decision.promoted_node.as_ref().map(|n| n.id.as_str()),
+            Some("global-001")
+        );
+        assert_eq!(decision.system1_metrics.labeled_examples, 9);
+
+        let status = client.system1_status().await.expect("system1_status");
+        assert_eq!(status.labeled_examples, 8);
+        assert_eq!(status.model_version, 3);
+
+        let trained = client.system1_train().await.expect("system1_train");
+        assert_eq!(trained.model_version, 4);
     }
 }

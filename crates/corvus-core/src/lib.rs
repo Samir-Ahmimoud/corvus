@@ -8,7 +8,7 @@ pub mod types;
 pub use error::{CorvusError, Result};
 pub use ipc::{
     HealthStatus, IpcPayload, IpcRequest, IpcResponse, default_db_path, default_runtime_dir,
-    default_socket_path,
+    default_socket_path, default_vault_path,
 };
 pub use traits::{
     AgentBackend, AgentRunRequest, AgentRunResult, CalibratedChoice, ChatMessage, ChatRole,
@@ -19,9 +19,11 @@ pub use traits::{
 };
 pub use types::{
     AgentEvent, AgentEventEnvelope, CapabilityProfile, CheckpointId, CheckpointInfo,
-    CircuitBreakerConfig, DiffSummary, FileChangeStatus, FileDiffStat, NetworkPolicy,
-    ProfileCapabilities, ProjectId, ProjectPolicy, ResourceLimits, SandboxPolicy, SecretMetadata,
-    SessionId, SessionStatus, SessionSummary, TaskId, WorktreeInfo,
+    CircuitBreakerConfig, DiffSummary, EdgeRelation, FileChangeStatus, FileDiffStat, GraphStats,
+    InboxProposal, InboxProposalKind, InboxProposalStatus, MemoryLayer, MemoryStatus,
+    NetworkPolicy, ProfileCapabilities, ProjectId, ProjectPolicy, ResourceLimits, SandboxPolicy,
+    SecretMetadata, SessionId, SessionStatus, SessionSummary, SystemOneMetrics, TaskId,
+    VaultSyncReport, WorktreeInfo,
 };
 
 #[cfg(test)]
@@ -106,6 +108,52 @@ max_total_tokens = 32000
             session_id,
             checkpoint_id: CheckpointId::new("0001-init"),
         });
+        let resp_json = serde_json::to_string(&resp).unwrap();
+        let resp_decoded: IpcResponse = serde_json::from_str(&resp_json).unwrap();
+        assert_eq!(resp, resp_decoded);
+    }
+
+    #[test]
+    fn project_id_from_repo_path_is_deterministic_and_distinct() {
+        let a1 = ProjectId::from_repo_path(std::path::Path::new("/tmp/corvus-repo-a"));
+        let a2 = ProjectId::from_repo_path(std::path::Path::new("/tmp/corvus-repo-a"));
+        let b = ProjectId::from_repo_path(std::path::Path::new("/tmp/corvus-repo-b"));
+        assert_eq!(a1, a2);
+        assert_ne!(a1, b);
+    }
+
+    #[test]
+    fn hito2_enums_and_ipc_roundtrip_work() {
+        assert_eq!(GraphView::from_str("causal").unwrap(), GraphView::Causal);
+        assert_eq!(
+            MemoryLayer::from_str("procedural").unwrap(),
+            MemoryLayer::Procedural
+        );
+        assert_eq!(
+            EdgeRelation::from_str("invalidates").unwrap(),
+            EdgeRelation::Invalidates
+        );
+
+        let req = IpcRequest::MemoryQuery {
+            repo_path: PathBuf::from("/tmp/repo"),
+            query: "errores de borrow checker".to_string(),
+            views: vec![GraphView::Causal, GraphView::Temporal],
+            max_nodes: Some(5),
+            include_global: true,
+        };
+        let encoded = serde_json::to_string(&req).unwrap();
+        let decoded: IpcRequest = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(req, decoded);
+
+        let metrics = SystemOneMetrics {
+            total_decisions: 12,
+            labeled_examples: 8,
+            accuracy: 0.875,
+            brier_score: 0.11,
+            model_version: 2,
+            last_trained_at: None,
+        };
+        let resp = IpcResponse::ok(IpcPayload::SystemOneMetrics(metrics));
         let resp_json = serde_json::to_string(&resp).unwrap();
         let resp_decoded: IpcResponse = serde_json::from_str(&resp_json).unwrap();
         assert_eq!(resp, resp_decoded);

@@ -12,12 +12,12 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use corvus_core::{
-    AgentEvent, CapabilityProfile, CheckpointId, FileChangeStatus, NetworkPolicy, SessionId,
-    default_socket_path,
+    AgentEvent, CapabilityProfile, CheckpointId, FileChangeStatus, GraphView, InboxProposalStatus,
+    MemoryLayer, MemoryScope, NetworkPolicy, SessionId, SystemOneMetrics, default_socket_path,
 };
 use tracing_subscriber::EnvFilter;
 
-use crate::client::IpcClient;
+use crate::client::{IpcClient, MemoryAddInput};
 
 const DEFAULT_MODEL: &str = "gemma4:e4b-it-qat";
 const DEFAULT_OLLAMA_URL: &str = "http://127.0.0.1:11434";
@@ -73,6 +73,24 @@ enum Commands {
         command: VaultCommand,
     },
 
+    /// Consulta, añade, corrige y sincroniza memoria en el Context Graph temporal.
+    Memory {
+        #[command(subcommand)]
+        command: MemoryCommand,
+    },
+
+    /// Revisa, aprueba o rechaza propuestas del Inbox de aprendizaje (1 tecla / CLI).
+    Inbox {
+        #[command(subcommand)]
+        command: InboxCommand,
+    },
+
+    /// Inspecciona y entrena el plano de decisiones local System-One.
+    System1 {
+        #[command(subcommand)]
+        command: System1Command,
+    },
+
     /// Inicia la interfaz interactiva en terminal (TUI).
     Tui {
         /// Modelo LLM por defecto al crear sesiones nuevas desde la TUI.
@@ -88,6 +106,9 @@ enum DaemonCommand {
         /// Ruta personalizada a la base de datos SQLite de `corvusd`.
         #[arg(long, value_name = "PATH")]
         db: Option<PathBuf>,
+        /// Ruta personalizada a la bóveda Markdown Obsidian de `corvusd`.
+        #[arg(long, value_name = "PATH")]
+        vault: Option<PathBuf>,
     },
     /// Consulta el estado de salud de `corvusd`.
     Status,
@@ -181,6 +202,116 @@ enum VaultCommand {
     List,
 }
 
+#[derive(Debug, Subcommand)]
+enum MemoryCommand {
+    /// Añade manualmente un nodo al Context Graph (proyecto o global).
+    Add {
+        /// Ruta del repositorio Git para memoria de proyecto.
+        #[arg(long, value_name = "PATH")]
+        repo: Option<PathBuf>,
+        /// Guarda el nodo en la capa de memoria global (sanitizada).
+        #[arg(long)]
+        global: bool,
+        /// Vista del Context Graph (`semantic`, `temporal`, `causal`, `entity`).
+        #[arg(long, default_value = "semantic", value_name = "VIEW")]
+        view: GraphView,
+        /// Capa cognitiva (`episodic`, `semantic`, `procedural`).
+        #[arg(long, default_value = "semantic", value_name = "LAYER")]
+        layer: MemoryLayer,
+        /// Título breve del nodo.
+        #[arg(long, value_name = "TITLE")]
+        title: String,
+        /// Resumen compacto del nodo.
+        #[arg(long, value_name = "SUMMARY")]
+        summary: String,
+        /// Cuerpo detallado opcional (si se omite, se reutiliza `--summary`).
+        #[arg(long, value_name = "BODY")]
+        body: Option<String>,
+        /// Etiquetas asociadas al nodo (puede repetirse).
+        #[arg(long = "tag", value_name = "TAG")]
+        tags: Vec<String>,
+    },
+    /// Consulta nodos relevantes en el Context Graph mediante enrutamiento Jev-Mem y PPR.
+    Query {
+        /// Ruta del repositorio Git del proyecto.
+        #[arg(long, value_name = "PATH")]
+        repo: PathBuf,
+        /// Texto de consulta semántica, temporal o causal.
+        query: String,
+        /// Vistas explícitas a consultar (si se omite, enruta automáticamente).
+        #[arg(long = "view", value_name = "VIEW")]
+        views: Vec<GraphView>,
+        /// Límite máximo de nodos devueltos.
+        #[arg(long, value_name = "N")]
+        max_nodes: Option<usize>,
+        /// Incluye también nodos aprobados de la memoria global.
+        #[arg(long, default_value_t = true, action = clap::ArgAction::Set, value_name = "BOOL")]
+        include_global: bool,
+    },
+    /// Corrige un nodo existente invalidándolo temporalmente mediante un nuevo nodo causal.
+    Correct {
+        /// Ruta del repositorio Git del proyecto propietario del nodo.
+        #[arg(long, value_name = "PATH")]
+        repo: PathBuf,
+        /// Identificador del nodo antiguo a invalidar.
+        target_node_id: String,
+        /// Título del nodo corregido.
+        #[arg(long, value_name = "TITLE")]
+        title: String,
+        /// Resumen compacto actualizado.
+        #[arg(long, value_name = "SUMMARY")]
+        summary: String,
+        /// Cuerpo detallado opcional (si se omite, se reutiliza `--summary`).
+        #[arg(long, value_name = "BODY")]
+        body: Option<String>,
+        /// Motivo de la corrección temporal.
+        #[arg(long, value_name = "REASON")]
+        reason: String,
+    },
+    /// Muestra estadísticas del Context Graph y de la bóveda Obsidian.
+    Stats {
+        /// Ruta opcional del repositorio Git para incluir conteo de proyecto.
+        #[arg(long, value_name = "PATH")]
+        repo: Option<PathBuf>,
+    },
+    /// Sincroniza bidireccionalmente el grafo SQLite con la bóveda Markdown Obsidian.
+    Sync,
+}
+
+#[derive(Debug, Subcommand)]
+enum InboxCommand {
+    /// Lista propuestas del Inbox (por defecto solo las pendientes).
+    List {
+        /// Muestra todas las propuestas, incluidas aprobadas y rechazadas.
+        #[arg(long)]
+        all: bool,
+    },
+    /// Aprueba una propuesta del Inbox y entrena System-One con la etiqueta positiva.
+    Approve {
+        /// Identificador de la propuesta a aprobar.
+        proposal_id: String,
+        /// Nota opcional de auditoría.
+        #[arg(long, value_name = "NOTE")]
+        note: Option<String>,
+    },
+    /// Rechaza una propuesta del Inbox y entrena System-One con la etiqueta negativa.
+    Reject {
+        /// Identificador de la propuesta a rechazar.
+        proposal_id: String,
+        /// Nota opcional de auditoría.
+        #[arg(long, value_name = "NOTE")]
+        note: Option<String>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum System1Command {
+    /// Muestra las métricas calibradas actuales de System-One.
+    Status,
+    /// Reentrena el clasificador local System-One con los ejemplos etiquetados.
+    Train,
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
@@ -216,6 +347,9 @@ async fn run_cli(cli: Cli) -> Result<()> {
         }
         Commands::Session { command } => handle_session_command(command, &client).await,
         Commands::Vault { command } => handle_vault_command(command, &client).await,
+        Commands::Memory { command } => handle_memory_command(command, &client).await,
+        Commands::Inbox { command } => handle_inbox_command(command, &client).await,
+        Commands::System1 { command } => handle_system1_command(command, &client).await,
         Commands::Tui { model } => tui::run_tui(client, model).await,
     }
 }
@@ -227,7 +361,7 @@ async fn handle_daemon_command(
     explicit_ollama_url: Option<&str>,
 ) -> Result<()> {
     match command {
-        DaemonCommand::Start { db } => {
+        DaemonCommand::Start { db, vault } => {
             if matches!(
                 tokio::time::timeout(Duration::from_millis(250), client.ping()).await,
                 Ok(Ok(()))
@@ -246,6 +380,9 @@ async fn handle_daemon_command(
             }
             if let Some(db_path) = db {
                 cmd.arg("--db").arg(db_path);
+            }
+            if let Some(vault_path) = vault {
+                cmd.arg("--vault").arg(vault_path);
             }
             if let Some(url) = explicit_ollama_url {
                 cmd.arg("--ollama-url").arg(url);
@@ -499,6 +636,209 @@ async fn handle_vault_command(command: VaultCommand, client: &IpcClient) -> Resu
     }
 }
 
+async fn handle_memory_command(command: MemoryCommand, client: &IpcClient) -> Result<()> {
+    match command {
+        MemoryCommand::Add {
+            repo,
+            global,
+            view,
+            layer,
+            title,
+            summary,
+            body,
+            tags,
+        } => {
+            let effective_body = body.unwrap_or_else(|| summary.clone());
+            let node = client
+                .memory_add(MemoryAddInput {
+                    repo_path: repo,
+                    global,
+                    view,
+                    layer,
+                    title,
+                    short_summary: summary,
+                    body: effective_body,
+                    tags,
+                })
+                .await?;
+            println!("Nodo de memoria registrado:");
+            print_memory_node(&node);
+            Ok(())
+        }
+        MemoryCommand::Query {
+            repo,
+            query,
+            views,
+            max_nodes,
+            include_global,
+        } => {
+            let outcome = client
+                .memory_query(repo, query, views, max_nodes, include_global)
+                .await?;
+            let routed: Vec<String> = outcome
+                .routed_views
+                .iter()
+                .map(ToString::to_string)
+                .collect();
+            println!(
+                "Vistas consultadas: [{}] | Nodos recuperados: {}",
+                routed.join(", "),
+                outcome.nodes.len()
+            );
+            if outcome.nodes.is_empty() {
+                println!("No se encontraron nodos relevantes.");
+                return Ok(());
+            }
+            for node in &outcome.nodes {
+                println!();
+                print_memory_node(node);
+            }
+            Ok(())
+        }
+        MemoryCommand::Correct {
+            repo,
+            target_node_id,
+            title,
+            summary,
+            body,
+            reason,
+        } => {
+            let effective_body = body.unwrap_or_else(|| summary.clone());
+            let (new_node, superseded_id) = client
+                .memory_correct(repo, target_node_id, title, summary, effective_body, reason)
+                .await?;
+            println!("Corrección temporal aplicada (nodo invalidado: {superseded_id}):");
+            print_memory_node(&new_node);
+            Ok(())
+        }
+        MemoryCommand::Stats { repo } => {
+            let stats = client.memory_stats(repo).await?;
+            println!("Estadísticas del Context Graph:");
+            println!("  Nodos totales:      {}", stats.total_nodes);
+            println!("  Nodos activos:      {}", stats.active_nodes);
+            println!("  Nodos invalidados:  {}", stats.superseded_nodes);
+            println!("  Aristas totales:    {}", stats.total_edges);
+            println!("  Memoria proyecto:   {}", stats.project_nodes);
+            println!("  Memoria global:     {}", stats.global_nodes);
+            println!("  Inbox pendiente:    {}", stats.pending_inbox);
+            println!("  Bóveda Obsidian:    {}", stats.vault_path.display());
+            Ok(())
+        }
+        MemoryCommand::Sync => {
+            let report = client.memory_sync_vault().await?;
+            println!(
+                "Bóveda sincronizada ({}): {} archivos exportados, {} actualizaciones importadas.",
+                report.vault_path.display(),
+                report.exported_files,
+                report.imported_updates
+            );
+            Ok(())
+        }
+    }
+}
+
+async fn handle_inbox_command(command: InboxCommand, client: &IpcClient) -> Result<()> {
+    match command {
+        InboxCommand::List { all } => {
+            let status = if all {
+                None
+            } else {
+                Some(InboxProposalStatus::Pending)
+            };
+            let proposals = client.inbox_list(status).await?;
+            if proposals.is_empty() {
+                println!("No hay propuestas en el Inbox.");
+                return Ok(());
+            }
+            for prop in proposals {
+                println!(
+                    "[{}] {} | {} | {}",
+                    prop.status.to_string().to_uppercase(),
+                    prop.id,
+                    prop.kind,
+                    prop.title
+                );
+                println!("  Resumen: {}", prop.sanitized_summary);
+                println!(
+                    "  System-One: {} ({:.0}%) | {}",
+                    prop.recommended_action,
+                    prop.confidence * 100.0,
+                    prop.rationale
+                );
+            }
+            Ok(())
+        }
+        InboxCommand::Approve { proposal_id, note } => {
+            let outcome = client.inbox_decide(proposal_id, true, note).await?;
+            println!(
+                "Propuesta {} marcada como {}.",
+                outcome.proposal.id, outcome.proposal.status
+            );
+            if let Some(node) = outcome.promoted_node {
+                println!("Promovido a memoria global:");
+                print_memory_node(&node);
+            }
+            print_system1_metrics(&outcome.system1_metrics);
+            Ok(())
+        }
+        InboxCommand::Reject { proposal_id, note } => {
+            let outcome = client.inbox_decide(proposal_id, false, note).await?;
+            println!(
+                "Propuesta {} marcada como {}.",
+                outcome.proposal.id, outcome.proposal.status
+            );
+            print_system1_metrics(&outcome.system1_metrics);
+            Ok(())
+        }
+    }
+}
+
+async fn handle_system1_command(command: System1Command, client: &IpcClient) -> Result<()> {
+    match command {
+        System1Command::Status => {
+            let metrics = client.system1_status().await?;
+            print_system1_metrics(&metrics);
+            Ok(())
+        }
+        System1Command::Train => {
+            let metrics = client.system1_train().await?;
+            println!("Modelo System-One reentrenado:");
+            print_system1_metrics(&metrics);
+            Ok(())
+        }
+    }
+}
+
+fn print_memory_node(node: &corvus_core::MemoryNodeSummary) {
+    let scope = match node.scope {
+        MemoryScope::Global => "global".to_string(),
+        MemoryScope::Project(pid) => format!("project({pid})"),
+    };
+    println!(
+        "- {} | {} | vista={} | score={:.3}",
+        node.id, scope, node.view, node.score
+    );
+    println!("  Título:  {}", node.title);
+    println!("  Resumen: {}", node.short_summary);
+    if let Some(body) = &node.body
+        && !body.trim().is_empty()
+        && body != &node.short_summary
+    {
+        println!("  Cuerpo:  {body}");
+    }
+}
+
+fn print_system1_metrics(metrics: &SystemOneMetrics) {
+    println!(
+        "System-One v{} | decisiones={} | ejemplos_etiquetados={} | accuracy={:.1}% | brier={:.3}",
+        metrics.model_version,
+        metrics.total_decisions,
+        metrics.labeled_examples,
+        metrics.accuracy * 100.0,
+        metrics.brier_score
+    );
+}
+
 fn read_secret_from_stdin(name: &str, value_stdin: bool) -> Result<String> {
     let raw = if value_stdin {
         let mut buf = String::new();
@@ -616,6 +956,41 @@ fn describe_event(event: &AgentEvent) -> String {
         }
         AgentEvent::SessionFinished { status } => format!("SessionFinished status={status:?}"),
         AgentEvent::ErrorOccurred { message } => format!("ErrorOccurred: {message}"),
+        AgentEvent::MemoryRetrieved {
+            nodes_count,
+            views,
+            used_summaries_only,
+        } => {
+            let views_str: Vec<String> = views.iter().map(ToString::to_string).collect();
+            format!(
+                "MemoryRetrieved nodes={nodes_count} views=[{}] summaries_only={used_summaries_only}",
+                views_str.join(",")
+            )
+        }
+        AgentEvent::MemoryRecorded {
+            node_id,
+            layer,
+            is_global,
+        } => {
+            let scope = if *is_global { "global" } else { "project" };
+            format!("MemoryRecorded id={node_id} layer={layer} scope={scope}")
+        }
+        AgentEvent::InboxProposalCreated {
+            proposal_id,
+            kind,
+            title,
+        } => format!("InboxProposalCreated id={proposal_id} kind={kind} title={title}"),
+        AgentEvent::InboxProposalDecided {
+            proposal_id,
+            approved,
+        } => {
+            let decision = if *approved { "approved" } else { "rejected" };
+            format!("InboxProposalDecided id={proposal_id} decision={decision}")
+        }
+        AgentEvent::SystemOneTrained {
+            labeled_examples,
+            accuracy_pct,
+        } => format!("SystemOneTrained examples={labeled_examples} accuracy={accuracy_pct}%"),
     }
 }
 
@@ -623,6 +998,7 @@ fn describe_event(event: &AgentEvent) -> String {
 mod tests {
     use super::*;
     use crate::doctor::{CheckItem, DoctorReport, format_doctor_report};
+    use corvus_core::InboxProposalKind;
 
     #[test]
     fn cli_parses_global_flags_and_daemon_subcommands() {
@@ -636,6 +1012,8 @@ mod tests {
             "start",
             "--db",
             "/tmp/corvusd.db",
+            "--vault",
+            "/tmp/corvus-vault",
         ])
         .unwrap();
 
@@ -643,8 +1021,11 @@ mod tests {
         assert_eq!(cli.ollama_url.as_deref(), Some("http://127.0.0.1:11435"));
         match cli.command {
             Commands::Daemon {
-                command: DaemonCommand::Start { db },
-            } => assert_eq!(db, Some(PathBuf::from("/tmp/corvusd.db"))),
+                command: DaemonCommand::Start { db, vault },
+            } => {
+                assert_eq!(db, Some(PathBuf::from("/tmp/corvusd.db")));
+                assert_eq!(vault, Some(PathBuf::from("/tmp/corvus-vault")));
+            }
             other => panic!("comando inesperado: {other:?}"),
         }
     }
@@ -816,5 +1197,312 @@ mod tests {
         assert!(text.contains("Sandbox bwrap"));
         assert!(text.contains("gemma4:e4b-it-qat  [recomendado por defecto]"));
         assert!(text.contains("Resumen: 2/2 comprobaciones correctas."));
+    }
+
+    #[test]
+    fn cli_parses_memory_subcommands() {
+        let add_cli = Cli::try_parse_from([
+            "corvus",
+            "memory",
+            "add",
+            "--repo",
+            "/tmp/repo-a",
+            "--global",
+            "--view",
+            "causal",
+            "--layer",
+            "procedural",
+            "--title",
+            "Regla bwrap",
+            "--summary",
+            "Usar --unshare-net",
+            "--body",
+            "Aislamiento de red estricto",
+            "--tag",
+            "sandbox",
+            "--tag",
+            "linux",
+        ])
+        .unwrap();
+        match add_cli.command {
+            Commands::Memory {
+                command:
+                    MemoryCommand::Add {
+                        repo,
+                        global,
+                        view,
+                        layer,
+                        title,
+                        summary,
+                        body,
+                        tags,
+                    },
+            } => {
+                assert_eq!(repo, Some(PathBuf::from("/tmp/repo-a")));
+                assert!(global);
+                assert_eq!(view, GraphView::Causal);
+                assert_eq!(layer, MemoryLayer::Procedural);
+                assert_eq!(title, "Regla bwrap");
+                assert_eq!(summary, "Usar --unshare-net");
+                assert_eq!(body.as_deref(), Some("Aislamiento de red estricto"));
+                assert_eq!(tags, vec!["sandbox", "linux"]);
+            }
+            other => panic!("comando inesperado: {other:?}"),
+        }
+
+        let add_defaults = Cli::try_parse_from([
+            "corvus",
+            "memory",
+            "add",
+            "--title",
+            "Nota",
+            "--summary",
+            "Resumen",
+        ])
+        .unwrap();
+        match add_defaults.command {
+            Commands::Memory {
+                command:
+                    MemoryCommand::Add {
+                        repo,
+                        global,
+                        view,
+                        layer,
+                        body,
+                        tags,
+                        ..
+                    },
+            } => {
+                assert_eq!(repo, None);
+                assert!(!global);
+                assert_eq!(view, GraphView::Semantic);
+                assert_eq!(layer, MemoryLayer::Semantic);
+                assert_eq!(body, None);
+                assert!(tags.is_empty());
+            }
+            other => panic!("comando inesperado: {other:?}"),
+        }
+
+        let query_cli = Cli::try_parse_from([
+            "corvus",
+            "memory",
+            "query",
+            "--repo",
+            "/tmp/repo-a",
+            "errores tokio",
+            "--view",
+            "temporal",
+            "--view",
+            "causal",
+            "--max-nodes",
+            "6",
+            "--include-global",
+            "false",
+        ])
+        .unwrap();
+        match query_cli.command {
+            Commands::Memory {
+                command:
+                    MemoryCommand::Query {
+                        repo,
+                        query,
+                        views,
+                        max_nodes,
+                        include_global,
+                    },
+            } => {
+                assert_eq!(repo, PathBuf::from("/tmp/repo-a"));
+                assert_eq!(query, "errores tokio");
+                assert_eq!(views, vec![GraphView::Temporal, GraphView::Causal]);
+                assert_eq!(max_nodes, Some(6));
+                assert!(!include_global);
+            }
+            other => panic!("comando inesperado: {other:?}"),
+        }
+
+        let query_default_global = Cli::try_parse_from([
+            "corvus",
+            "memory",
+            "query",
+            "--repo",
+            "/tmp/repo-a",
+            "arquitectura",
+        ])
+        .unwrap();
+        assert!(matches!(
+            query_default_global.command,
+            Commands::Memory {
+                command: MemoryCommand::Query {
+                    include_global: true,
+                    max_nodes: None,
+                    ..
+                }
+            }
+        ));
+
+        let correct_cli = Cli::try_parse_from([
+            "corvus",
+            "memory",
+            "correct",
+            "--repo",
+            "/tmp/repo-a",
+            "node-42",
+            "--title",
+            "Nuevo enfoque",
+            "--summary",
+            "Usar Tokio Mutex",
+            "--reason",
+            "Evita bloqueo entre awaits",
+        ])
+        .unwrap();
+        match correct_cli.command {
+            Commands::Memory {
+                command:
+                    MemoryCommand::Correct {
+                        repo,
+                        target_node_id,
+                        title,
+                        summary,
+                        body,
+                        reason,
+                    },
+            } => {
+                assert_eq!(repo, PathBuf::from("/tmp/repo-a"));
+                assert_eq!(target_node_id, "node-42");
+                assert_eq!(title, "Nuevo enfoque");
+                assert_eq!(summary, "Usar Tokio Mutex");
+                assert_eq!(body, None);
+                assert_eq!(reason, "Evita bloqueo entre awaits");
+            }
+            other => panic!("comando inesperado: {other:?}"),
+        }
+
+        let stats_cli =
+            Cli::try_parse_from(["corvus", "memory", "stats", "--repo", "/tmp/repo-a"]).unwrap();
+        assert!(matches!(
+            stats_cli.command,
+            Commands::Memory {
+                command: MemoryCommand::Stats { repo: Some(_) }
+            }
+        ));
+
+        let sync_cli = Cli::try_parse_from(["corvus", "memory", "sync"]).unwrap();
+        assert!(matches!(
+            sync_cli.command,
+            Commands::Memory {
+                command: MemoryCommand::Sync
+            }
+        ));
+    }
+
+    #[test]
+    fn cli_parses_inbox_and_system1_subcommands() {
+        let list_default = Cli::try_parse_from(["corvus", "inbox", "list"]).unwrap();
+        assert!(matches!(
+            list_default.command,
+            Commands::Inbox {
+                command: InboxCommand::List { all: false }
+            }
+        ));
+
+        let list_all = Cli::try_parse_from(["corvus", "inbox", "list", "--all"]).unwrap();
+        assert!(matches!(
+            list_all.command,
+            Commands::Inbox {
+                command: InboxCommand::List { all: true }
+            }
+        ));
+
+        let approve = Cli::try_parse_from([
+            "corvus",
+            "inbox",
+            "approve",
+            "prop-9",
+            "--note",
+            "verificado",
+        ])
+        .unwrap();
+        match approve.command {
+            Commands::Inbox {
+                command: InboxCommand::Approve { proposal_id, note },
+            } => {
+                assert_eq!(proposal_id, "prop-9");
+                assert_eq!(note.as_deref(), Some("verificado"));
+            }
+            other => panic!("comando inesperado: {other:?}"),
+        }
+
+        let reject =
+            Cli::try_parse_from(["corvus", "inbox", "reject", "prop-10", "--note", "ruido"])
+                .unwrap();
+        match reject.command {
+            Commands::Inbox {
+                command: InboxCommand::Reject { proposal_id, note },
+            } => {
+                assert_eq!(proposal_id, "prop-10");
+                assert_eq!(note.as_deref(), Some("ruido"));
+            }
+            other => panic!("comando inesperado: {other:?}"),
+        }
+
+        let s1_status = Cli::try_parse_from(["corvus", "system1", "status"]).unwrap();
+        assert!(matches!(
+            s1_status.command,
+            Commands::System1 {
+                command: System1Command::Status
+            }
+        ));
+
+        let s1_train = Cli::try_parse_from(["corvus", "system1", "train"]).unwrap();
+        assert!(matches!(
+            s1_train.command,
+            Commands::System1 {
+                command: System1Command::Train
+            }
+        ));
+    }
+
+    #[test]
+    fn describe_event_formats_hito2_variants() {
+        let retrieved = describe_event(&AgentEvent::MemoryRetrieved {
+            nodes_count: 3,
+            views: vec![GraphView::Semantic, GraphView::Causal],
+            used_summaries_only: true,
+        });
+        assert!(retrieved.contains("MemoryRetrieved"));
+        assert!(retrieved.contains("nodes=3"));
+        assert!(retrieved.contains("semantic,causal"));
+
+        let recorded = describe_event(&AgentEvent::MemoryRecorded {
+            node_id: "n-1".to_string(),
+            layer: MemoryLayer::Episodic,
+            is_global: false,
+        });
+        assert!(recorded.contains("MemoryRecorded"));
+        assert!(recorded.contains("layer=episodic"));
+        assert!(recorded.contains("scope=project"));
+
+        let created = describe_event(&AgentEvent::InboxProposalCreated {
+            proposal_id: "p-7".to_string(),
+            kind: InboxProposalKind::CandidateRule,
+            title: "Regla CLI".to_string(),
+        });
+        assert!(created.contains("InboxProposalCreated"));
+        assert!(created.contains("kind=candidate_rule"));
+
+        let decided = describe_event(&AgentEvent::InboxProposalDecided {
+            proposal_id: "p-7".to_string(),
+            approved: true,
+        });
+        assert!(decided.contains("InboxProposalDecided"));
+        assert!(decided.contains("decision=approved"));
+
+        let trained = describe_event(&AgentEvent::SystemOneTrained {
+            labeled_examples: 12,
+            accuracy_pct: 91,
+        });
+        assert!(trained.contains("SystemOneTrained"));
+        assert!(trained.contains("examples=12"));
+        assert!(trained.contains("accuracy=91%"));
     }
 }

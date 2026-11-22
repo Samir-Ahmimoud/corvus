@@ -263,3 +263,10 @@ Este documento recoge las decisiones de diseño e ingeniería validadas para **`
   - `cargo clippy --workspace --all-targets -- -D warnings`: OK (`0` advertencias).
   - `cargo test --workspace`: **57/57 tests aprobados** (`corvus-core`: 3, `corvus-git`: 7, `corvus-sandbox`: 13, `corvus-llm`: 12, `corvus-daemon`: 9, `corvus-cli`: 13).
   - Smoke test E2E real sobre binarios compilados (`corvusd` + `corvus`): `corvus doctor` **5/5** (Linux 7.0.0, `git` 2.53.0, `bwrap` 0.11.1, Ollama `gemma4:e4b-it-qat`, `corvusd` activo), flujo completo `vault set/list` -> `session create` -> `session prompt` contra `gemma4:e4b-it-qat` (2 iteraciones, 889 tokens, `0002-pre-write_file`) -> `session diff` -> `session rollback 0001-init` -> `session close` -> `daemon stop`.
+
+- **Hito 2 / v0.2 (Context Graph Temporal + System-One Local + Inbox TUI):** Completado y verificado el 2026-11-22:
+  - Workspace ampliado a 8 crates con [`crates/corvus-graph/`](../crates/corvus-graph/Cargo.toml) y [`crates/corvus-system1/`](../crates/corvus-system1/Cargo.toml) (100% offline).
+  - `cargo fmt --all --check`: OK (`0` diferencias).
+  - `cargo clippy --workspace --all-targets -- -D warnings`: OK (`0` advertencias).
+  - `cargo test --workspace`: **88/88 tests aprobados** (`corvus-core`: 5, `corvus-git`: 7, `corvus-sandbox`: 13, `corvus-llm`: 12, `corvus-graph`: 11, `corvus-system1`: 8, `corvus-daemon`: 12, `corvus-cli`: 20).
+  - Smoke test E2E real sobre binarios compilados (`corvusd --vault` + `corvus`): `memory add` -> `memory sync` (bóveda Markdown Obsidian) -> edición manual en `.md` y re-importación (`1` actualización importada) -> `memory correct` (invalidación temporal `1` activo / `1` invalidado) -> `memory query` -> sesión real con `gemma4:e4b-it-qat` (`MemoryRetrieved`, `MemoryRecorded`, `InboxProposalCreated`) -> `inbox approve` (promoción sanitizada a `Global` + entrenamiento local de `System-One` a `v1`, `accuracy = 100.0%`, `brier = 0.000`) -> `system1 status/train` (`v2`) -> limpieza y apagado.

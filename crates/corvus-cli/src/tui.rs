@@ -7,7 +7,8 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use corvus_core::{
     AgentEvent, AgentEventEnvelope, CapabilityProfile, CheckpointInfo, DiffSummary,
-    FileChangeStatus, HealthStatus, NetworkPolicy, SessionId, SessionStatus, SessionSummary,
+    FileChangeStatus, HealthStatus, InboxProposal, InboxProposalStatus, NetworkPolicy, SessionId,
+    SessionStatus, SessionSummary, SystemOneMetrics,
 };
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crossterm::execute;
@@ -28,7 +29,34 @@ use crate::client::{IpcClient, PromptOutcome};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
 const BUSY_REFRESH_INTERVAL: Duration = Duration::from_millis(450);
-const SHORTCUTS_BAR: &str = " [i] Prompt  [n] Nueva sesión  [d] Diff/Checkpoints  [r] Rollback  [Tab] Panel  [R] Refrescar  [q] Salir ";
+const SHORTCUTS_BAR: &str = " [i] Prompt  [n] Nueva sesión  [d] Diff/CP/Inbox  [a/x] Aprobar/Rechazar  [r] Rollback  [Tab] Panel  [R] Refrescar  [q] Salir ";
+
+/// Pestaña activa del panel derecho de la TUI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RightTab {
+    #[default]
+    Diff,
+    Checkpoints,
+    Inbox,
+}
+
+impl RightTab {
+    fn next(self) -> Self {
+        match self {
+            Self::Diff => Self::Checkpoints,
+            Self::Checkpoints => Self::Inbox,
+            Self::Inbox => Self::Diff,
+        }
+    }
+
+    fn focused_pane(self) -> FocusedPane {
+        match self {
+            Self::Diff => FocusedPane::Diff,
+            Self::Checkpoints => FocusedPane::Checkpoints,
+            Self::Inbox => FocusedPane::Inbox,
+        }
+    }
+}
 
 /// Panel actualmente enfocado en la TUI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,6 +65,7 @@ pub enum FocusedPane {
     Events,
     Diff,
     Checkpoints,
+    Inbox,
 }
 
 /// Modo de entrada de teclado actual en la barra inferior.
@@ -59,8 +88,11 @@ pub struct TuiState {
     pub diff_scroll: usize,
     pub checkpoints: Vec<CheckpointInfo>,
     pub selected_checkpoint: usize,
+    pub inbox_proposals: Vec<InboxProposal>,
+    pub selected_proposal: usize,
+    pub system1_metrics: Option<SystemOneMetrics>,
     pub focused: FocusedPane,
-    pub right_tab_diff: bool,
+    pub right_tab: RightTab,
     pub input_mode: InputMode,
     pub input_buffer: String,
     pub status_line: String,
@@ -79,8 +111,11 @@ impl Default for TuiState {
             diff_scroll: 0,
             checkpoints: Vec::new(),
             selected_checkpoint: 0,
+            inbox_proposals: Vec::new(),
+            selected_proposal: 0,
+            system1_metrics: None,
             focused: FocusedPane::Sessions,
-            right_tab_diff: true,
+            right_tab: RightTab::Diff,
             input_mode: InputMode::Normal,
             input_buffer: String::new(),
             status_line: "Listo".to_string(),
@@ -102,6 +137,12 @@ impl TuiState {
         self.checkpoints.get(self.selected_checkpoint)
     }
 
+    /// Devuelve la propuesta del Inbox seleccionada actualmente, si existe.
+    #[must_use]
+    pub fn current_proposal(&self) -> Option<&InboxProposal> {
+        self.inbox_proposals.get(self.selected_proposal)
+    }
+
     fn clamp_indices(&mut self) {
         if self.sessions.is_empty() {
             self.selected_session = 0;
@@ -113,6 +154,12 @@ impl TuiState {
             self.selected_checkpoint = 0;
         } else if self.selected_checkpoint >= self.checkpoints.len() {
             self.selected_checkpoint = self.checkpoints.len() - 1;
+        }
+
+        if self.inbox_proposals.is_empty() {
+            self.selected_proposal = 0;
+        } else if self.selected_proposal >= self.inbox_proposals.len() {
+            self.selected_proposal = self.inbox_proposals.len() - 1;
         }
     }
 }
@@ -158,7 +205,7 @@ struct PromptTaskResult {
 /// Renderiza por completo la interfaz TUI sobre el `Frame` proporcionado.
 pub fn draw_tui(frame: &mut Frame<'_>, state: &TuiState) {
     let root = Layout::vertical([
-        Constraint::Length(3),
+        Constraint::Length(4),
         Constraint::Min(8),
         Constraint::Length(3),
     ])
@@ -219,7 +266,7 @@ fn draw_top_bar(frame: &mut Frame<'_>, area: Rect, state: &TuiState) {
         ),
     };
 
-    let mut spans = vec![
+    let line1_spans = vec![
         Span::styled(
             "CORVUS v0.1 | ADE Zero-Trust",
             Style::default()
@@ -236,9 +283,40 @@ fn draw_top_bar(frame: &mut Frame<'_>, area: Rect, state: &TuiState) {
         Span::styled(net_label, Style::default().fg(net_color)),
     ];
 
+    let pending_inbox = state
+        .inbox_proposals
+        .iter()
+        .filter(|p| p.status == InboxProposalStatus::Pending)
+        .count();
+    let inbox_color = if pending_inbox > 0 {
+        Color::Yellow
+    } else {
+        Color::Green
+    };
+    let s1_summary = match &state.system1_metrics {
+        Some(metrics) if metrics.labeled_examples > 0 => {
+            let acc_pct = (metrics.accuracy * 100.0).round();
+            format!("S1: {} ej. ({acc_pct:.0}%)", metrics.labeled_examples)
+        }
+        Some(metrics) => format!("S1: {} ej.", metrics.labeled_examples),
+        None => "S1: 0 ej.".to_string(),
+    };
+
+    let mut line2_spans = vec![
+        Span::styled("Cerebro: ", Style::default().fg(Color::DarkGray)),
+        Span::styled(
+            format!("Inbox: {pending_inbox}"),
+            Style::default()
+                .fg(inbox_color)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::raw(" | "),
+        Span::styled(s1_summary, Style::default().fg(Color::Cyan)),
+    ];
+
     if state.busy {
-        spans.push(Span::raw("  "));
-        spans.push(Span::styled(
+        line2_spans.push(Span::raw("  "));
+        line2_spans.push(Span::styled(
             "[EJECUTANDO...]",
             Style::default()
                 .fg(Color::LightYellow)
@@ -249,7 +327,7 @@ fn draw_top_bar(frame: &mut Frame<'_>, area: Rect, state: &TuiState) {
     let block = Block::bordered()
         .border_style(Style::default().fg(Color::Cyan))
         .title(" Estado ADE ");
-    let bar = Paragraph::new(Line::from(spans)).block(block);
+    let bar = Paragraph::new(vec![Line::from(line1_spans), Line::from(line2_spans)]).block(block);
     frame.render_widget(bar, area);
 }
 
@@ -307,7 +385,6 @@ fn draw_sessions_pane(frame: &mut Frame<'_>, area: Rect, state: &TuiState) {
         .highlight_style(
             Style::default()
                 .bg(Color::DarkGray)
-                .fg(Color::White)
                 .add_modifier(Modifier::BOLD),
         );
     frame.render_stateful_widget(list, area, &mut list_state);
@@ -338,21 +415,21 @@ fn draw_events_pane(frame: &mut Frame<'_>, area: Rect, state: &TuiState) {
 }
 
 fn draw_right_pane(frame: &mut Frame<'_>, area: Rect, state: &TuiState) {
-    if state.right_tab_diff {
-        draw_diff_pane(frame, area, state);
-    } else {
-        draw_checkpoints_pane(frame, area, state);
+    match state.right_tab {
+        RightTab::Diff => draw_diff_pane(frame, area, state),
+        RightTab::Checkpoints => draw_checkpoints_pane(frame, area, state),
+        RightTab::Inbox => draw_inbox_pane(frame, area, state),
     }
 }
 
 fn draw_diff_pane(frame: &mut Frame<'_>, area: Rect, state: &TuiState) {
-    let focused = matches!(state.focused, FocusedPane::Diff | FocusedPane::Checkpoints);
+    let focused = state.focused == FocusedPane::Diff;
     let title = match &state.diff {
         Some(diff) => format!(
-            " Diff (+{} -{}) [d: Checkpoints] ",
+            " Diff (+{} -{}) [1:Diff 2:CP 3:Inbox] ",
             diff.total_additions, diff.total_deletions
         ),
-        None => " Diff [d: Checkpoints] ".to_string(),
+        None => " Diff [1:Diff 2:CP 3:Inbox] ".to_string(),
     };
     let block = Block::bordered()
         .title(title)
@@ -432,10 +509,10 @@ fn draw_diff_pane(frame: &mut Frame<'_>, area: Rect, state: &TuiState) {
 }
 
 fn draw_checkpoints_pane(frame: &mut Frame<'_>, area: Rect, state: &TuiState) {
-    let focused = matches!(state.focused, FocusedPane::Diff | FocusedPane::Checkpoints);
+    let focused = state.focused == FocusedPane::Checkpoints;
     let block = Block::bordered()
         .title(format!(
-            " Checkpoints Sombra ({}) [d: Diff] ",
+            " Checkpoints Sombra ({}) [d/1-3] ",
             state.checkpoints.len()
         ))
         .border_style(pane_border_style(focused));
@@ -484,10 +561,165 @@ fn draw_checkpoints_pane(frame: &mut Frame<'_>, area: Rect, state: &TuiState) {
         .highlight_style(
             Style::default()
                 .bg(Color::DarkGray)
-                .fg(Color::White)
                 .add_modifier(Modifier::BOLD),
         );
     frame.render_stateful_widget(list, area, &mut list_state);
+}
+
+fn draw_inbox_pane(frame: &mut Frame<'_>, area: Rect, state: &TuiState) {
+    let focused = state.focused == FocusedPane::Inbox;
+    let pending_count = state
+        .inbox_proposals
+        .iter()
+        .filter(|p| p.status == InboxProposalStatus::Pending)
+        .count();
+    let block = Block::bordered()
+        .title(format!(
+            " Inbox ({pending_count}/{}) [d/1-3] ",
+            state.inbox_proposals.len()
+        ))
+        .title_bottom(Line::from(Span::styled(
+            " [a] Aprobar  [x] Rechazar ",
+            Style::default().fg(Color::Cyan),
+        )))
+        .border_style(pane_border_style(focused));
+
+    if state.inbox_proposals.is_empty() {
+        let empty = Paragraph::new(
+            "Sin propuestas en el Inbox.\nLas promociones y reglas candidatas aparecerán aquí.",
+        )
+        .style(Style::default().fg(Color::DarkGray))
+        .wrap(Wrap { trim: false })
+        .block(block);
+        frame.render_widget(empty, area);
+        return;
+    }
+
+    let inner_width = area.width.saturating_sub(6).max(16) as usize;
+    let items: Vec<ListItem<'_>> = state
+        .inbox_proposals
+        .iter()
+        .map(|prop| {
+            let (status_tag, status_color) = format_proposal_status(prop.status);
+            let mut lines = vec![
+                Line::from(vec![
+                    Span::styled(
+                        format!("[{status_tag}] "),
+                        Style::default()
+                            .fg(status_color)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled(prop.kind.to_string(), Style::default().fg(Color::Cyan)),
+                ]),
+                Line::from(Span::styled(
+                    format!("  {}", prop.title),
+                    Style::default().add_modifier(Modifier::BOLD),
+                )),
+            ];
+
+            for chunk in wrap_text(&prop.sanitized_summary, inner_width) {
+                lines.push(Line::from(Span::styled(
+                    format!("  {chunk}"),
+                    Style::default().fg(Color::Gray),
+                )));
+            }
+
+            let pct = (prop.confidence.clamp(0.0, 1.0) * 100.0).round() as u8;
+            let s1_color = match prop.recommended_action.as_str() {
+                "approve" => Color::Green,
+                "reject" => Color::Red,
+                _ => Color::Yellow,
+            };
+            lines.push(Line::from(Span::styled(
+                format!("  [S1: {} {pct}%]", prop.recommended_action),
+                Style::default().fg(s1_color).add_modifier(Modifier::BOLD),
+            )));
+
+            ListItem::new(lines)
+        })
+        .collect();
+
+    let mut list_state = ListState::default();
+    list_state.select(Some(
+        state
+            .selected_proposal
+            .min(state.inbox_proposals.len().saturating_sub(1)),
+    ));
+
+    let list = List::new(items)
+        .block(block)
+        .highlight_symbol("▶ ")
+        .highlight_style(
+            Style::default()
+                .bg(Color::DarkGray)
+                .add_modifier(Modifier::BOLD),
+        );
+    frame.render_stateful_widget(list, area, &mut list_state);
+}
+
+fn format_proposal_status(status: InboxProposalStatus) -> (&'static str, Color) {
+    match status {
+        InboxProposalStatus::Pending => ("PENDING", Color::Yellow),
+        InboxProposalStatus::Approved => ("APPROVED", Color::Green),
+        InboxProposalStatus::Rejected => ("REJECTED", Color::Red),
+    }
+}
+
+fn wrap_text(text: &str, max_chars: usize) -> Vec<String> {
+    if max_chars == 0 || text.is_empty() {
+        return vec![text.to_string()];
+    }
+
+    let mut lines = Vec::new();
+    let mut current = String::new();
+    let mut current_len = 0usize;
+
+    for word in text.split_whitespace() {
+        let word_len = word.chars().count();
+        if current.is_empty() {
+            if word_len <= max_chars {
+                current.push_str(word);
+                current_len = word_len;
+            } else {
+                for ch in word.chars() {
+                    if current_len >= max_chars {
+                        lines.push(std::mem::take(&mut current));
+                        current_len = 0;
+                    }
+                    current.push(ch);
+                    current_len += 1;
+                }
+            }
+        } else if current_len + 1 + word_len <= max_chars {
+            current.push(' ');
+            current.push_str(word);
+            current_len += 1 + word_len;
+        } else {
+            lines.push(std::mem::take(&mut current));
+            if word_len <= max_chars {
+                current.push_str(word);
+                current_len = word_len;
+            } else {
+                current_len = 0;
+                for ch in word.chars() {
+                    if current_len >= max_chars {
+                        lines.push(std::mem::take(&mut current));
+                        current_len = 0;
+                    }
+                    current.push(ch);
+                    current_len += 1;
+                }
+            }
+        }
+    }
+
+    if !current.is_empty() {
+        lines.push(current);
+    }
+    if lines.is_empty() {
+        lines.push(String::new());
+    }
+    lines
 }
 
 fn draw_bottom_bar(frame: &mut Frame<'_>, area: Rect, state: &TuiState) {
@@ -655,6 +887,60 @@ fn format_event_line(env: &AgentEventEnvelope) -> Line<'static> {
             ("FIN", Color::DarkGray, format!("estado final: {status:?}"))
         }
         AgentEvent::ErrorOccurred { message } => ("ERROR", Color::Red, message.clone()),
+        AgentEvent::MemoryRetrieved {
+            nodes_count,
+            views,
+            used_summaries_only,
+        } => {
+            let views_str: Vec<String> = views.iter().map(ToString::to_string).collect();
+            let mode = if *used_summaries_only {
+                "resúmenes"
+            } else {
+                "completo"
+            };
+            (
+                "MEMORIA<-",
+                Color::LightCyan,
+                format!("{nodes_count} nodos [{}] ({mode})", views_str.join(",")),
+            )
+        }
+        AgentEvent::MemoryRecorded {
+            node_id,
+            layer,
+            is_global,
+        } => {
+            let scope = if *is_global { "global" } else { "proyecto" };
+            (
+                "MEMORIA+",
+                Color::LightGreen,
+                format!("{node_id} ({layer}, {scope})"),
+            )
+        }
+        AgentEvent::InboxProposalCreated {
+            proposal_id,
+            kind,
+            title,
+        } => (
+            "INBOX+",
+            Color::LightYellow,
+            format!("{proposal_id} [{kind}] {title}"),
+        ),
+        AgentEvent::InboxProposalDecided {
+            proposal_id,
+            approved,
+        } => (
+            if *approved { "INBOX OK" } else { "INBOX NO" },
+            if *approved { Color::Green } else { Color::Red },
+            format!("propuesta {proposal_id}"),
+        ),
+        AgentEvent::SystemOneTrained {
+            labeled_examples,
+            accuracy_pct,
+        } => (
+            "SYSTEM-1",
+            Color::LightMagenta,
+            format!("entrenado: {labeled_examples} ej. ({accuracy_pct}% acc)"),
+        ),
     };
 
     Line::from(vec![
@@ -709,6 +995,7 @@ pub async fn run_tui(client: IpcClient, default_model: String) -> Result<()> {
                 }
             }
             refresh_selected_session(&client, &mut state).await;
+            refresh_inbox_and_system1(&client, &mut state).await;
         }
 
         if state.busy && last_busy_refresh.elapsed() >= BUSY_REFRESH_INTERVAL {
@@ -772,37 +1059,73 @@ async fn handle_normal_key(code: KeyCode, client: &IpcClient, state: &mut TuiSta
             state.status_line = "Introduce la ruta al repositorio Git...".to_string();
         }
         KeyCode::Char('d') => {
-            state.right_tab_diff = !state.right_tab_diff;
-            if matches!(state.focused, FocusedPane::Diff | FocusedPane::Checkpoints) {
-                state.focused = if state.right_tab_diff {
-                    FocusedPane::Diff
-                } else {
-                    FocusedPane::Checkpoints
-                };
+            let next_tab = state.right_tab.next();
+            state.right_tab = next_tab;
+            if matches!(
+                state.focused,
+                FocusedPane::Diff | FocusedPane::Checkpoints | FocusedPane::Inbox
+            ) {
+                state.focused = next_tab.focused_pane();
+            }
+        }
+        KeyCode::Char('1') => {
+            state.right_tab = RightTab::Diff;
+            state.focused = FocusedPane::Diff;
+        }
+        KeyCode::Char('2') => {
+            state.right_tab = RightTab::Checkpoints;
+            state.focused = FocusedPane::Checkpoints;
+        }
+        KeyCode::Char('3') => {
+            state.right_tab = RightTab::Inbox;
+            state.focused = FocusedPane::Inbox;
+        }
+        KeyCode::Char('a') => {
+            if state.right_tab == RightTab::Inbox {
+                decide_selected_proposal(client, state, true).await;
+            } else {
+                state.status_line =
+                    "Abre la pestaña Inbox ([d] o [3]) para aprobar propuestas".to_string();
+            }
+        }
+        KeyCode::Char('x') => {
+            if state.right_tab == RightTab::Inbox {
+                decide_selected_proposal(client, state, false).await;
+            } else {
+                state.status_line =
+                    "Abre la pestaña Inbox ([d] o [3]) para rechazar propuestas".to_string();
             }
         }
         KeyCode::Tab => {
             state.focused = match state.focused {
                 FocusedPane::Sessions => FocusedPane::Events,
                 FocusedPane::Events => {
-                    state.right_tab_diff = true;
+                    state.right_tab = RightTab::Diff;
                     FocusedPane::Diff
                 }
                 FocusedPane::Diff => {
-                    state.right_tab_diff = false;
+                    state.right_tab = RightTab::Checkpoints;
                     FocusedPane::Checkpoints
                 }
-                FocusedPane::Checkpoints => FocusedPane::Sessions,
+                FocusedPane::Checkpoints => {
+                    state.right_tab = RightTab::Inbox;
+                    FocusedPane::Inbox
+                }
+                FocusedPane::Inbox => FocusedPane::Sessions,
             };
         }
         KeyCode::BackTab => {
             state.focused = match state.focused {
                 FocusedPane::Sessions => {
-                    state.right_tab_diff = false;
+                    state.right_tab = RightTab::Inbox;
+                    FocusedPane::Inbox
+                }
+                FocusedPane::Inbox => {
+                    state.right_tab = RightTab::Checkpoints;
                     FocusedPane::Checkpoints
                 }
                 FocusedPane::Checkpoints => {
-                    state.right_tab_diff = true;
+                    state.right_tab = RightTab::Diff;
                     FocusedPane::Diff
                 }
                 FocusedPane::Diff => FocusedPane::Events,
@@ -937,6 +1260,9 @@ async fn move_selection_up(client: &IpcClient, state: &mut TuiState, step: usize
         FocusedPane::Checkpoints => {
             state.selected_checkpoint = state.selected_checkpoint.saturating_sub(step);
         }
+        FocusedPane::Inbox => {
+            state.selected_proposal = state.selected_proposal.saturating_sub(step);
+        }
     }
 }
 
@@ -965,6 +1291,12 @@ async fn move_selection_down(client: &IpcClient, state: &mut TuiState, step: usi
             if !state.checkpoints.is_empty() {
                 let max_idx = state.checkpoints.len() - 1;
                 state.selected_checkpoint = (state.selected_checkpoint + step).min(max_idx);
+            }
+        }
+        FocusedPane::Inbox => {
+            if !state.inbox_proposals.is_empty() {
+                let max_idx = state.inbox_proposals.len() - 1;
+                state.selected_proposal = (state.selected_proposal + step).min(max_idx);
             }
         }
     }
@@ -998,6 +1330,38 @@ async fn perform_rollback(client: &IpcClient, state: &mut TuiState) {
     }
 }
 
+async fn decide_selected_proposal(client: &IpcClient, state: &mut TuiState, approve: bool) {
+    let Some(proposal) = state.current_proposal().cloned() else {
+        state.status_line = "No hay propuesta seleccionada en el Inbox".to_string();
+        return;
+    };
+
+    match client
+        .inbox_decide(proposal.id.clone(), approve, None)
+        .await
+    {
+        Ok(outcome) => {
+            state.system1_metrics = Some(outcome.system1_metrics.clone());
+            let action = if approve { "aprobada" } else { "rechazada" };
+            state.status_line = if let Some(promoted) = outcome.promoted_node {
+                format!(
+                    "Propuesta {} {action} (promovida: {}) | S1: {} ej.",
+                    outcome.proposal.id, promoted.id, outcome.system1_metrics.labeled_examples
+                )
+            } else {
+                format!(
+                    "Propuesta {} {action} | S1: {} ej.",
+                    outcome.proposal.id, outcome.system1_metrics.labeled_examples
+                )
+            };
+            refresh_inbox_and_system1(client, state).await;
+        }
+        Err(err) => {
+            state.status_line = format!("Error decidiendo propuesta: {err}");
+        }
+    }
+}
+
 async fn refresh_all(client: &IpcClient, state: &mut TuiState) {
     debug!("Refrescando estado completo de la TUI");
     match client.health().await {
@@ -1019,12 +1383,15 @@ async fn refresh_all(client: &IpcClient, state: &mut TuiState) {
             state.events.clear();
             state.diff = None;
             state.checkpoints.clear();
+            state.inbox_proposals.clear();
+            state.system1_metrics = None;
             state.status_line = err.to_string();
             return;
         }
     }
 
     refresh_selected_session(client, state).await;
+    refresh_inbox_and_system1(client, state).await;
 }
 
 async fn refresh_selected_session(client: &IpcClient, state: &mut TuiState) {
@@ -1047,12 +1414,28 @@ async fn refresh_selected_session(client: &IpcClient, state: &mut TuiState) {
     }
 }
 
+async fn refresh_inbox_and_system1(client: &IpcClient, state: &mut TuiState) {
+    if let Ok(proposals) = client.inbox_list(None).await {
+        state.inbox_proposals = proposals;
+        state.clamp_indices();
+    }
+    if let Ok(metrics) = client.system1_status().await {
+        state.system1_metrics = Some(metrics);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use chrono::Utc;
-    use corvus_core::{CheckpointId, FileDiffStat};
+    use corvus_core::{
+        CheckpointId, FileDiffStat, GraphView, InboxProposalKind, IpcPayload, IpcRequest,
+        IpcResponse, MemoryLayer, MemoryNodeSummary, MemoryScope, ProjectId,
+    };
     use ratatui::backend::TestBackend;
+    use tempfile::TempDir;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::UnixListener;
 
     fn buffer_to_string(backend: &TestBackend) -> String {
         let buf = backend.buffer();
@@ -1197,8 +1580,51 @@ mod tests {
                 created_at: Utc::now(),
             }],
             selected_checkpoint: 0,
+            inbox_proposals: vec![
+                InboxProposal {
+                    id: "prop-1".to_string(),
+                    kind: InboxProposalKind::PromoteToGlobal,
+                    project_id: Some(ProjectId::from_repo_path(std::path::Path::new(
+                        "/tmp/repo-demo",
+                    ))),
+                    source_node_id: Some("node-1".to_string()),
+                    title: "Usar Result con CorvusError".to_string(),
+                    sanitized_summary: "Propagar errores tipados sin panic en daemons".to_string(),
+                    sanitized_body: "Detalle sanitizado".to_string(),
+                    rationale: "Repetido en múltiples sesiones".to_string(),
+                    recommended_action: "approve".to_string(),
+                    confidence: 0.78,
+                    status: InboxProposalStatus::Pending,
+                    created_at: Utc::now(),
+                    decided_at: None,
+                },
+                InboxProposal {
+                    id: "prop-2".to_string(),
+                    kind: InboxProposalKind::CandidateRule,
+                    project_id: None,
+                    source_node_id: Some("node-2".to_string()),
+                    title: "Evitar bloqueos sobre Mutex".to_string(),
+                    sanitized_summary: "No sostener std::sync::Mutex cruzando await".to_string(),
+                    sanitized_body: "Detalle".to_string(),
+                    rationale: "Regla estable".to_string(),
+                    recommended_action: "approve".to_string(),
+                    confidence: 0.92,
+                    status: InboxProposalStatus::Approved,
+                    created_at: Utc::now(),
+                    decided_at: Some(Utc::now()),
+                },
+            ],
+            selected_proposal: 0,
+            system1_metrics: Some(SystemOneMetrics {
+                total_decisions: 12,
+                labeled_examples: 8,
+                accuracy: 0.875,
+                brier_score: 0.11,
+                model_version: 2,
+                last_trained_at: Some(Utc::now()),
+            }),
             focused: FocusedPane::Sessions,
-            right_tab_diff: true,
+            right_tab: RightTab::Diff,
             input_mode: InputMode::Normal,
             input_buffer: String::new(),
             status_line: "Listo".to_string(),
@@ -1267,7 +1693,7 @@ mod tests {
         let backend = TestBackend::new(140, 32);
         let mut terminal = Terminal::new(backend).unwrap();
         let mut state = sample_state();
-        state.right_tab_diff = false;
+        state.right_tab = RightTab::Checkpoints;
         state.focused = FocusedPane::Checkpoints;
 
         terminal.draw(|frame| draw_tui(frame, &state)).unwrap();
@@ -1276,5 +1702,286 @@ mod tests {
         assert!(screen.contains("Checkpoints Sombra"));
         assert!(screen.contains("0001-init"));
         assert!(screen.contains("estado inicial"));
+    }
+
+    #[test]
+    fn draw_tui_renders_inbox_tab_proposals_and_brain_bar() {
+        let backend = TestBackend::new(150, 36);
+        let mut terminal = Terminal::new(backend).unwrap();
+        let mut state = sample_state();
+        state.right_tab = RightTab::Inbox;
+        state.focused = FocusedPane::Inbox;
+
+        terminal.draw(|frame| draw_tui(frame, &state)).unwrap();
+        let screen = buffer_to_string(terminal.backend());
+
+        assert!(screen.contains("Inbox: 1 | S1: 8 ej. (88%)"));
+        assert!(screen.contains("Inbox (1/2)"));
+        assert!(screen.contains("[PENDING]"));
+        assert!(screen.contains("promote_to_global"));
+        assert!(screen.contains("Usar Result con CorvusError"));
+        assert!(screen.contains("Propagar errores tipados sin panic en"));
+        assert!(screen.contains("daemons"));
+        assert!(screen.contains("[S1: approve 78%]"));
+        assert!(screen.contains("[APPROVED]"));
+        assert!(screen.contains("candidate_rule"));
+        assert!(screen.contains("[a] Aprobar  [x] Rechazar"));
+        assert!(screen.contains("[d] Diff/CP/Inbox"));
+        assert!(screen.contains("[a/x] Aprobar/Rechazar"));
+
+        assert_eq!(
+            find_text_cell_fg(terminal.backend(), "[PENDING]"),
+            Some(Color::Yellow)
+        );
+        assert_eq!(
+            find_text_cell_fg(terminal.backend(), "[APPROVED]"),
+            Some(Color::Green)
+        );
+    }
+
+    #[test]
+    fn draw_tui_renders_hito2_memory_and_system1_events_with_distinct_colors() {
+        let backend = TestBackend::new(160, 40);
+        let mut terminal = Terminal::new(backend).unwrap();
+        let mut state = sample_state();
+        let session_id = state.sessions[0].session_id;
+        state.events = vec![
+            AgentEventEnvelope::new(
+                session_id,
+                AgentEvent::MemoryRetrieved {
+                    nodes_count: 4,
+                    views: vec![GraphView::Semantic, GraphView::Causal],
+                    used_summaries_only: true,
+                },
+            ),
+            AgentEventEnvelope::new(
+                session_id,
+                AgentEvent::MemoryRecorded {
+                    node_id: "node-99".to_string(),
+                    layer: MemoryLayer::Procedural,
+                    is_global: false,
+                },
+            ),
+            AgentEventEnvelope::new(
+                session_id,
+                AgentEvent::InboxProposalCreated {
+                    proposal_id: "prop-99".to_string(),
+                    kind: InboxProposalKind::PromoteToGlobal,
+                    title: "Regla async".to_string(),
+                },
+            ),
+            AgentEventEnvelope::new(
+                session_id,
+                AgentEvent::InboxProposalDecided {
+                    proposal_id: "prop-99".to_string(),
+                    approved: true,
+                },
+            ),
+            AgentEventEnvelope::new(
+                session_id,
+                AgentEvent::SystemOneTrained {
+                    labeled_examples: 10,
+                    accuracy_pct: 90,
+                },
+            ),
+        ];
+
+        terminal.draw(|frame| draw_tui(frame, &state)).unwrap();
+        let screen = buffer_to_string(terminal.backend());
+
+        assert!(screen.contains("[MEMORIA<-]"));
+        assert!(screen.contains("4 nodos [semantic,causal]"));
+        assert!(screen.contains("[MEMORIA+]"));
+        assert!(screen.contains("node-99 (procedural, proyecto)"));
+        assert!(screen.contains("[INBOX+]"));
+        assert!(screen.contains("prop-99 [promote_to_global] Regla async"));
+        assert!(screen.contains("[INBOX OK]"));
+        assert!(screen.contains("[SYSTEM-1]"));
+        assert!(screen.contains("entrenado: 10 ej. (90% acc)"));
+
+        assert_eq!(
+            find_text_cell_fg(terminal.backend(), "[MEMORIA<-]"),
+            Some(Color::LightCyan)
+        );
+        assert_eq!(
+            find_text_cell_fg(terminal.backend(), "[MEMORIA+]"),
+            Some(Color::LightGreen)
+        );
+        assert_eq!(
+            find_text_cell_fg(terminal.backend(), "[INBOX+]"),
+            Some(Color::LightYellow)
+        );
+        assert_eq!(
+            find_text_cell_fg(terminal.backend(), "[INBOX OK]"),
+            Some(Color::Green)
+        );
+        assert_eq!(
+            find_text_cell_fg(terminal.backend(), "[SYSTEM-1]"),
+            Some(Color::LightMagenta)
+        );
+    }
+
+    #[tokio::test]
+    async fn tui_key_navigation_and_one_key_inbox_decision_work() {
+        use std::sync::{Arc, Mutex};
+
+        let tmp = TempDir::new().unwrap();
+        let sock = tmp.path().join("tui-inbox.sock");
+        let now = Utc::now();
+        let proposals_store = Arc::new(Mutex::new(vec![
+            InboxProposal {
+                id: "prop-a".to_string(),
+                kind: InboxProposalKind::PromoteToGlobal,
+                project_id: None,
+                source_node_id: Some("node-a".to_string()),
+                title: "Primera propuesta".to_string(),
+                sanitized_summary: "Resumen A".to_string(),
+                sanitized_body: "Body A".to_string(),
+                rationale: "Frecuente".to_string(),
+                recommended_action: "approve".to_string(),
+                confidence: 0.85,
+                status: InboxProposalStatus::Pending,
+                created_at: now,
+                decided_at: None,
+            },
+            InboxProposal {
+                id: "prop-b".to_string(),
+                kind: InboxProposalKind::CandidateRule,
+                project_id: None,
+                source_node_id: Some("node-b".to_string()),
+                title: "Segunda propuesta".to_string(),
+                sanitized_summary: "Resumen B".to_string(),
+                sanitized_body: "Body B".to_string(),
+                rationale: "Baja señal".to_string(),
+                recommended_action: "reject".to_string(),
+                confidence: 0.62,
+                status: InboxProposalStatus::Pending,
+                created_at: now,
+                decided_at: None,
+            },
+        ]));
+
+        let listener = UnixListener::bind(&sock).unwrap();
+        let store_srv = Arc::clone(&proposals_store);
+        let _server = tokio::spawn(async move {
+            let mut labeled = 4usize;
+            while let Ok((stream, _)) = listener.accept().await {
+                let (reader, mut writer) = stream.into_split();
+                let mut lines = BufReader::new(reader);
+                let mut raw = String::new();
+                if lines.read_line(&mut raw).await.unwrap_or(0) == 0 {
+                    continue;
+                }
+                let req: IpcRequest = serde_json::from_str(raw.trim()).unwrap();
+                let resp = match req {
+                    IpcRequest::InboxList { .. } => {
+                        let list = store_srv.lock().unwrap().clone();
+                        IpcResponse::ok(IpcPayload::InboxProposals(list))
+                    }
+                    IpcRequest::InboxDecide {
+                        proposal_id,
+                        approve,
+                        ..
+                    } => {
+                        let mut guard = store_srv.lock().unwrap();
+                        let updated = guard
+                            .iter_mut()
+                            .find(|p| p.id == proposal_id)
+                            .expect("propuesta existente");
+                        updated.status = if approve {
+                            InboxProposalStatus::Approved
+                        } else {
+                            InboxProposalStatus::Rejected
+                        };
+                        updated.decided_at = Some(Utc::now());
+                        let proposal_copy = updated.clone();
+                        drop(guard);
+
+                        labeled += 1;
+                        let promoted = approve.then(|| {
+                            Box::new(MemoryNodeSummary {
+                                id: "global-promoted".to_string(),
+                                scope: MemoryScope::Global,
+                                view: GraphView::Semantic,
+                                title: proposal_copy.title.clone(),
+                                short_summary: proposal_copy.sanitized_summary.clone(),
+                                body: None,
+                                score: 1.0,
+                                valid_from: Utc::now(),
+                                valid_to: None,
+                            })
+                        });
+                        IpcResponse::ok(IpcPayload::InboxDecided {
+                            proposal: Box::new(proposal_copy),
+                            promoted_node: promoted,
+                            system1_metrics: SystemOneMetrics {
+                                total_decisions: labeled,
+                                labeled_examples: labeled,
+                                accuracy: 0.8,
+                                brier_score: 0.14,
+                                model_version: 2,
+                                last_trained_at: Some(Utc::now()),
+                            },
+                        })
+                    }
+                    IpcRequest::SystemOneStatus => {
+                        IpcResponse::ok(IpcPayload::SystemOneMetrics(SystemOneMetrics {
+                            total_decisions: labeled,
+                            labeled_examples: labeled,
+                            accuracy: 0.8,
+                            brier_score: 0.14,
+                            model_version: 2,
+                            last_trained_at: Some(Utc::now()),
+                        }))
+                    }
+                    other => IpcResponse::err("UNHANDLED", format!("{other:?}")),
+                };
+                let mut out = serde_json::to_string(&resp).unwrap();
+                out.push('\n');
+                let _ = writer.write_all(out.as_bytes()).await;
+                let _ = writer.flush().await;
+            }
+        });
+
+        let client = IpcClient::new(sock);
+        let mut state = sample_state();
+        refresh_inbox_and_system1(&client, &mut state).await;
+        assert_eq!(state.inbox_proposals.len(), 2);
+
+        // `d` rota Diff -> Checkpoints -> Inbox -> Diff
+        assert_eq!(state.right_tab, RightTab::Diff);
+        handle_normal_key(KeyCode::Char('d'), &client, &mut state).await;
+        assert_eq!(state.right_tab, RightTab::Checkpoints);
+        handle_normal_key(KeyCode::Char('d'), &client, &mut state).await;
+        assert_eq!(state.right_tab, RightTab::Inbox);
+        handle_normal_key(KeyCode::Char('d'), &client, &mut state).await;
+        assert_eq!(state.right_tab, RightTab::Diff);
+
+        // `3` salta directo a Inbox y lo enfoca
+        handle_normal_key(KeyCode::Char('3'), &client, &mut state).await;
+        assert_eq!(state.right_tab, RightTab::Inbox);
+        assert_eq!(state.focused, FocusedPane::Inbox);
+        assert_eq!(state.selected_proposal, 0);
+
+        // `a` aprueba la primera propuesta
+        handle_normal_key(KeyCode::Char('a'), &client, &mut state).await;
+        assert!(state.status_line.contains("prop-a aprobada"));
+        assert!(state.status_line.contains("global-promoted"));
+        assert_eq!(
+            state.inbox_proposals[0].status,
+            InboxProposalStatus::Approved
+        );
+        assert_eq!(state.system1_metrics.as_ref().unwrap().labeled_examples, 5);
+
+        // `↓` navega a la segunda propuesta y `x` la rechaza
+        handle_normal_key(KeyCode::Down, &client, &mut state).await;
+        assert_eq!(state.selected_proposal, 1);
+        handle_normal_key(KeyCode::Char('x'), &client, &mut state).await;
+        assert!(state.status_line.contains("prop-b rechazada"));
+        assert_eq!(
+            state.inbox_proposals[1].status,
+            InboxProposalStatus::Rejected
+        );
+        assert_eq!(state.system1_metrics.as_ref().unwrap().labeled_examples, 6);
     }
 }

@@ -2,14 +2,16 @@
 //! modelos, agentes, memoria en grafo, plano System-One y registro de skills.
 
 use std::collections::HashMap;
+use std::fmt;
 use std::path::PathBuf;
+use std::str::FromStr;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::error::Result;
+use crate::error::{CorvusError, Result};
 use crate::types::{
     CapabilityProfile, CircuitBreakerConfig, NetworkPolicy, ProjectId, ResourceLimits, SessionId,
 };
@@ -173,6 +175,33 @@ pub enum GraphView {
     Entity,
 }
 
+impl fmt::Display for GraphView {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Semantic => write!(f, "semantic"),
+            Self::Temporal => write!(f, "temporal"),
+            Self::Causal => write!(f, "causal"),
+            Self::Entity => write!(f, "entity"),
+        }
+    }
+}
+
+impl FromStr for GraphView {
+    type Err = CorvusError;
+
+    fn from_str(s: &str) -> Result<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "semantic" => Ok(Self::Semantic),
+            "temporal" => Ok(Self::Temporal),
+            "causal" => Ok(Self::Causal),
+            "entity" => Ok(Self::Entity),
+            _ => Err(CorvusError::Config(format!(
+                "GraphView desconocida '{s}'. Usa: semantic, temporal, causal o entity"
+            ))),
+        }
+    }
+}
+
 /// Dos capas aisladas de memoria (D-12, Hito 2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -189,6 +218,8 @@ pub struct MemoryNodeSummary {
     pub view: GraphView,
     pub title: String,
     pub short_summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
     pub score: f32,
     pub valid_from: DateTime<Utc>,
     pub valid_to: Option<DateTime<Utc>>,

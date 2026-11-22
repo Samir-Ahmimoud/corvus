@@ -390,9 +390,9 @@ mod tests {
 
     use async_trait::async_trait;
     use corvus_core::{
-        AgentEvent, CapabilityProfile, ChatRole, CheckpointId, CompiledLlmRequest, IpcPayload,
-        LlmProvider, LlmResponse, LlmUsage, ModelInfo, NetworkPolicy, SessionStatus,
-        ToolCallRequest,
+        AgentEvent, CapabilityProfile, ChatRole, CheckpointId, CompiledLlmRequest, GraphView,
+        InboxProposalKind, InboxProposalStatus, IpcPayload, LlmProvider, LlmResponse, LlmUsage,
+        MemoryLayer, MemoryScope, ModelInfo, NetworkPolicy, SessionStatus, ToolCallRequest,
     };
     use serde_json::json;
     use tempfile::TempDir;
@@ -998,6 +998,335 @@ max_iterations = 1
             .unwrap()
             .unwrap();
         assert_eq!(stored.status, SessionStatus::Error);
+
+        let _ = send_ipc(&mut reader, &mut write_half, &IpcRequest::Shutdown).await;
+        server_task.await.unwrap().unwrap();
+    }
+
+    fn collect_md_files(root: &Path, out: &mut Vec<PathBuf>) {
+        if let Ok(entries) = fs::read_dir(root) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    collect_md_files(&path, out);
+                } else if path.extension().and_then(|e| e.to_str()) == Some("md") {
+                    out.push(path);
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn ipc_memory_graph_inbox_system1_and_vault_sync_end_to_end() {
+        let tmp = TempDir::new().unwrap();
+        let repo = init_git_repo();
+        let sock_path = tmp.path().join("run/corvusd.sock");
+        let db_path = tmp.path().join("db/corvusd.db");
+        let vault_path = tmp.path().join("obsidian-vault");
+
+        let mock_llm = Arc::new(MockLlmProvider::new(vec![Ok(LlmResponse {
+            content: "Usaremos thiserror en crates de librería.".to_string(),
+            tool_calls: vec![],
+            usage: LlmUsage {
+                prompt_tokens: 45,
+                completion_tokens: 12,
+                total_tokens: 57,
+            },
+            raw_finish_reason: Some("stop".to_string()),
+        })]));
+
+        let state = Arc::new(
+            DaemonState::with_vault_and_provider(
+                &db_path,
+                &vault_path,
+                &sock_path,
+                "http://127.0.0.1:11434",
+                mock_llm.clone(),
+            )
+            .unwrap(),
+        );
+        let server = UnixIpcServer::bind(Arc::clone(&state)).await.unwrap();
+        let server_task = tokio::spawn(server.run());
+
+        let stream = UnixStream::connect(&sock_path).await.unwrap();
+        let (read_half, mut write_half) = stream.into_split();
+        let mut reader = BufReader::new(read_half);
+
+        // 1. MemoryAdd: insertar memoria del proyecto con cuerpo extenso.
+        let (resp, _) = send_ipc(
+            &mut reader,
+            &mut write_half,
+            &IpcRequest::MemoryAdd {
+                repo_path: Some(repo.path().to_path_buf()),
+                global: false,
+                view: GraphView::Semantic,
+                layer: MemoryLayer::Semantic,
+                title: "Convención de errores Rust".to_string(),
+                short_summary: "Usar thiserror para errores de librería".to_string(),
+                body: "DETALLE_FRONTIER_SOLAMENTE: Implementar enums tipados con thiserror."
+                    .to_string(),
+                tags: vec!["rust".to_string(), "errores".to_string()],
+            },
+        )
+        .await;
+        let added_node = match resp {
+            IpcResponse::Ok {
+                payload: IpcPayload::MemoryAdded { node },
+            } => node,
+            other => panic!("esperaba MemoryAdded, obtenido: {other:?}"),
+        };
+        assert_eq!(added_node.title, "Convención de errores Rust");
+
+        // Verificar MemoryQuery con enrutamiento automático System-One (views vacío).
+        let (resp, _) = send_ipc(
+            &mut reader,
+            &mut write_half,
+            &IpcRequest::MemoryQuery {
+                repo_path: repo.path().to_path_buf(),
+                query: "convención de errores Rust con thiserror".to_string(),
+                views: vec![],
+                max_nodes: Some(4),
+                include_global: true,
+            },
+        )
+        .await;
+        match resp {
+            IpcResponse::Ok {
+                payload:
+                    IpcPayload::MemoryQueryResult {
+                        nodes,
+                        routed_views,
+                    },
+            } => {
+                assert!(!routed_views.is_empty());
+                assert!(nodes.iter().any(|n| n.id == added_node.id));
+            }
+            other => panic!("esperaba MemoryQueryResult, obtenido: {other:?}"),
+        }
+
+        // 2. CreateSession (LocalCompact) y SendPrompt con marcador "Recuerda siempre...".
+        let (resp, _) = send_ipc(
+            &mut reader,
+            &mut write_half,
+            &IpcRequest::CreateSession {
+                repo_path: repo.path().to_path_buf(),
+                branch_name: None,
+                model: "mock-coder:7b".to_string(),
+                profile: CapabilityProfile::LocalCompact,
+                network_policy: NetworkPolicy::DenyAll,
+            },
+        )
+        .await;
+        let session = match resp {
+            IpcResponse::Ok {
+                payload: IpcPayload::SessionCreated(s),
+            } => s,
+            other => panic!("esperaba SessionCreated, obtenido: {other:?}"),
+        };
+
+        let (resp, _) = send_ipc(
+            &mut reader,
+            &mut write_half,
+            &IpcRequest::SendPrompt {
+                session_id: session.session_id,
+                prompt: "Recuerda siempre usar thiserror para errores en crates Rust".to_string(),
+            },
+        )
+        .await;
+        assert!(matches!(
+            resp,
+            IpcResponse::Ok {
+                payload: IpcPayload::PromptCompleted { .. }
+            }
+        ));
+
+        // Comprobar inyección de memoria resumida (sin body) en CompiledLlmRequest.
+        let recorded = mock_llm.recorded_requests();
+        assert_eq!(recorded.len(), 1);
+        let sys_content = &recorded[0].messages[0].content;
+        assert!(sys_content.contains("Convención de errores Rust"));
+        assert!(sys_content.contains("Usar thiserror para errores de librería"));
+        assert!(!sys_content.contains("DETALLE_FRONTIER_SOLAMENTE"));
+
+        // Comprobar eventos de memoria y creación de propuesta en GetEvents.
+        let (resp, _) = send_ipc(
+            &mut reader,
+            &mut write_half,
+            &IpcRequest::GetEvents {
+                session_id: session.session_id,
+                limit: None,
+            },
+        )
+        .await;
+        let events = match resp {
+            IpcResponse::Ok {
+                payload: IpcPayload::Events(evs),
+            } => evs,
+            other => panic!("esperaba Events, obtenido: {other:?}"),
+        };
+        assert!(events.iter().any(|e| matches!(
+            &e.event,
+            AgentEvent::MemoryRetrieved {
+                nodes_count,
+                views,
+                used_summaries_only: true,
+            } if *nodes_count >= 1 && !views.is_empty()
+        )));
+        assert!(events.iter().any(|e| matches!(
+            e.event,
+            AgentEvent::MemoryRecorded {
+                layer: MemoryLayer::Episodic,
+                is_global: false,
+                ..
+            }
+        )));
+        assert!(events.iter().any(|e| matches!(
+            &e.event,
+            AgentEvent::InboxProposalCreated {
+                kind: InboxProposalKind::CandidateRule,
+                ..
+            }
+        )));
+
+        // 3. InboxList + InboxDecide(approve = true): promueve a Global y entrena System-One.
+        let (resp, _) = send_ipc(
+            &mut reader,
+            &mut write_half,
+            &IpcRequest::InboxList {
+                status: Some(InboxProposalStatus::Pending),
+            },
+        )
+        .await;
+        let proposals = match resp {
+            IpcResponse::Ok {
+                payload: IpcPayload::InboxProposals(list),
+            } => list,
+            other => panic!("esperaba InboxProposals, obtenido: {other:?}"),
+        };
+        assert_eq!(proposals.len(), 1);
+        let proposal = &proposals[0];
+        assert_eq!(proposal.kind, InboxProposalKind::CandidateRule);
+        assert!(matches!(
+            proposal.recommended_action.as_str(),
+            "approve" | "review" | "reject"
+        ));
+        assert!(proposal.confidence > 0.0 && proposal.confidence <= 1.0);
+
+        let (resp, _) = send_ipc(
+            &mut reader,
+            &mut write_half,
+            &IpcRequest::InboxDecide {
+                proposal_id: proposal.id.clone(),
+                approve: true,
+                note: Some("Aprobada por IPC".to_string()),
+            },
+        )
+        .await;
+        match resp {
+            IpcResponse::Ok {
+                payload:
+                    IpcPayload::InboxDecided {
+                        proposal: decided,
+                        promoted_node,
+                        system1_metrics,
+                    },
+            } => {
+                assert_eq!(decided.status, InboxProposalStatus::Approved);
+                let promoted = promoted_node.expect("debe promover nodo Global");
+                assert_eq!(promoted.scope, MemoryScope::Global);
+                assert!(system1_metrics.labeled_examples >= 1);
+                assert!(system1_metrics.model_version >= 1);
+            }
+            other => panic!("esperaba InboxDecided, obtenido: {other:?}"),
+        }
+
+        // Verificar SystemOneStatus y SystemOneTrain.
+        let (resp, _) = send_ipc(&mut reader, &mut write_half, &IpcRequest::SystemOneStatus).await;
+        match resp {
+            IpcResponse::Ok {
+                payload: IpcPayload::SystemOneMetrics(m),
+            } => assert!(m.labeled_examples >= 1),
+            other => panic!("esperaba SystemOneMetrics, obtenido: {other:?}"),
+        }
+        let (resp, _) = send_ipc(&mut reader, &mut write_half, &IpcRequest::SystemOneTrain).await;
+        assert!(matches!(
+            resp,
+            IpcResponse::Ok {
+                payload: IpcPayload::SystemOneMetrics(_)
+            }
+        ));
+
+        // 4. MemoryCorrect + MemoryStats + MemorySyncVault: genera .md en bóveda Obsidian.
+        let (resp, _) = send_ipc(
+            &mut reader,
+            &mut write_half,
+            &IpcRequest::MemoryCorrect {
+                repo_path: repo.path().to_path_buf(),
+                target_node_id: added_node.id.clone(),
+                new_title: "Convención de errores Rust v2".to_string(),
+                new_summary: "Usar thiserror en librerías y anyhow en binarios".to_string(),
+                new_body: "Regla actualizada para distinguir librerías y CLIs.".to_string(),
+                reason: "Aclarar uso en binarios".to_string(),
+            },
+        )
+        .await;
+        match resp {
+            IpcResponse::Ok {
+                payload:
+                    IpcPayload::MemoryCorrected {
+                        new_node,
+                        superseded_id,
+                    },
+            } => {
+                assert_eq!(superseded_id, added_node.id);
+                assert_eq!(new_node.title, "Convención de errores Rust v2");
+            }
+            other => panic!("esperaba MemoryCorrected, obtenido: {other:?}"),
+        }
+
+        let (resp, _) = send_ipc(
+            &mut reader,
+            &mut write_half,
+            &IpcRequest::MemoryStats {
+                repo_path: Some(repo.path().to_path_buf()),
+            },
+        )
+        .await;
+        match resp {
+            IpcResponse::Ok {
+                payload: IpcPayload::MemoryStats(stats),
+            } => {
+                assert!(stats.superseded_nodes >= 1);
+                assert!(stats.global_nodes >= 1);
+                assert!(stats.active_nodes >= 1);
+                assert_eq!(stats.vault_path, vault_path);
+            }
+            other => panic!("esperaba MemoryStats, obtenido: {other:?}"),
+        }
+
+        let (resp, _) = send_ipc(&mut reader, &mut write_half, &IpcRequest::MemorySyncVault).await;
+        match resp {
+            IpcResponse::Ok {
+                payload: IpcPayload::VaultSynced(report),
+            } => {
+                assert!(report.exported_files >= 1);
+                assert_eq!(report.vault_path, vault_path);
+            }
+            other => panic!("esperaba VaultSynced, obtenido: {other:?}"),
+        }
+
+        let mut md_files = Vec::new();
+        collect_md_files(&vault_path, &mut md_files);
+        assert!(
+            !md_files.is_empty(),
+            "debe exportar archivos .md a la bóveda Obsidian"
+        );
+        assert!(
+            md_files
+                .iter()
+                .any(|p| p.to_string_lossy().contains("global")),
+            "debe existir al menos una nota .md en global/: {md_files:?}"
+        );
 
         let _ = send_ipc(&mut reader, &mut write_half, &IpcRequest::Shutdown).await;
         server_task.await.unwrap().unwrap();

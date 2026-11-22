@@ -1,7 +1,7 @@
 //! Tipos fundamentales, perfiles, políticas y eventos de `corvus`.
 
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use chrono::{DateTime, Utc};
@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::error::{CorvusError, Result};
+use crate::traits::GraphView;
 
 /// Identificador único de proyecto.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -20,6 +21,30 @@ impl ProjectId {
     pub fn new() -> Self {
         Self(Uuid::new_v4())
     }
+
+    /// Deriva un [`ProjectId`] determinista a partir de la ruta del repositorio.
+    #[must_use]
+    pub fn from_repo_path(repo_path: &Path) -> Self {
+        let canonical =
+            std::fs::canonicalize(repo_path).unwrap_or_else(|_| repo_path.to_path_buf());
+        let text = canonical.to_string_lossy();
+        let hi = fnv1a_64(text.as_bytes(), 0xcbf2_9ce4_8422_2325);
+        let lo = fnv1a_64(
+            text.as_bytes(),
+            0x8422_2325_cbf2_9ce4 ^ 0x9e37_79b9_7f4a_7c15,
+        );
+        let raw = ((u128::from(hi)) << 64) | u128::from(lo);
+        Self(Uuid::from_u128(raw))
+    }
+}
+
+fn fnv1a_64(bytes: &[u8], seed: u64) -> u64 {
+    let mut hash = seed;
+    for &b in bytes {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    hash
 }
 
 impl Default for ProjectId {
@@ -485,4 +510,271 @@ pub enum AgentEvent {
     ErrorOccurred {
         message: String,
     },
+    MemoryRetrieved {
+        nodes_count: usize,
+        views: Vec<GraphView>,
+        used_summaries_only: bool,
+    },
+    MemoryRecorded {
+        node_id: String,
+        layer: MemoryLayer,
+        is_global: bool,
+    },
+    InboxProposalCreated {
+        proposal_id: String,
+        kind: InboxProposalKind,
+        title: String,
+    },
+    InboxProposalDecided {
+        proposal_id: String,
+        approved: bool,
+    },
+    SystemOneTrained {
+        labeled_examples: usize,
+        accuracy_pct: u8,
+    },
+}
+
+/// Capa cognitiva de un nodo en el Context Graph (Hito 2, D-10).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryLayer {
+    Episodic,
+    Semantic,
+    Procedural,
+}
+
+impl fmt::Display for MemoryLayer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Episodic => write!(f, "episodic"),
+            Self::Semantic => write!(f, "semantic"),
+            Self::Procedural => write!(f, "procedural"),
+        }
+    }
+}
+
+impl FromStr for MemoryLayer {
+    type Err = CorvusError;
+
+    fn from_str(s: &str) -> Result<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "episodic" => Ok(Self::Episodic),
+            "semantic" => Ok(Self::Semantic),
+            "procedural" => Ok(Self::Procedural),
+            _ => Err(CorvusError::Config(format!(
+                "MemoryLayer desconocido '{s}'. Usa: episodic, semantic o procedural"
+            ))),
+        }
+    }
+}
+
+/// Estado del ciclo de vida de un nodo en el Context Graph (Hito 2, D-10/D-13).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryStatus {
+    Active,
+    Candidate,
+    Superseded,
+    Rejected,
+}
+
+impl fmt::Display for MemoryStatus {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Active => write!(f, "active"),
+            Self::Candidate => write!(f, "candidate"),
+            Self::Superseded => write!(f, "superseded"),
+            Self::Rejected => write!(f, "rejected"),
+        }
+    }
+}
+
+impl FromStr for MemoryStatus {
+    type Err = CorvusError;
+
+    fn from_str(s: &str) -> Result<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "active" => Ok(Self::Active),
+            "candidate" => Ok(Self::Candidate),
+            "superseded" => Ok(Self::Superseded),
+            "rejected" => Ok(Self::Rejected),
+            _ => Err(CorvusError::Config(format!(
+                "MemoryStatus desconocido '{s}'"
+            ))),
+        }
+    }
+}
+
+/// Tipo de relación dirigida entre dos nodos del Context Graph (Hito 2, D-10).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EdgeRelation {
+    Causes,
+    Invalidates,
+    Supersedes,
+    Prefers,
+    UsesSkill,
+    RelatesTo,
+    DerivedFrom,
+    Contradicts,
+}
+
+impl fmt::Display for EdgeRelation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Causes => write!(f, "causes"),
+            Self::Invalidates => write!(f, "invalidates"),
+            Self::Supersedes => write!(f, "supersedes"),
+            Self::Prefers => write!(f, "prefers"),
+            Self::UsesSkill => write!(f, "uses_skill"),
+            Self::RelatesTo => write!(f, "relates_to"),
+            Self::DerivedFrom => write!(f, "derived_from"),
+            Self::Contradicts => write!(f, "contradicts"),
+        }
+    }
+}
+
+impl FromStr for EdgeRelation {
+    type Err = CorvusError;
+
+    fn from_str(s: &str) -> Result<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "causes" => Ok(Self::Causes),
+            "invalidates" => Ok(Self::Invalidates),
+            "supersedes" => Ok(Self::Supersedes),
+            "prefers" => Ok(Self::Prefers),
+            "uses_skill" => Ok(Self::UsesSkill),
+            "relates_to" => Ok(Self::RelatesTo),
+            "derived_from" => Ok(Self::DerivedFrom),
+            "contradicts" => Ok(Self::Contradicts),
+            _ => Err(CorvusError::Config(format!(
+                "EdgeRelation desconocida '{s}'"
+            ))),
+        }
+    }
+}
+
+/// Categoría de propuesta en el Inbox de aprendizaje (Hito 2, D-13).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InboxProposalKind {
+    PromoteToGlobal,
+    MemoryCorrection,
+    CandidateRule,
+    CandidateSkill,
+    CandidateAgent,
+}
+
+impl fmt::Display for InboxProposalKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::PromoteToGlobal => write!(f, "promote_to_global"),
+            Self::MemoryCorrection => write!(f, "memory_correction"),
+            Self::CandidateRule => write!(f, "candidate_rule"),
+            Self::CandidateSkill => write!(f, "candidate_skill"),
+            Self::CandidateAgent => write!(f, "candidate_agent"),
+        }
+    }
+}
+
+impl FromStr for InboxProposalKind {
+    type Err = CorvusError;
+
+    fn from_str(s: &str) -> Result<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "promote_to_global" => Ok(Self::PromoteToGlobal),
+            "memory_correction" => Ok(Self::MemoryCorrection),
+            "candidate_rule" => Ok(Self::CandidateRule),
+            "candidate_skill" => Ok(Self::CandidateSkill),
+            "candidate_agent" => Ok(Self::CandidateAgent),
+            _ => Err(CorvusError::Config(format!(
+                "InboxProposalKind desconocido '{s}'"
+            ))),
+        }
+    }
+}
+
+/// Estado de decisión humana sobre una propuesta del Inbox (Hito 2, D-13).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InboxProposalStatus {
+    Pending,
+    Approved,
+    Rejected,
+}
+
+impl fmt::Display for InboxProposalStatus {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Pending => write!(f, "pending"),
+            Self::Approved => write!(f, "approved"),
+            Self::Rejected => write!(f, "rejected"),
+        }
+    }
+}
+
+impl FromStr for InboxProposalStatus {
+    type Err = CorvusError;
+
+    fn from_str(s: &str) -> Result<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "pending" => Ok(Self::Pending),
+            "approved" => Ok(Self::Approved),
+            "rejected" => Ok(Self::Rejected),
+            _ => Err(CorvusError::Config(format!(
+                "InboxProposalStatus desconocido '{s}'"
+            ))),
+        }
+    }
+}
+
+/// Propuesta sanitizada pendiente de aprobación con 1 tecla en el Inbox (D-12/D-13).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct InboxProposal {
+    pub id: String,
+    pub kind: InboxProposalKind,
+    pub project_id: Option<ProjectId>,
+    pub source_node_id: Option<String>,
+    pub title: String,
+    pub sanitized_summary: String,
+    pub sanitized_body: String,
+    pub rationale: String,
+    pub recommended_action: String,
+    pub confidence: f32,
+    pub status: InboxProposalStatus,
+    pub created_at: DateTime<Utc>,
+    pub decided_at: Option<DateTime<Utc>>,
+}
+
+/// Métricas calibradas del plano System-One local entrenable (D-11).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SystemOneMetrics {
+    pub total_decisions: usize,
+    pub labeled_examples: usize,
+    pub accuracy: f32,
+    pub brier_score: f32,
+    pub model_version: u64,
+    pub last_trained_at: Option<DateTime<Utc>>,
+}
+
+/// Estadísticas agregadas del Context Graph y bóveda Obsidian (D-10/D-12).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GraphStats {
+    pub total_nodes: usize,
+    pub active_nodes: usize,
+    pub superseded_nodes: usize,
+    pub total_edges: usize,
+    pub project_nodes: usize,
+    pub global_nodes: usize,
+    pub pending_inbox: usize,
+    pub vault_path: PathBuf,
+}
+
+/// Resultado de sincronizar bidireccionalmente el grafo con la bóveda Obsidian.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VaultSyncReport {
+    pub exported_files: usize,
+    pub imported_updates: usize,
+    pub vault_path: PathBuf,
 }

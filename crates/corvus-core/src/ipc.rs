@@ -4,9 +4,11 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::traits::{GraphView, MemoryNodeSummary};
 use crate::types::{
-    AgentEventEnvelope, CapabilityProfile, CheckpointId, CheckpointInfo, DiffSummary,
-    NetworkPolicy, SecretMetadata, SessionId, SessionSummary,
+    AgentEventEnvelope, CapabilityProfile, CheckpointId, CheckpointInfo, DiffSummary, GraphStats,
+    InboxProposal, InboxProposalStatus, MemoryLayer, NetworkPolicy, SecretMetadata, SessionId,
+    SessionSummary, SystemOneMetrics, VaultSyncReport,
 };
 
 /// Peticiones que la CLI o la TUI envían al daemon `corvusd`.
@@ -51,11 +53,50 @@ pub enum IpcRequest {
         allowed_hosts: Vec<String>,
     },
     VaultList,
+    MemoryAdd {
+        repo_path: Option<PathBuf>,
+        global: bool,
+        view: GraphView,
+        layer: MemoryLayer,
+        title: String,
+        short_summary: String,
+        body: String,
+        tags: Vec<String>,
+    },
+    MemoryCorrect {
+        repo_path: PathBuf,
+        target_node_id: String,
+        new_title: String,
+        new_summary: String,
+        new_body: String,
+        reason: String,
+    },
+    MemoryQuery {
+        repo_path: PathBuf,
+        query: String,
+        views: Vec<GraphView>,
+        max_nodes: Option<usize>,
+        include_global: bool,
+    },
+    MemoryStats {
+        repo_path: Option<PathBuf>,
+    },
+    MemorySyncVault,
+    InboxList {
+        status: Option<InboxProposalStatus>,
+    },
+    InboxDecide {
+        proposal_id: String,
+        approve: bool,
+        note: Option<String>,
+    },
+    SystemOneStatus,
+    SystemOneTrain,
     Shutdown,
 }
 
 /// Respuesta única del daemon `corvusd` ante cualquier `IpcRequest`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum IpcResponse {
     Ok { payload: IpcPayload },
@@ -90,7 +131,7 @@ pub struct HealthStatus {
 }
 
 /// Carga útil tipada devuelta en respuestas `IpcResponse::Ok`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "data", rename_all = "snake_case")]
 pub enum IpcPayload {
     Pong,
@@ -119,6 +160,26 @@ pub enum IpcPayload {
         metadata: SecretMetadata,
     },
     VaultEntries(Vec<SecretMetadata>),
+    MemoryAdded {
+        node: MemoryNodeSummary,
+    },
+    MemoryCorrected {
+        new_node: MemoryNodeSummary,
+        superseded_id: String,
+    },
+    MemoryQueryResult {
+        nodes: Vec<MemoryNodeSummary>,
+        routed_views: Vec<GraphView>,
+    },
+    MemoryStats(GraphStats),
+    VaultSynced(VaultSyncReport),
+    InboxProposals(Vec<InboxProposal>),
+    InboxDecided {
+        proposal: Box<InboxProposal>,
+        promoted_node: Option<Box<MemoryNodeSummary>>,
+        system1_metrics: SystemOneMetrics,
+    },
+    SystemOneMetrics(SystemOneMetrics),
     ShuttingDown,
 }
 
@@ -156,4 +217,22 @@ pub fn default_db_path() -> PathBuf {
             .join("corvusd.db");
     }
     default_runtime_dir().join("corvusd.db")
+}
+
+/// Ruta por defecto de la bóveda Markdown estilo Obsidian para el Context Graph.
+#[must_use]
+pub fn default_vault_path() -> PathBuf {
+    if let Ok(dir) = std::env::var("XDG_DATA_HOME")
+        && !dir.trim().is_empty()
+    {
+        return PathBuf::from(dir).join("corvus").join("vault");
+    }
+    if let Ok(home) = std::env::var("HOME")
+        && !home.trim().is_empty()
+    {
+        return PathBuf::from(home)
+            .join(".local/share/corvus")
+            .join("vault");
+    }
+    default_runtime_dir().join("vault")
 }
