@@ -1912,6 +1912,15 @@ fn handle_desktop_command(
     if let Some(target_path) = path {
         cmd.arg(target_path);
     }
+    if !web
+        && !native
+        && !install_desktop
+        && !no_open
+        && std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none()
+        && std::env::var("CORVUS_WEBKIT_GPU").as_deref() != Ok("1")
+    {
+        cmd.env("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+    }
     let status = cmd.status().with_context(|| {
         format!(
             "No se pudo iniciar `corvus-desktop` ({}). Asegúrate de que esté compilado junto a `corvus` o en PATH.",

@@ -1829,7 +1829,11 @@
         hostBadge.textContent = isRemote ? `Servidor: ${window.location.host}` : 'Host: Local';
         if (isRemote) hostBadge.classList.add('purple');
 
-        if ('serviceWorker' in navigator && window.isSecureContext) {
+        if (
+          'serviceWorker' in navigator &&
+          window.isSecureContext &&
+          !navigator.userAgent.includes('CorvusADE/')
+        ) {
           navigator.serviceWorker.register('/sw.js')
             .then(reg => reg.update().catch(() => {}))
             .catch(() => {});

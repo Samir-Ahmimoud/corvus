@@ -1496,7 +1496,18 @@ async fn send_session_prompt(
             system_override,
         }
     };
-    let payload = send_ipc_request(&ctx.socket_path, &req).await?;
+    let payload = match send_ipc_request(&ctx.socket_path, &req).await {
+        Ok(payload) => payload,
+        Err(err) => {
+            let detail = format!("{err:#}");
+            if detail.contains("unknown variant") && detail.contains("send_prompt_advanced") {
+                return Err(anyhow!(
+                    "El daemon corvusd en ejecución pertenece a una versión anterior sin soporte para 'send_prompt_advanced'. Reinícialo con `corvus daemon stop && corvus daemon start` o desde el panel Daemon."
+                ));
+            }
+            return Err(err);
+        }
+    };
     match payload {
         IpcPayload::PromptCompleted {
             response,

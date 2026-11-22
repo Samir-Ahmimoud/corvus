@@ -14,15 +14,130 @@ pub struct NativeWindowConfig {
     pub icon_svg: &'static str,
 }
 
+/// Determina si debe desactivarse el renderizador DMABuf en WebKit2GTK para evitar fallos SIGSEGV en Mesa/GBM.
+#[must_use]
+pub fn should_disable_dmabuf_renderer_from(
+    explicit_dmabuf: Option<&str>,
+    force_gpu: Option<&str>,
+) -> bool {
+    explicit_dmabuf.is_none() && force_gpu != Some("1")
+}
+
+/// Determina si debe aplicarse `WEBKIT_HARDWARE_ACCELERATION_POLICY_NEVER` (`2`) en los ajustes del WebView.
+#[must_use]
+pub fn should_disable_hw_accel_from(force_gpu: Option<&str>, force_dmabuf: Option<&str>) -> bool {
+    force_gpu != Some("1") && force_dmabuf != Some("1")
+}
+
+/// Configura las variables de estabilidad WebKit2GTK en Linux durante el arranque monohilo antes de lanzar hilos.
+pub fn configure_linux_webview_env_before_threads() {
+    #[cfg(target_os = "linux")]
+    {
+        let explicit_dmabuf = std::env::var("WEBKIT_DISABLE_DMABUF_RENDERER").ok();
+        let force_gpu = std::env::var("CORVUS_WEBKIT_GPU").ok();
+        if should_disable_dmabuf_renderer_from(explicit_dmabuf.as_deref(), force_gpu.as_deref()) {
+            // SAFETY: Se invoca exclusivamente al inicio de `main()` cuando el proceso aún es monohilo
+            // (antes de inicializar Tokio u otros hilos).
+            unsafe {
+                std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+            }
+        }
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn escape_html_attr(raw: &str) -> String {
+    let mut escaped = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '&' => escaped.push_str("&amp;"),
+            '<' => escaped.push_str("&lt;"),
+            '>' => escaped.push_str("&gt;"),
+            '"' => escaped.push_str("&quot;"),
+            '\'' => escaped.push_str("&#39;"),
+            other => escaped.push(other),
+        }
+    }
+    escaped
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn build_recovery_html(url: &str) -> String {
+    let safe_url = escape_html_attr(url);
+    format!(
+        r#"<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>Corvus ADE — Recuperación WebView</title>
+<style>
+  html, body {{
+    margin: 0;
+    padding: 0;
+    height: 100%;
+    background: #0b0d12;
+    color: #e2e8f0;
+    font-family: system-ui, -apple-system, sans-serif;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }}
+  .card {{
+    max-width: 520px;
+    padding: 28px 32px;
+    border-radius: 14px;
+    background: #111622;
+    border: 1px solid #263145;
+    box-shadow: 0 20px 48px rgba(0, 0, 0, 0.45);
+  }}
+  h1 {{ margin: 0 0 12px; font-size: 19px; color: #f8fafc; }}
+  p {{ margin: 0 0 14px; line-height: 1.55; font-size: 14px; color: #cbd5e1; }}
+  code {{
+    padding: 2px 6px;
+    border-radius: 5px;
+    background: #0b0d12;
+    color: #38bdf8;
+    font-size: 13px;
+  }}
+  .btn {{
+    display: inline-block;
+    margin-top: 6px;
+    padding: 10px 16px;
+    border-radius: 8px;
+    background: #38bdf8;
+    color: #0b0d12;
+    font-weight: 600;
+    font-size: 14px;
+    text-decoration: none;
+  }}
+</style>
+</head>
+<body>
+  <div class="card">
+    <h1>WebKitWebProcess se detuvo inesperadamente</h1>
+    <p>Se agotaron los reintentos automáticos de recuperación del motor gráfico interno.</p>
+    <p>Puedes reintentar la conexión local o abrir la interfaz en tu navegador ejecutando <code>corvus desktop --web</code>.</p>
+    <a class="btn" href="{safe_url}">Reintentar carga local</a>
+  </div>
+</body>
+</html>"#
+    )
+}
+
 #[cfg(target_os = "linux")]
 mod linux {
     use std::ffi::{CString, c_char, c_int, c_uchar, c_uint, c_ulong, c_void};
     use std::path::PathBuf;
     use std::ptr;
+    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     use anyhow::{Context, Result, anyhow, bail};
 
-    use super::NativeWindowConfig;
+    use super::{NativeWindowConfig, build_recovery_html, should_disable_hw_accel_from};
+
+    const WEBKIT_HARDWARE_ACCELERATION_POLICY_NEVER: c_int = 2;
+    const MAX_WEB_PROCESS_RELOADS: usize = 2;
 
     #[repr(C)]
     struct GdkRgba {
@@ -54,26 +169,17 @@ mod linux {
 
     type FnWebkitWebViewNew = unsafe extern "C" fn() -> *mut c_void;
     type FnWebkitWebViewLoadUri = unsafe extern "C" fn(*mut c_void, *const c_char);
+    type FnWebkitWebViewLoadHtml = unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char);
+    type FnWebkitWebViewStopLoading = unsafe extern "C" fn(*mut c_void);
     type FnWebkitWebViewGetSettings = unsafe extern "C" fn(*mut c_void) -> *mut c_void;
-    type FnWebkitSettingsBool = unsafe extern "C" fn(*mut c_void, c_int);
+    type FnWebkitSettingsInt = unsafe extern "C" fn(*mut c_void, c_int);
+    type FnWebkitSettingsUserAgentDetails =
+        unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char);
     type FnWebkitWebViewSetBackgroundColor = unsafe extern "C" fn(*mut c_void, *const GdkRgba);
     type FnWebkitPermissionRequestAllow = unsafe extern "C" fn(*mut c_void);
 
     struct LoadedLibs {
         handles: Vec<*mut c_void>,
-    }
-
-    impl Drop for LoadedLibs {
-        fn drop(&mut self) {
-            for handle in self.handles.drain(..).rev() {
-                if !handle.is_null() {
-                    // SAFETY: cada puntero en `handles` fue obtenido con `libc::dlopen` válido.
-                    unsafe {
-                        libc::dlclose(handle);
-                    }
-                }
-            }
-        }
     }
 
     impl LoadedLibs {
@@ -86,9 +192,14 @@ mod linux {
                 "libwebkit2gtk-4.1.so.0",
             ] {
                 let c_lib = CString::new(lib).expect("nombre de librería válido");
-                // SAFETY: `c_lib` es una cadena C terminada en NUL y se comprueba el resultado no nulo.
-                let handle =
-                    unsafe { libc::dlopen(c_lib.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
+                // SAFETY: `c_lib` es una cadena C terminada en NUL; `RTLD_NODELETE` impide descargar
+                // registros globales/atexit de GLib, GTK y WebKit2GTK con `dlclose`.
+                let handle = unsafe {
+                    libc::dlopen(
+                        c_lib.as_ptr(),
+                        libc::RTLD_NOW | libc::RTLD_LOCAL | libc::RTLD_NODELETE,
+                    )
+                };
                 if handle.is_null() {
                     // SAFETY: `dlerror` devuelve el último mensaje de error estático/thread-local de dlopen.
                     let err_ptr = unsafe { libc::dlerror() };
@@ -100,7 +211,6 @@ mod linux {
                             .to_string_lossy()
                             .into_owned()
                     };
-                    drop(Self { handles });
                     bail!("No se pudo cargar '{lib}': {detail}");
                 }
                 handles.push(handle);
@@ -114,7 +224,7 @@ mod linux {
                 .get(lib_idx)
                 .ok_or_else(|| anyhow!("Índice de librería inválido {lib_idx}"))?;
             let c_name = CString::new(name)?;
-            // SAFETY: `handle` pertenece a `dlopen` abierto y `c_name` termina en NUL.
+            // SAFETY: `handle` pertenece a `dlopen` abierto con `RTLD_NODELETE` y `c_name` termina en NUL.
             let ptr = unsafe { libc::dlsym(handle, c_name.as_ptr()) };
             if ptr.is_null() {
                 bail!("Símbolo faltante en tiempo de ejecución: {name}");
@@ -137,19 +247,38 @@ mod linux {
         gtk_container_add: FnGtkContainerAdd,
         gtk_widget_show_all: FnGtkWidgetShowAll,
         gtk_main: FnGtkMain,
-        gtk_main_quit: *const c_void,
+        gtk_main_quit: FnGtkMainQuit,
         webkit_web_view_new: FnWebkitWebViewNew,
         webkit_web_view_load_uri: FnWebkitWebViewLoadUri,
+        webkit_web_view_load_html: Option<FnWebkitWebViewLoadHtml>,
+        webkit_web_view_stop_loading: Option<FnWebkitWebViewStopLoading>,
         webkit_web_view_get_settings: FnWebkitWebViewGetSettings,
-        webkit_settings_set_enable_javascript: FnWebkitSettingsBool,
-        webkit_settings_set_enable_developer_extras: FnWebkitSettingsBool,
-        webkit_settings_set_enable_media_stream: Option<FnWebkitSettingsBool>,
-        webkit_settings_set_enable_webaudio: Option<FnWebkitSettingsBool>,
+        webkit_settings_set_enable_javascript: FnWebkitSettingsInt,
+        webkit_settings_set_enable_developer_extras: FnWebkitSettingsInt,
+        webkit_settings_set_enable_media_stream: Option<FnWebkitSettingsInt>,
+        webkit_settings_set_enable_webaudio: Option<FnWebkitSettingsInt>,
+        webkit_settings_set_hardware_acceleration_policy: Option<FnWebkitSettingsInt>,
+        webkit_settings_set_user_agent_with_application_details:
+            Option<FnWebkitSettingsUserAgentDetails>,
         webkit_web_view_set_background_color: Option<FnWebkitWebViewSetBackgroundColor>,
         webkit_permission_request_allow: FnWebkitPermissionRequestAllow,
     }
 
+    // SAFETY: Todos los campos son handles inmutables cargados con `RTLD_NODELETE` y punteros de función C globales.
+    unsafe impl Send for WebKitApi {}
+    // SAFETY: Todos los campos son handles inmutables de solo lectura durante toda la vida del proceso.
+    unsafe impl Sync for WebKitApi {}
+
+    static WEBKIT_API: OnceLock<Result<WebKitApi, String>> = OnceLock::new();
+
     impl WebKitApi {
+        fn cached() -> Result<&'static Self> {
+            WEBKIT_API
+                .get_or_init(|| Self::load().map_err(|err| format!("{err:#}")))
+                .as_ref()
+                .map_err(|msg| anyhow!("{msg}"))
+        }
+
         fn load() -> Result<Self> {
             let libs = LoadedLibs::open()?;
             // SAFETY: cada símbolo resuelto corresponde a su librería respectiva (0=glib, 1=gobject, 2=gtk3, 3=webkit2gtk).
@@ -170,22 +299,33 @@ mod linux {
                 let gtk_container_add: FnGtkContainerAdd = libs.sym(2, "gtk_container_add")?;
                 let gtk_widget_show_all: FnGtkWidgetShowAll = libs.sym(2, "gtk_widget_show_all")?;
                 let gtk_main: FnGtkMain = libs.sym(2, "gtk_main")?;
-                let gtk_main_quit_fn: FnGtkMainQuit = libs.sym(2, "gtk_main_quit")?;
-                let gtk_main_quit = gtk_main_quit_fn as *const c_void;
+                let gtk_main_quit: FnGtkMainQuit = libs.sym(2, "gtk_main_quit")?;
 
                 let webkit_web_view_new: FnWebkitWebViewNew = libs.sym(3, "webkit_web_view_new")?;
                 let webkit_web_view_load_uri: FnWebkitWebViewLoadUri =
                     libs.sym(3, "webkit_web_view_load_uri")?;
+                let webkit_web_view_load_html: Option<FnWebkitWebViewLoadHtml> =
+                    libs.sym(3, "webkit_web_view_load_html").ok();
+                let webkit_web_view_stop_loading: Option<FnWebkitWebViewStopLoading> =
+                    libs.sym(3, "webkit_web_view_stop_loading").ok();
                 let webkit_web_view_get_settings: FnWebkitWebViewGetSettings =
                     libs.sym(3, "webkit_web_view_get_settings")?;
-                let webkit_settings_set_enable_javascript: FnWebkitSettingsBool =
+                let webkit_settings_set_enable_javascript: FnWebkitSettingsInt =
                     libs.sym(3, "webkit_settings_set_enable_javascript")?;
-                let webkit_settings_set_enable_developer_extras: FnWebkitSettingsBool =
+                let webkit_settings_set_enable_developer_extras: FnWebkitSettingsInt =
                     libs.sym(3, "webkit_settings_set_enable_developer_extras")?;
-                let webkit_settings_set_enable_media_stream: Option<FnWebkitSettingsBool> =
+                let webkit_settings_set_enable_media_stream: Option<FnWebkitSettingsInt> =
                     libs.sym(3, "webkit_settings_set_enable_media_stream").ok();
-                let webkit_settings_set_enable_webaudio: Option<FnWebkitSettingsBool> =
+                let webkit_settings_set_enable_webaudio: Option<FnWebkitSettingsInt> =
                     libs.sym(3, "webkit_settings_set_enable_webaudio").ok();
+                let webkit_settings_set_hardware_acceleration_policy: Option<FnWebkitSettingsInt> =
+                    libs.sym(3, "webkit_settings_set_hardware_acceleration_policy")
+                        .ok();
+                let webkit_settings_set_user_agent_with_application_details: Option<
+                    FnWebkitSettingsUserAgentDetails,
+                > = libs
+                    .sym(3, "webkit_settings_set_user_agent_with_application_details")
+                    .ok();
                 let webkit_web_view_set_background_color: Option<
                     FnWebkitWebViewSetBackgroundColor,
                 > = libs.sym(3, "webkit_web_view_set_background_color").ok();
@@ -208,11 +348,15 @@ mod linux {
                     gtk_main_quit,
                     webkit_web_view_new,
                     webkit_web_view_load_uri,
+                    webkit_web_view_load_html,
+                    webkit_web_view_stop_loading,
                     webkit_web_view_get_settings,
                     webkit_settings_set_enable_javascript,
                     webkit_settings_set_enable_developer_extras,
                     webkit_settings_set_enable_media_stream,
                     webkit_settings_set_enable_webaudio,
+                    webkit_settings_set_hardware_acceleration_policy,
+                    webkit_settings_set_user_agent_with_application_details,
                     webkit_web_view_set_background_color,
                     webkit_permission_request_allow,
                 })
@@ -225,6 +369,31 @@ mod linux {
     impl Drop for TempIconGuard {
         fn drop(&mut self) {
             let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    struct WebViewLifecycleState {
+        url_cstr: CString,
+        recovery_html_cstr: CString,
+        load_uri: FnWebkitWebViewLoadUri,
+        load_html: Option<FnWebkitWebViewLoadHtml>,
+        stop_loading: Option<FnWebkitWebViewStopLoading>,
+        gtk_main_quit: FnGtkMainQuit,
+        webview: *mut c_void,
+        reload_attempts: AtomicUsize,
+        shutting_down: AtomicBool,
+    }
+
+    struct LifecyclePtrGuard(*mut WebViewLifecycleState);
+
+    impl Drop for LifecyclePtrGuard {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                // SAFETY: El puntero procede de `Box::into_raw` y `gtk_main()` ya finalizó.
+                unsafe {
+                    drop(Box::from_raw(self.0));
+                }
+            }
         }
     }
 
@@ -246,6 +415,80 @@ mod linux {
         0
     }
 
+    unsafe extern "C" fn on_web_process_terminated(
+        webview: *mut c_void,
+        reason: c_int,
+        user_data: *mut c_void,
+    ) {
+        if webview.is_null() || user_data.is_null() {
+            return;
+        }
+        // SAFETY: `user_data` apunta al `WebViewLifecycleState` alojado en heap mientras dura `gtk_main()`.
+        let state = unsafe { &*(user_data as *const WebViewLifecycleState) };
+        if state.shutting_down.load(Ordering::SeqCst) {
+            return;
+        }
+
+        let reason_label = match reason {
+            0 => "crashed",
+            1 => "exceeded-memory-limit",
+            2 => "terminated-by-api",
+            _ => "unknown",
+        };
+        tracing::warn!(
+            "WebKitWebProcess terminó inesperadamente (razón: {reason_label}, código={reason})"
+        );
+
+        if reason == 2 {
+            return;
+        }
+
+        let attempt = state.reload_attempts.fetch_add(1, Ordering::SeqCst);
+        if attempt < MAX_WEB_PROCESS_RELOADS {
+            tracing::info!(
+                "Reintentando carga automática de Corvus ADE en WebView ({}/{})",
+                attempt + 1,
+                MAX_WEB_PROCESS_RELOADS
+            );
+            // SAFETY: `webview` y `state.url_cstr` son punteros válidos en el hilo principal GTK.
+            unsafe {
+                (state.load_uri)(webview, state.url_cstr.as_ptr());
+            }
+        } else if let Some(load_html) = state.load_html {
+            tracing::error!(
+                "WebKitWebProcess agotó los reintentos automáticos ({MAX_WEB_PROCESS_RELOADS})"
+            );
+            // SAFETY: `webview`, `recovery_html_cstr` y `url_cstr` permanecen vivos hasta cerrar `gtk_main()`.
+            unsafe {
+                load_html(
+                    webview,
+                    state.recovery_html_cstr.as_ptr(),
+                    state.url_cstr.as_ptr(),
+                );
+            }
+        }
+    }
+
+    unsafe extern "C" fn on_window_destroy(_window: *mut c_void, user_data: *mut c_void) {
+        if !user_data.is_null() {
+            // SAFETY: `user_data` apunta al `WebViewLifecycleState` activo durante la vida de la ventana GTK.
+            let state = unsafe { &*(user_data as *const WebViewLifecycleState) };
+            state.shutting_down.store(true, Ordering::SeqCst);
+            if let Some(stop_loading) = state.stop_loading
+                && !state.webview.is_null()
+            {
+                // SAFETY: `state.webview` es un `WebKitWebView*` válido en teardown ordenado.
+                unsafe {
+                    stop_loading(state.webview);
+                }
+            }
+            // SAFETY: Finaliza el bucle `gtk_main()` al destruirse la ventana principal.
+            unsafe {
+                (state.gtk_main_quit)();
+            }
+        }
+    }
+
     #[allow(dead_code)]
     pub fn has_graphical_session() -> bool {
         let has_display = std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty());
@@ -254,12 +497,12 @@ mod linux {
     }
 
     pub fn is_native_webview_available() -> bool {
-        has_graphical_session() && WebKitApi::load().is_ok()
+        has_graphical_session() && WebKitApi::cached().is_ok()
     }
 
     #[cfg(test)]
     pub fn probe_api_symbols() -> Result<()> {
-        let _api = WebKitApi::load()?;
+        let _api = WebKitApi::cached()?;
         Ok(())
     }
 
@@ -268,14 +511,19 @@ mod linux {
             bail!("No hay sesión gráfica (DISPLAY/WAYLAND_DISPLAY) para abrir ventana nativa.");
         }
 
-        let api = WebKitApi::load()?;
+        let api = WebKitApi::cached()?;
 
         let c_prg = CString::new("corvus-ade")?;
         let c_app_name = CString::new("Corvus ADE")?;
         let c_title = CString::new(cfg.title)?;
-        let c_url = CString::new(cfg.url)?;
+        let c_url = CString::new(cfg.url.as_str())?;
         let c_sig_destroy = CString::new("destroy")?;
         let c_sig_perm = CString::new("permission-request")?;
+        let c_sig_terminated = CString::new("web-process-terminated")?;
+        let c_ua_name = CString::new("CorvusADE")?;
+        let c_ua_version = CString::new(env!("CARGO_PKG_VERSION"))?;
+        let recovery_html = build_recovery_html(&cfg.url);
+        let recovery_html_cstr = CString::new(recovery_html)?;
 
         let tmp_icon_path =
             std::env::temp_dir().join(format!("corvus-ade-icon-{}.svg", std::process::id()));
@@ -293,7 +541,8 @@ mod linux {
         let _icon_guard = TempIconGuard(tmp_icon_path.clone());
         let c_icon_path = CString::new(tmp_icon_path.to_string_lossy().as_bytes())?;
 
-        // SAFETY: todas las cadenas C viven en este stack frame durante `gtk_main()` y todos los punteros GTK/WebKit se validan antes de usarse.
+        // SAFETY: todas las cadenas C y el estado alojado con `LifecyclePtrGuard` viven durante todo `gtk_main()`
+        // y todos los punteros GTK/WebKit se validan antes de usarse.
         unsafe {
             (api.g_set_prgname)(c_prg.as_ptr());
             (api.g_set_application_name)(c_app_name.as_ptr());
@@ -326,6 +575,16 @@ mod linux {
                 if let Some(set_audio) = api.webkit_settings_set_enable_webaudio {
                     set_audio(settings, 1);
                 }
+                let force_gpu = std::env::var("CORVUS_WEBKIT_GPU").ok();
+                let force_dmabuf = std::env::var("WEBKIT_FORCE_DMABUF_RENDERER").ok();
+                if should_disable_hw_accel_from(force_gpu.as_deref(), force_dmabuf.as_deref())
+                    && let Some(set_hw_accel) = api.webkit_settings_set_hardware_acceleration_policy
+                {
+                    set_hw_accel(settings, WEBKIT_HARDWARE_ACCELERATION_POLICY_NEVER);
+                }
+                if let Some(set_ua) = api.webkit_settings_set_user_agent_with_application_details {
+                    set_ua(settings, c_ua_name.as_ptr(), c_ua_version.as_ptr());
+                }
             }
 
             if let Some(set_bg) = api.webkit_web_view_set_background_color {
@@ -338,6 +597,19 @@ mod linux {
                 set_bg(webview, &dark_bg);
             }
 
+            let lifecycle_ptr = Box::into_raw(Box::new(WebViewLifecycleState {
+                url_cstr: c_url.clone(),
+                recovery_html_cstr,
+                load_uri: api.webkit_web_view_load_uri,
+                load_html: api.webkit_web_view_load_html,
+                stop_loading: api.webkit_web_view_stop_loading,
+                gtk_main_quit: api.gtk_main_quit,
+                webview,
+                reload_attempts: AtomicUsize::new(0),
+                shutting_down: AtomicBool::new(false),
+            }));
+            let _lifecycle_guard = LifecyclePtrGuard(lifecycle_ptr);
+
             let allow_ptr = api.webkit_permission_request_allow as *mut c_void;
             (api.g_signal_connect_data)(
                 webview,
@@ -349,10 +621,19 @@ mod linux {
             );
 
             (api.g_signal_connect_data)(
+                webview,
+                c_sig_terminated.as_ptr(),
+                on_web_process_terminated as *const c_void,
+                lifecycle_ptr.cast::<c_void>(),
+                ptr::null(),
+                0,
+            );
+
+            (api.g_signal_connect_data)(
                 window,
                 c_sig_destroy.as_ptr(),
-                api.gtk_main_quit,
-                ptr::null_mut(),
+                on_window_destroy as *const c_void,
+                lifecycle_ptr.cast::<c_void>(),
                 ptr::null(),
                 0,
             );
@@ -406,16 +687,47 @@ mod tests {
     use super::*;
 
     #[test]
+    fn dmabuf_renderer_policy_respects_explicit_overrides() {
+        assert!(should_disable_dmabuf_renderer_from(None, None));
+        assert!(should_disable_dmabuf_renderer_from(None, Some("0")));
+        assert!(!should_disable_dmabuf_renderer_from(Some("0"), None));
+        assert!(!should_disable_dmabuf_renderer_from(Some("1"), None));
+        assert!(!should_disable_dmabuf_renderer_from(None, Some("1")));
+    }
+
+    #[test]
+    fn hw_accel_policy_respects_gpu_and_dmabuf_opt_in() {
+        assert!(should_disable_hw_accel_from(None, None));
+        assert!(should_disable_hw_accel_from(Some("0"), Some("0")));
+        assert!(!should_disable_hw_accel_from(Some("1"), None));
+        assert!(!should_disable_hw_accel_from(None, Some("1")));
+    }
+
+    #[test]
+    fn recovery_html_escapes_special_characters_and_matches_dark_theme() {
+        let html = build_recovery_html("http://127.0.0.1:7878/?a=1&b=<script>\"");
+        assert!(html.contains("#0b0d12"));
+        assert!(html.contains("corvus desktop --web"));
+        assert!(!html.contains("<script>"));
+        assert!(html.contains("&amp;b=&lt;script&gt;&quot;"));
+    }
+
+    #[test]
     fn native_webview_symbol_resolution_probe_does_not_panic() {
-        let probe = linux::probe_api_symbols();
+        let first = linux::probe_api_symbols();
+        let second = linux::probe_api_symbols();
         // En máquinas con `libgtk-3.so.0` + `libwebkit2gtk-4.1.so.0` debe resolver todos los símbolos sin error;
         // en entornos sin GUI simplemente devuelve `Err` sin hacer panic.
         if std::path::Path::new("/usr/lib/x86_64-linux-gnu/libwebkit2gtk-4.1.so.0").exists()
             && std::path::Path::new("/usr/lib/x86_64-linux-gnu/libgtk-3.so.0").exists()
         {
             assert!(
-                probe.is_ok(),
-                "los símbolos GTK3/WebKit2GTK deben resolverse: {probe:?}"
+                first.is_ok(),
+                "los símbolos GTK3/WebKit2GTK deben resolverse: {first:?}"
+            );
+            assert!(
+                second.is_ok(),
+                "la caché OnceLock debe reutilizar los símbolos GTK3/WebKit2GTK sin error: {second:?}"
             );
         }
     }

@@ -224,8 +224,16 @@ fn init_tracing() {
 }
 
 fn main() -> Result<()> {
-    init_tracing();
     let cli = Cli::parse();
+    if !cli.native
+        && !cli.web
+        && !cli.install_desktop
+        && !cli.no_open
+        && cli.bind.ip().is_loopback()
+    {
+        webview_gtk::configure_linux_webview_env_before_threads();
+    }
+    init_tracing();
 
     if cli.install_desktop {
         let path = web::install_desktop_launcher()?;

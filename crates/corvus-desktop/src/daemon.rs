@@ -5,7 +5,7 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow};
-use corvus_core::IpcRequest;
+use corvus_core::{IpcPayload, IpcRequest};
 
 /// Estado resultante al asegurar que `corvusd` esté activo sobre el socket IPC.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,10 +38,52 @@ pub async fn ping_daemon(socket_path: &Path) -> bool {
     matches!(res, Ok(Ok(_)))
 }
 
-/// Garantiza que `corvusd` esté en ejecución sobre `socket_path`, arrancándolo si es necesario.
+fn is_stale_corvusd_exe_path(exe_path: &Path) -> bool {
+    exe_path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name == "corvusd (deleted)")
+}
+
+fn is_running_daemon_binary_stale(pid: u32) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        std::fs::read_link(format!("/proc/{pid}/exe"))
+            .map(|exe| is_stale_corvusd_exe_path(&exe))
+            .unwrap_or(false)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = pid;
+        false
+    }
+}
+
+/// Garantiza que `corvusd` esté en ejecución sobre `socket_path`, arrancándolo o actualizándolo si es necesario.
 pub async fn ensure_corvusd_running(socket_path: &Path) -> Result<DaemonBootStatus> {
     if ping_daemon(socket_path).await {
-        return Ok(DaemonBootStatus::AlreadyRunning);
+        let health_res = tokio::time::timeout(
+            Duration::from_millis(250),
+            crate::ipc::send_ipc_request(socket_path, &IpcRequest::Health),
+        )
+        .await;
+        if let Ok(Ok(IpcPayload::Health(health))) = health_res
+            && is_running_daemon_binary_stale(health.pid)
+        {
+            tracing::warn!(
+                "Detectado corvusd obsoleto (PID {}, binario reemplazado en disco); reiniciando automáticamente…",
+                health.pid
+            );
+            let _ = stop_corvusd(socket_path).await;
+            for _ in 0..20 {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                if !ping_daemon(socket_path).await && !socket_path.exists() {
+                    break;
+                }
+            }
+        } else {
+            return Ok(DaemonBootStatus::AlreadyRunning);
+        }
     }
 
     let bin = resolve_corvusd_binary();
@@ -96,5 +138,18 @@ mod tests {
             Some("corvusd")
         );
         assert!(!bin.as_os_str().is_empty());
+    }
+
+    #[test]
+    fn stale_corvusd_exe_path_matches_only_deleted_corvusd() {
+        assert!(is_stale_corvusd_exe_path(Path::new(
+            "/home/sami/target/debug/corvusd (deleted)"
+        )));
+        assert!(!is_stale_corvusd_exe_path(Path::new(
+            "/home/sami/target/debug/corvusd"
+        )));
+        assert!(!is_stale_corvusd_exe_path(Path::new(
+            "/home/sami/target/debug/corvus-desktop (deleted)"
+        )));
     }
 }
