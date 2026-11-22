@@ -1,0 +1,2652 @@
+<!DOCTYPE html>
+<html lang="es" data-theme="OrcaDark" data-density="Comfortable">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Corvus ADE — Zero-Trust Studio</title>
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+  <style>
+    :root,
+    [data-theme="OrcaDark"] {
+      --bg-canvas: #0b0d12;
+      --bg-sidebar: #10131b;
+      --bg-surface: #151923;
+      --bg-elevated: #1c2230;
+      --bg-input: #090b10;
+      --bg-glass: rgba(21, 25, 35, 0.82);
+      --border-subtle: rgba(255, 255, 255, 0.065);
+      --border-strong: rgba(255, 255, 255, 0.13);
+      --text-primary: #eef2f7;
+      --text-secondary: #9ba6ba;
+      --text-muted: #647087;
+      --accent: #4c9aff;
+      --accent-hover: #6aadff;
+      --accent-soft: rgba(76, 154, 255, 0.14);
+      --accent-border: rgba(76, 154, 255, 0.38);
+      --success: #3fb950;
+      --success-soft: rgba(63, 185, 80, 0.14);
+      --warning: #e3b341;
+      --warning-soft: rgba(227, 179, 65, 0.15);
+      --danger: #f85149;
+      --danger-soft: rgba(248, 81, 73, 0.15);
+      --purple: #bc8cff;
+      --purple-soft: rgba(188, 140, 255, 0.15);
+      --user-bubble: rgba(76, 154, 255, 0.11);
+      --assistant-bubble: #151923;
+      --shadow-elevated: 0 12px 32px rgba(0, 0, 0, 0.45);
+    }
+
+    [data-theme="OrcaMidnight"] {
+      --bg-canvas: #06080d;
+      --bg-sidebar: #0b0e17;
+      --bg-surface: #101522;
+      --bg-elevated: #171e30;
+      --bg-input: #05070b;
+      --bg-glass: rgba(16, 21, 34, 0.85);
+      --border-subtle: rgba(148, 163, 184, 0.08);
+      --border-strong: rgba(148, 163, 184, 0.16);
+      --text-primary: #f1f5f9;
+      --text-secondary: #94a3b8;
+      --text-muted: #64748b;
+      --accent: #38bdf8;
+      --accent-hover: #7dd3fc;
+      --accent-soft: rgba(56, 189, 248, 0.14);
+      --accent-border: rgba(56, 189, 248, 0.4);
+      --user-bubble: rgba(56, 189, 248, 0.12);
+      --assistant-bubble: #101522;
+    }
+
+    [data-theme="CarbonMono"] {
+      --bg-canvas: #101012;
+      --bg-sidebar: #151518;
+      --bg-surface: #1b1b1f;
+      --bg-elevated: #242429;
+      --bg-input: #0c0c0e;
+      --bg-glass: rgba(27, 27, 31, 0.85);
+      --border-subtle: rgba(255, 255, 255, 0.07);
+      --border-strong: rgba(255, 255, 255, 0.15);
+      --text-primary: #f4f4f6;
+      --text-secondary: #a1a1aa;
+      --text-muted: #71717a;
+      --accent: #e4e4e7;
+      --accent-hover: #ffffff;
+      --accent-soft: rgba(228, 228, 231, 0.13);
+      --accent-border: rgba(228, 228, 231, 0.35);
+      --user-bubble: rgba(255, 255, 255, 0.08);
+      --assistant-bubble: #1b1b1f;
+    }
+
+    [data-theme="NordicFrost"] {
+      --bg-canvas: #191e28;
+      --bg-sidebar: #1e2430;
+      --bg-surface: #242b3a;
+      --bg-elevated: #2e3748;
+      --bg-input: #141820;
+      --bg-glass: rgba(36, 43, 58, 0.85);
+      --border-subtle: rgba(216, 222, 233, 0.08);
+      --border-strong: rgba(216, 222, 233, 0.16);
+      --text-primary: #eceff4;
+      --text-secondary: #b4bed0;
+      --text-muted: #7c889e;
+      --accent: #88c0d0;
+      --accent-hover: #8fbcbb;
+      --accent-soft: rgba(136, 192, 208, 0.15);
+      --accent-border: rgba(136, 192, 208, 0.4);
+      --user-bubble: rgba(136, 192, 208, 0.14);
+      --assistant-bubble: #242b3a;
+    }
+
+    [data-theme="PaperLight"] {
+      --bg-canvas: #f6f8fa;
+      --bg-sidebar: #eef1f6;
+      --bg-surface: #ffffff;
+      --bg-elevated: #f1f5f9;
+      --bg-input: #ffffff;
+      --bg-glass: rgba(255, 255, 255, 0.88);
+      --border-subtle: rgba(15, 23, 42, 0.08);
+      --border-strong: rgba(15, 23, 42, 0.16);
+      --text-primary: #0f172a;
+      --text-secondary: #475569;
+      --text-muted: #64748b;
+      --accent: #2563eb;
+      --accent-hover: #1d4ed8;
+      --accent-soft: rgba(37, 99, 235, 0.1);
+      --accent-border: rgba(37, 99, 235, 0.35);
+      --success: #16a34a;
+      --warning: #ca8a04;
+      --danger: #dc2626;
+      --purple: #7c3aed;
+      --user-bubble: #eff6ff;
+      --assistant-bubble: #ffffff;
+      --shadow-elevated: 0 10px 28px rgba(15, 23, 42, 0.1);
+    }
+
+    [data-theme="WarmSand"] {
+      --bg-canvas: #f6f2e9;
+      --bg-sidebar: #ede6d8;
+      --bg-surface: #fcfaf5;
+      --bg-elevated: #e6decb;
+      --bg-input: #fffdf9;
+      --bg-glass: rgba(252, 250, 245, 0.88);
+      --border-subtle: rgba(68, 55, 38, 0.1);
+      --border-strong: rgba(68, 55, 38, 0.18);
+      --text-primary: #29231b;
+      --text-secondary: #5c5142;
+      --text-muted: #8a7c68;
+      --accent: #b45309;
+      --accent-hover: #92400e;
+      --accent-soft: rgba(180, 83, 9, 0.12);
+      --accent-border: rgba(180, 83, 9, 0.35);
+      --success: #15803d;
+      --warning: #a16207;
+      --danger: #b91c1c;
+      --purple: #7e22ce;
+      --user-bubble: #f4ead8;
+      --assistant-bubble: #fcfaf5;
+      --shadow-elevated: 0 10px 28px rgba(41, 35, 27, 0.1);
+    }
+
+    :root {
+      --font-sans: "Inter", "Noto Sans", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      --font-mono: "JetBrains Mono", "DejaVu Sans Mono", "Noto Sans Mono", "Fira Code", monospace;
+      --font-size-ui: 14px;
+      --font-size-code: 13px;
+      --pad-card: 14px;
+      --gap-base: 10px;
+      --radius-sm: 6px;
+      --radius-md: 9px;
+      --radius-lg: 12px;
+      --transition: 140ms cubic-bezier(0.16, 1, 0.3, 1);
+    }
+
+    [data-density="Compact"] {
+      --pad-card: 9px;
+      --gap-base: 6px;
+    }
+    [data-density="Comfortable"] {
+      --pad-card: 14px;
+      --gap-base: 10px;
+    }
+    [data-density="Spacious"] {
+      --pad-card: 20px;
+      --gap-base: 14px;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: var(--bg-canvas);
+      color: var(--text-primary);
+      font-family: var(--font-sans);
+      font-size: var(--font-size-ui);
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+      text-rendering: optimizeLegibility;
+    }
+
+    code, pre, .mono {
+      font-family: var(--font-mono);
+      font-size: var(--font-size-code);
+    }
+
+    /* Scrollbars */
+    ::-webkit-scrollbar { width: 7px; height: 7px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb {
+      background: var(--border-strong);
+      border-radius: 99px;
+    }
+
+    /* App Shell Grid */
+    .app-shell {
+      display: flex;
+      flex-direction: column;
+      width: 100vw;
+      height: 100vh;
+    }
+
+    /* Top Header & Menu Bar */
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      height: 44px;
+      padding: 0 14px;
+      background: var(--bg-sidebar);
+      border-bottom: 1px solid var(--border-subtle);
+      user-select: none;
+      z-index: 30;
+    }
+
+    .topbar-left, .topbar-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      color: var(--text-primary);
+      padding-right: 8px;
+      border-right: 1px solid var(--border-subtle);
+    }
+
+    .brand-logo {
+      width: 22px;
+      height: 22px;
+      border-radius: 6px;
+      background: var(--accent-soft);
+      border: 1px solid var(--accent-border);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--accent);
+    }
+
+    /* Dropdown Menu System */
+    .menubar {
+      display: flex;
+      align-items: center;
+      gap: 2px;
+    }
+
+    .menu-item {
+      position: relative;
+    }
+
+    .menu-trigger {
+      background: transparent;
+      border: none;
+      color: var(--text-secondary);
+      font-family: inherit;
+      font-size: 0.92rem;
+      font-weight: 500;
+      padding: 5px 9px;
+      border-radius: var(--radius-sm);
+      cursor: pointer;
+      transition: all var(--transition);
+    }
+
+    .menu-trigger:hover, .menu-item.open .menu-trigger {
+      color: var(--text-primary);
+      background: var(--bg-elevated);
+    }
+
+    .menu-dropdown {
+      display: none;
+      position: absolute;
+      top: calc(100% + 4px);
+      left: 0;
+      min-width: 230px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-md);
+      box-shadow: var(--shadow-elevated);
+      padding: 5px;
+      z-index: 100;
+    }
+
+    .menu-item.open .menu-dropdown {
+      display: block;
+    }
+
+    .menu-option {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      width: 100%;
+      background: transparent;
+      border: none;
+      color: var(--text-primary);
+      font-family: inherit;
+      font-size: 0.88rem;
+      padding: 6px 10px;
+      border-radius: var(--radius-sm);
+      cursor: pointer;
+      text-align: left;
+    }
+
+    .menu-option:hover {
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+
+    .menu-option .kbd {
+      font-family: var(--font-mono);
+      font-size: 0.76rem;
+      color: var(--text-muted);
+      background: var(--bg-elevated);
+      padding: 1px 5px;
+      border-radius: 4px;
+    }
+
+    .menu-sep {
+      height: 1px;
+      background: var(--border-subtle);
+      margin: 4px 0;
+    }
+
+    /* Badges & Buttons */
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 9px;
+      border-radius: 99px;
+      font-size: 0.78rem;
+      font-weight: 600;
+      border: 1px solid var(--border-subtle);
+      background: var(--bg-surface);
+      color: var(--text-secondary);
+      white-space: nowrap;
+    }
+
+    .badge.accent { background: var(--accent-soft); color: var(--accent); border-color: var(--accent-border); }
+    .badge.success { background: var(--success-soft); color: var(--success); border-color: rgba(63,185,80,0.3); }
+    .badge.warning { background: var(--warning-soft); color: var(--warning); border-color: rgba(227,179,65,0.35); }
+    .badge.danger { background: var(--danger-soft); color: var(--danger); border-color: rgba(248,81,73,0.35); }
+    .badge.purple { background: var(--purple-soft); color: var(--purple); border-color: rgba(188,140,255,0.35); }
+
+    .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--text-muted);
+    }
+    .dot.online { background: var(--success); box-shadow: 0 0 8px var(--success); }
+    .dot.offline { background: var(--danger); }
+    .dot.busy { background: var(--warning); }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 6px 12px;
+      border-radius: var(--radius-sm);
+      font-family: inherit;
+      font-size: 0.86rem;
+      font-weight: 500;
+      border: 1px solid var(--border-strong);
+      background: var(--bg-elevated);
+      color: var(--text-primary);
+      cursor: pointer;
+      transition: all var(--transition);
+      white-space: nowrap;
+    }
+
+    .btn:hover {
+      border-color: var(--accent);
+      background: var(--bg-surface);
+    }
+
+    .btn.primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #090b10;
+      font-weight: 600;
+    }
+    .btn.primary:hover {
+      background: var(--accent-hover);
+    }
+
+    .btn.ghost {
+      background: transparent;
+      border-color: transparent;
+      color: var(--text-secondary);
+    }
+    .btn.ghost:hover {
+      background: var(--bg-elevated);
+      color: var(--text-primary);
+    }
+
+    .btn.danger {
+      background: var(--danger-soft);
+      border-color: rgba(248, 81, 73, 0.4);
+      color: var(--danger);
+    }
+
+    .btn.sm {
+      padding: 4px 8px;
+      font-size: 0.78rem;
+    }
+
+    /* Main Workspace Flex Layout */
+    .workspace-body {
+      display: flex;
+      flex: 1;
+      min-height: 0;
+      overflow: hidden;
+    }
+
+    /* Left Sidebar */
+    .sidebar {
+      width: 270px;
+      min-width: 220px;
+      max-width: 380px;
+      background: var(--bg-sidebar);
+      border-right: 1px solid var(--border-subtle);
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+    }
+    .sidebar.hidden { display: none; }
+
+    .sidebar-tabs {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      padding: 8px;
+      gap: 4px;
+      border-bottom: 1px solid var(--border-subtle);
+    }
+
+    .sidebar-tab {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 6px;
+      border-radius: var(--radius-sm);
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text-secondary);
+      font-family: inherit;
+      font-size: 0.83rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .sidebar-tab.active {
+      background: var(--bg-surface);
+      color: var(--accent);
+      border-color: var(--border-strong);
+    }
+
+    .sidebar-content {
+      flex: 1;
+      overflow-y: auto;
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    /* Session Card & File Tree Items */
+    .session-item {
+      padding: 10px;
+      border-radius: var(--radius-md);
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      cursor: pointer;
+      transition: all var(--transition);
+    }
+    .session-item:hover {
+      border-color: var(--border-strong);
+    }
+    .session-item.active {
+      border-color: var(--accent);
+      background: var(--accent-soft);
+    }
+
+    .tree-item {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 8px;
+      border-radius: var(--radius-sm);
+      color: var(--text-secondary);
+      font-size: 0.85rem;
+      cursor: pointer;
+      user-select: none;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .tree-item:hover {
+      background: var(--bg-elevated);
+      color: var(--text-primary);
+    }
+    .tree-item.dir {
+      color: var(--accent);
+      font-weight: 500;
+    }
+
+    /* Center Stage & Dynamic Tab Bar */
+    .center-stage {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      min-height: 0;
+      background: var(--bg-canvas);
+    }
+
+    .tabbar {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      height: 40px;
+      padding: 0 10px;
+      background: var(--bg-sidebar);
+      border-bottom: 1px solid var(--border-subtle);
+      overflow-x: auto;
+    }
+
+    .tab-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      height: 30px;
+      padding: 0 11px;
+      border-radius: var(--radius-sm);
+      background: transparent;
+      border: 1px solid transparent;
+      color: var(--text-secondary);
+      font-size: 0.84rem;
+      font-weight: 500;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: all var(--transition);
+    }
+
+    .tab-pill:hover {
+      background: var(--bg-surface);
+      color: var(--text-primary);
+    }
+
+    .tab-pill.active {
+      background: var(--bg-surface);
+      color: var(--text-primary);
+      border-color: var(--border-strong);
+      box-shadow: inset 0 -2px 0 var(--accent);
+    }
+
+    .tab-close {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 16px;
+      height: 16px;
+      border-radius: 4px;
+      color: var(--text-muted);
+      border: none;
+      background: transparent;
+      cursor: pointer;
+    }
+    .tab-close:hover {
+      background: var(--danger-soft);
+      color: var(--danger);
+    }
+
+    .tab-viewport {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      padding: var(--pad-card);
+      display: flex;
+      flex-direction: column;
+      gap: var(--gap-base);
+    }
+
+    /* Right Inspector */
+    .inspector {
+      width: 280px;
+      min-width: 230px;
+      background: var(--bg-sidebar);
+      border-left: 1px solid var(--border-subtle);
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      padding: 12px;
+      gap: 12px;
+      overflow-y: auto;
+    }
+    .inspector.hidden { display: none; }
+
+    /* Cards & Forms */
+    .card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+      padding: var(--pad-card);
+    }
+
+    .card-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 10px;
+      gap: 8px;
+    }
+
+    .card-title {
+      font-size: 0.95rem;
+      font-weight: 600;
+      color: var(--text-primary);
+      display: flex;
+      align-items: center;
+      gap: 7px;
+    }
+
+    .input, .select, .textarea {
+      width: 100%;
+      background: var(--bg-input);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-sm);
+      color: var(--text-primary);
+      font-family: inherit;
+      font-size: 0.88rem;
+      padding: 7px 10px;
+      outline: none;
+      transition: border-color var(--transition);
+    }
+    .input:focus, .select:focus, .textarea:focus {
+      border-color: var(--accent);
+    }
+
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+      gap: var(--gap-base);
+    }
+
+    /* Chat View */
+    .chat-layout {
+      display: flex;
+      flex-direction: column;
+      height: 100%;
+      min-height: 0;
+      gap: 10px;
+    }
+
+    .chat-stream {
+      flex: 1;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      padding-right: 4px;
+    }
+
+    .msg-card {
+      padding: 13px 16px;
+      border-radius: var(--radius-md);
+      border: 1px solid var(--border-subtle);
+      background: var(--assistant-bubble);
+      max-width: 92%;
+    }
+    .msg-card.user {
+      align-self: flex-end;
+      background: var(--user-bubble);
+      border-color: var(--accent-border);
+    }
+    .msg-card.system {
+      border-left: 3px solid var(--warning);
+    }
+    .msg-card.tool {
+      border-left: 3px solid var(--purple);
+      font-family: var(--font-mono);
+      font-size: 0.84rem;
+    }
+
+    .msg-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 6px;
+      font-size: 0.78rem;
+      color: var(--text-muted);
+    }
+
+    .msg-body {
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    .code-block {
+      margin: 8px 0;
+      background: var(--bg-input);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-sm);
+      overflow: hidden;
+    }
+    .code-block-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 4px 10px;
+      background: var(--bg-elevated);
+      font-family: var(--font-mono);
+      font-size: 0.75rem;
+      color: var(--text-secondary);
+    }
+    .code-block pre {
+      padding: 10px;
+      overflow-x: auto;
+    }
+
+    .chat-composer {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-md);
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    /* Code Editor View */
+    .editor-layout {
+      display: flex;
+      flex-direction: column;
+      height: 100%;
+      min-height: 0;
+      gap: 8px;
+    }
+
+    .editor-surface {
+      flex: 1;
+      display: flex;
+      min-height: 0;
+      background: var(--bg-input);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-md);
+      overflow: hidden;
+    }
+
+    .editor-gutter {
+      padding: 12px 10px;
+      background: var(--bg-sidebar);
+      border-right: 1px solid var(--border-subtle);
+      color: var(--text-muted);
+      font-family: var(--font-mono);
+      font-size: var(--font-size-code);
+      line-height: 1.55;
+      text-align: right;
+      user-select: none;
+      overflow: hidden;
+    }
+
+    .editor-textarea {
+      flex: 1;
+      background: transparent;
+      border: none;
+      color: var(--text-primary);
+      font-family: var(--font-mono);
+      font-size: var(--font-size-code);
+      line-height: 1.55;
+      padding: 12px;
+      resize: none;
+      outline: none;
+      white-space: pre;
+      overflow: auto;
+    }
+
+    /* Diff Viewer */
+    .diff-line {
+      font-family: var(--font-mono);
+      font-size: var(--font-size-code);
+      padding: 2px 10px;
+      white-space: pre-wrap;
+      cursor: pointer;
+      border-left: 3px solid transparent;
+    }
+    .diff-line:hover { background: var(--bg-elevated); }
+    .diff-line.add { background: rgba(63, 185, 80, 0.12); color: var(--success); border-left-color: var(--success); }
+    .diff-line.del { background: rgba(248, 81, 73, 0.12); color: var(--danger); border-left-color: var(--danger); }
+    .diff-line.hunk { color: var(--accent); font-weight: 600; background: var(--accent-soft); }
+
+    /* Graph Canvas */
+    .graph-canvas-wrap {
+      position: relative;
+      height: 440px;
+      background: var(--bg-input);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-md);
+      overflow: hidden;
+    }
+
+    /* Status Footer */
+    .statusbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      height: 28px;
+      padding: 0 14px;
+      background: var(--bg-sidebar);
+      border-top: 1px solid var(--border-subtle);
+      font-size: 0.77rem;
+      color: var(--text-secondary);
+      user-select: none;
+    }
+
+    /* Modals & Command Palette */
+    .modal-backdrop {
+      display: none;
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.62);
+      backdrop-filter: blur(4px);
+      z-index: 200;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+    .modal-backdrop.open {
+      display: flex;
+    }
+    .modal-card {
+      width: 100%;
+      max-width: 560px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-lg);
+      box-shadow: var(--shadow-elevated);
+      padding: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    svg.icon {
+      width: 15px;
+      height: 15px;
+      stroke: currentColor;
+      stroke-width: 2;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      fill: none;
+      flex-shrink: 0;
+    }
+  </style>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header & Menu Bar -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="brand">
+          <span class="brand-logo">
+            <svg class="icon" viewBox="0 0 24 24"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
+          </span>
+          <span>CORVUS</span>
+        </div>
+
+        <nav class="menubar" id="menubar">
+          <div class="menu-item">
+            <button class="menu-trigger">Archivo</button>
+            <div class="menu-dropdown">
+              <button class="menu-option" onclick="App.openPathModal(false)"><span>Abrir archivo…</span></button>
+              <button class="menu-option" onclick="App.openPathModal(true)"><span>Abrir carpeta / proyecto…</span></button>
+              <div class="menu-sep"></div>
+              <button class="menu-option" onclick="App.newEditorTab()"><span>Nuevo archivo</span><span class="kbd">Alt+N</span></button>
+              <button class="menu-option" onclick="App.saveActiveEditor()"><span>Guardar archivo</span><span class="kbd">Ctrl+S</span></button>
+              <button class="menu-option" onclick="App.saveAsActiveEditor()"><span>Guardar como…</span></button>
+              <div class="menu-sep"></div>
+              <button class="menu-option" onclick="App.openNewWorkspaceModal()"><span>Generar nuevo Workspace…</span></button>
+              <div class="menu-sep"></div>
+              <button class="menu-option" onclick="App.ensureDaemon()"><span>Iniciar / Reconectar corvusd</span></button>
+              <button class="menu-option" onclick="App.refreshState()"><span>Refrescar estado global</span></button>
+              <button class="menu-option" onclick="App.stopDaemon()"><span>Detener corvusd</span></button>
+            </div>
+          </div>
+
+          <div class="menu-item">
+            <button class="menu-trigger">Pestañas</button>
+            <div class="menu-dropdown">
+              <button class="menu-option" onclick="App.newChatTab()"><span>+ Nuevo Chat</span><span class="kbd">Alt+T</span></button>
+              <button class="menu-option" onclick="App.newEditorTab()"><span>+ Nuevo Editor</span><span class="kbd">Alt+N</span></button>
+              <div class="menu-sep"></div>
+              <button class="menu-option" onclick="App.openSingleton('Diff', 'Diff & Revisión')"><span>Diff & Revisión</span></button>
+              <button class="menu-option" onclick="App.openSingleton('Inbox', 'Inbox')"><span>Inbox Zero-Trust</span></button>
+              <button class="menu-option" onclick="App.openSingleton('Skills', 'Skills & WASM')"><span>Skills & WASM</span></button>
+              <button class="menu-option" onclick="App.openSingleton('Orchestration', 'Fan-Out & DAG')"><span>Fan-Out & DAG</span></button>
+              <button class="menu-option" onclick="App.openSingleton('Memory', 'Context Graph')"><span>Context Graph (Obsidian)</span></button>
+              <button class="menu-option" onclick="App.openSingleton('Integrations', 'CDP / Conectores / E2EE')"><span>CDP / Conectores / E2EE</span></button>
+              <button class="menu-option" onclick="App.openSingleton('Settings', 'Configuración')"><span>Configuración</span></button>
+              <button class="menu-option" onclick="App.openSingleton('Help', 'Ayuda')"><span>Ayuda</span></button>
+            </div>
+          </div>
+
+          <div class="menu-item">
+            <button class="menu-trigger">Estilos</button>
+            <div class="menu-dropdown">
+              <button class="menu-option" onclick="App.setTheme('OrcaDark')"><span>Tema: Corvus Dark</span></button>
+              <button class="menu-option" onclick="App.setTheme('OrcaMidnight')"><span>Tema: Corvus Midnight</span></button>
+              <button class="menu-option" onclick="App.setTheme('CarbonMono')"><span>Tema: Carbon Mono</span></button>
+              <button class="menu-option" onclick="App.setTheme('NordicFrost')"><span>Tema: Nordic Frost</span></button>
+              <button class="menu-option" onclick="App.setTheme('PaperLight')"><span>Tema: Paper Light</span></button>
+              <button class="menu-option" onclick="App.setTheme('WarmSand')"><span>Tema: Warm Sand</span></button>
+              <div class="menu-sep"></div>
+              <button class="menu-option" onclick="App.adjustFontSize(1)"><span>Aumentar fuente (+)</span></button>
+              <button class="menu-option" onclick="App.adjustFontSize(-1)"><span>Reducir fuente (-)</span></button>
+              <button class="menu-option" onclick="App.resetTypography()"><span>Restablecer tipografía</span></button>
+            </div>
+          </div>
+
+          <div class="menu-item">
+            <button class="menu-trigger">Diseño</button>
+            <div class="menu-dropdown">
+              <button class="menu-option" onclick="App.toggleSidebar()"><span>Alternar barra lateral</span><span class="kbd">Ctrl+B</span></button>
+              <button class="menu-option" onclick="App.toggleInspector()"><span>Alternar panel inspector</span></button>
+              <div class="menu-sep"></div>
+              <button class="menu-option" onclick="App.setDensity('Compact')"><span>Densidad: Compacta</span></button>
+              <button class="menu-option" onclick="App.setDensity('Comfortable')"><span>Densidad: Cómoda</span></button>
+              <button class="menu-option" onclick="App.setDensity('Spacious')"><span>Densidad: Espaciosa</span></button>
+              <div class="menu-sep"></div>
+              <button class="menu-option" onclick="App.setFocusMode(true)"><span>Modo Enfoque (Solo Centro)</span></button>
+              <button class="menu-option" onclick="App.setFocusMode(false)"><span>Modo Estudio Completo (ADE)</span></button>
+            </div>
+          </div>
+
+          <div class="menu-item">
+            <button class="menu-trigger">Voz</button>
+            <div class="menu-dropdown">
+              <button class="menu-option" onclick="App.toggleVoiceRecording()"><span id="menu-voice-rec-label">Grabar micrófono (Whisper STT)</span></button>
+              <button class="menu-option" onclick="App.speakLastReply()"><span>Leer última respuesta (Piper TTS)</span></button>
+              <div class="menu-sep"></div>
+              <button class="menu-option" onclick="App.probeVoice()"><span>Diagnosticar entorno de voz</span></button>
+            </div>
+          </div>
+
+          <button class="menu-trigger" onclick="App.openSingleton('Settings', 'Configuración')">Configuración</button>
+          <button class="menu-trigger" onclick="App.openSingleton('Help', 'Ayuda')">Ayuda</button>
+        </nav>
+      </div>
+
+      <div class="topbar-right">
+        <span id="daemon-badge" class="badge danger" onclick="App.ensureDaemon()" style="cursor:pointer">
+          <span class="dot offline"></span>
+          <span>corvusd desconectado</span>
+        </span>
+        <span id="host-badge" class="badge">Host: Local</span>
+        <span id="model-badge" class="badge accent">Modelo: gemma4:e4b-it-qat</span>
+        <button class="btn sm" id="inbox-top-btn" onclick="App.openSingleton('Inbox', 'Inbox')">Inbox (0)</button>
+        <button class="btn sm" id="voice-top-btn" onclick="App.toggleVoiceRecording()">
+          <svg class="icon" viewBox="0 0 24 24"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/></svg>
+          <span id="voice-top-label">Whisper</span>
+        </button>
+        <button class="btn sm ghost" onclick="App.openCommandPalette()" title="Paleta de comandos (Ctrl+K)">
+          <svg class="icon" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+          <span class="mono">Ctrl+K</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Main Workspace Body -->
+    <div class="workspace-body">
+      <!-- Left Dual Sidebar -->
+      <aside class="sidebar" id="left-sidebar">
+        <div class="sidebar-tabs">
+          <button class="sidebar-tab active" id="st-sessions" onclick="App.setSidebarSection('sessions')">Sesiones</button>
+          <button class="sidebar-tab" id="st-files" onclick="App.setSidebarSection('files')">Archivos</button>
+        </div>
+        <div class="sidebar-content" id="sidebar-body"></div>
+      </aside>
+
+      <!-- Center Stage -->
+      <main class="center-stage">
+        <div class="tabbar" id="tabbar"></div>
+        <div class="tab-viewport" id="tab-viewport"></div>
+      </main>
+
+      <!-- Right Inspector -->
+      <aside class="inspector" id="right-inspector"></aside>
+    </div>
+
+    <!-- Bottom Status Bar -->
+    <footer class="statusbar">
+      <div id="status-line">Inicializando Corvus Studio y verificando corvusd…</div>
+      <div class="mono" id="status-right">100% Rust Backend · Zero-Trust ADE</div>
+    </footer>
+  </div>
+
+  <!-- Modal Container -->
+  <div class="modal-backdrop" id="modal-backdrop" onclick="if(event.target===this)App.closeModal()">
+    <div class="modal-card" id="modal-content"></div>
+  </div>
+
+  <audio id="tts-audio-player" style="display:none"></audio>
+
+  <script>
+    const ICONS = {
+      chat: '<svg class="icon" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>',
+      code: '<svg class="icon" viewBox="0 0 24 24"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>',
+      diff: '<svg class="icon" viewBox="0 0 24 24"><path d="M12 3v14"/><path d="M5 10h14"/><path d="M5 21h14"/></svg>',
+      inbox: '<svg class="icon" viewBox="0 0 24 24"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>',
+      skills: '<svg class="icon" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>',
+      dag: '<svg class="icon" viewBox="0 0 24 24"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>',
+      graph: '<svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><circle cx="19" cy="5" r="2"/><circle cx="5" cy="19" r="2"/><circle cx="5" cy="5" r="2"/><circle cx="19" cy="19" r="2"/><path d="m14.2 9.8 3.3-3.3"/><path d="m6.5 17.5 3.3-3.3"/><path d="m9.8 9.8-3.3-3.3"/><path d="m14.2 14.2 3.3 3.3"/></svg>',
+      plug: '<svg class="icon" viewBox="0 0 24 24"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg>',
+      settings: '<svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>',
+      help: '<svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>',
+      folder: '<svg class="icon" viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>',
+      file: '<svg class="icon" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>',
+      speaker: '<svg class="icon" viewBox="0 0 24 24"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>',
+      plus: '<svg class="icon" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>'
+    };
+
+    const App = {
+      token: new URLSearchParams(window.location.search).get('token') || localStorage.getItem('corvus_studio_token') || '',
+      state: {
+        health: null,
+        sessions: [],
+        selectedSessionId: null,
+        workspaceRoot: '',
+        fileTree: [],
+        fileFilter: '',
+        events: [],
+        checkpoints: [],
+        diff: null,
+        annotations: [],
+        inbox: [],
+        skills: [],
+        graph: null,
+        system1: null,
+        remote: null,
+        cdpTargets: [],
+        cdpSnapshot: null,
+        externalIssues: [],
+        fanoutReport: null,
+        dagReport: null,
+        voiceDiag: null,
+        settings: {
+          appearance: {
+            theme: 'OrcaDark',
+            ui_font: 'NotoSans',
+            mono_font: 'DejaVuSansMono',
+            ui_font_size: 14,
+            code_font_size: 13,
+            density: 'Comfortable'
+          },
+          voice: {
+            whisper_backend: 'WhisperCpp',
+            whisper_binary: '',
+            whisper_model_path: '',
+            whisper_language: 'es',
+            custom_stt_command: '',
+            piper_binary: '',
+            piper_model_path: '',
+            auto_speak_responses: false,
+            auto_send_after_stt: false
+          },
+          auto_start_daemon: true,
+          show_sidebar: true,
+          show_inspector: true,
+          default_model: 'gemma4:e4b-it-qat'
+        }
+      },
+      sidebarSection: 'sessions',
+      tabs: [
+        { id: 'chat-1', kind: 'Chat', title: 'Chat #1', closable: false, chatId: 1 },
+        { id: 'editor-1', kind: 'Editor', title: 'scratch.rs', closable: true, editorId: 1 },
+        { id: 'tab-diff', kind: 'Diff', title: 'Diff & Revisión', closable: true },
+        { id: 'tab-inbox', kind: 'Inbox', title: 'Inbox', closable: true },
+        { id: 'tab-skills', kind: 'Skills', title: 'Skills', closable: true },
+        { id: 'tab-orch', kind: 'Orchestration', title: 'Orquestación', closable: true },
+        { id: 'tab-mem', kind: 'Memory', title: 'Context Graph', closable: true },
+        { id: 'tab-help', kind: 'Help', title: 'Ayuda', closable: true }
+      ],
+      activeTabId: 'chat-1',
+      nextId: 2,
+      chats: {
+        1: {
+          id: 1,
+          title: 'Chat #1',
+          sessionId: null,
+          composer: '',
+          sending: false,
+          messages: [
+            {
+              role: 'system',
+              time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+              content: 'Bienvenido a Corvus ADE. Puedes trabajar localmente o conectarte desde Windows a tu servidor Linux. Escribe una instrucción o usa el micrófono Whisper.'
+            }
+          ]
+        }
+      },
+      editors: {
+        1: {
+          id: 1,
+          title: 'scratch.rs',
+          path: null,
+          language: 'Rust',
+          dirty: false,
+          content: '// Editor multi-archivo Corvus ADE\nfn main() {\n    println!("Corvus Zero-Trust Studio listo.");\n}\n'
+        }
+      },
+      voiceRecording: false,
+      audioCtx: null,
+      mediaStream: null,
+      pcmChunks: [],
+      graphNodes: [],
+
+      async init() {
+        if (this.token) {
+          localStorage.setItem('corvus_studio_token', this.token);
+        }
+        const isRemote = !['127.0.0.1', 'localhost', '::1'].includes(window.location.hostname);
+        const hostBadge = document.getElementById('host-badge');
+        hostBadge.textContent = isRemote ? `Servidor Remoto: ${window.location.host}` : 'Host: Local';
+        if (isRemote) hostBadge.classList.add('purple');
+
+        this.setupDropdowns();
+        this.setupShortcuts();
+        this.renderAll();
+        await this.refreshState();
+      },
+
+      headers() {
+        const h = { 'Content-Type': 'application/json' };
+        if (this.token) h['X-Corvus-Token'] = this.token;
+        return h;
+      },
+
+      async api(path, options = {}) {
+        const res = await fetch(path, {
+          ...options,
+          headers: { ...this.headers(), ...(options.headers || {}) }
+        });
+        if (res.status === 401) {
+          const t = prompt('Este servidor Corvus requiere Token de acceso (--token):', this.token);
+          if (t !== null) {
+            this.token = t.trim();
+            localStorage.setItem('corvus_studio_token', this.token);
+            return this.api(path, options);
+          }
+        }
+        if (!res.ok) {
+          const errText = await res.text();
+          throw new Error(errText || `HTTP ${res.status}`);
+        }
+        return res.json();
+      },
+
+      async ipc(payload) {
+        return this.api('/api/ipc', {
+          method: 'POST',
+          body: JSON.stringify({ payload })
+        });
+      },
+
+      setStatus(msg) {
+        document.getElementById('status-line').textContent = msg;
+      },
+
+      async refreshState() {
+        try {
+          const qs = this.state.selectedSessionId ? `?session_id=${encodeURIComponent(this.state.selectedSessionId)}` : '';
+          const data = await this.api(`/api/state${qs}`);
+          this.state.health = data.health;
+          this.state.sessions = data.sessions || [];
+          if (!this.state.selectedSessionId && this.state.sessions.length > 0) {
+            this.state.selectedSessionId = this.state.sessions[0].session_id;
+          }
+          if (data.workspace_root) this.state.workspaceRoot = data.workspace_root;
+          if (data.file_tree) this.state.fileTree = data.file_tree;
+          if (data.settings) {
+            this.state.settings = data.settings;
+            this.applyAppearance();
+          }
+          this.state.events = data.events || [];
+          this.state.checkpoints = data.checkpoints || [];
+          this.state.diff = data.diff || null;
+          this.state.annotations = data.annotations || [];
+          this.state.inbox = data.inbox || [];
+          this.state.skills = data.skills || [];
+          this.state.graph = data.graph || null;
+          this.state.system1 = data.system1 || null;
+          this.state.remote = data.remote || null;
+          this.state.voiceDiag = data.voice_diag || null;
+
+          if (data.boot_message) this.setStatus(data.boot_message);
+          this.renderAll();
+        } catch (err) {
+          this.setStatus(`Error conectando con el servidor Studio: ${err.message}`);
+        }
+      },
+
+      applyAppearance() {
+        const app = this.state.settings.appearance;
+        document.documentElement.setAttribute('data-theme', app.theme || 'OrcaDark');
+        document.documentElement.setAttribute('data-density', app.density || 'Comfortable');
+        document.documentElement.style.setProperty('--font-size-ui', `${app.ui_font_size || 14}px`);
+        document.documentElement.style.setProperty('--font-size-code', `${app.code_font_size || 13}px`);
+
+        const fontMap = {
+          NotoSans: '"Inter", "Noto Sans", system-ui, sans-serif',
+          Lato: '"Lato", "Inter", system-ui, sans-serif',
+          DejaVuSans: '"DejaVu Sans", system-ui, sans-serif',
+          LiberationSans: '"Liberation Sans", Arial, sans-serif',
+          Ubuntu: '"Noto Sans Display", "Ubuntu", sans-serif'
+        };
+        const monoMap = {
+          DejaVuSansMono: '"JetBrains Mono", "DejaVu Sans Mono", monospace',
+          NotoMono: '"Noto Sans Mono", "JetBrains Mono", monospace',
+          LiberationMono: '"Liberation Mono", monospace',
+          UbuntuMono: '"Fira Code", "Ubuntu Mono", monospace'
+        };
+        if (fontMap[app.ui_font]) {
+          document.documentElement.style.setProperty('--font-sans', fontMap[app.ui_font]);
+        }
+        if (monoMap[app.mono_font]) {
+          document.documentElement.style.setProperty('--font-mono', monoMap[app.mono_font]);
+        }
+        document.getElementById('left-sidebar').classList.toggle('hidden', !this.state.settings.show_sidebar);
+        document.getElementById('right-inspector').classList.toggle('hidden', !this.state.settings.show_inspector);
+      },
+
+      async saveSettings() {
+        this.applyAppearance();
+        try {
+          await this.api('/api/settings', {
+            method: 'POST',
+            body: JSON.stringify(this.state.settings)
+          });
+          this.setStatus('Configuración guardada en desktop.toml');
+        } catch (err) {
+          this.setStatus(`Aviso guardando configuración: ${err.message}`);
+        }
+      },
+
+      setTheme(theme) {
+        this.state.settings.appearance.theme = theme;
+        this.saveSettings();
+        this.renderAll();
+      },
+
+      setDensity(density) {
+        this.state.settings.appearance.density = density;
+        this.saveSettings();
+        this.renderAll();
+      },
+
+      adjustFontSize(delta) {
+        const a = this.state.settings.appearance;
+        a.ui_font_size = Math.min(22, Math.max(11, (a.ui_font_size || 14) + delta));
+        a.code_font_size = Math.min(22, Math.max(10, (a.code_font_size || 13) + delta));
+        this.saveSettings();
+      },
+
+      resetTypography() {
+        const a = this.state.settings.appearance;
+        a.ui_font_size = 14;
+        a.code_font_size = 13;
+        this.saveSettings();
+      },
+
+      toggleSidebar() {
+        this.state.settings.show_sidebar = !this.state.settings.show_sidebar;
+        this.saveSettings();
+      },
+
+      toggleInspector() {
+        this.state.settings.show_inspector = !this.state.settings.show_inspector;
+        this.saveSettings();
+      },
+
+      setFocusMode(focus) {
+        this.state.settings.show_sidebar = !focus;
+        this.state.settings.show_inspector = !focus;
+        this.saveSettings();
+      },
+
+      async ensureDaemon() {
+        this.setStatus('Verificando / iniciando corvusd…');
+        await this.api('/api/daemon/ensure', { method: 'POST' });
+        await this.refreshState();
+      },
+
+      async stopDaemon() {
+        await this.api('/api/daemon/stop', { method: 'POST' });
+        await this.refreshState();
+      },
+
+      setSidebarSection(sec) {
+        this.sidebarSection = sec;
+        document.getElementById('st-sessions').classList.toggle('active', sec === 'sessions');
+        document.getElementById('st-files').classList.toggle('active', sec === 'files');
+        this.renderSidebar();
+      },
+
+      newChatTab() {
+        const id = this.nextId++;
+        this.chats[id] = {
+          id,
+          title: `Chat #${id}`,
+          sessionId: this.state.selectedSessionId,
+          composer: '',
+          sending: false,
+          messages: [
+            {
+              role: 'system',
+              time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+              content: `Chat #${id} listo. Vinculado a la sesión activa o creará una automáticamente.`
+            }
+          ]
+        };
+        const tabId = `chat-${id}`;
+        this.tabs.push({ id: tabId, kind: 'Chat', title: `Chat #${id}`, closable: true, chatId: id });
+        this.activeTabId = tabId;
+        this.renderAll();
+      },
+
+      newEditorTab(title = null, path = null, content = '', language = 'Rust') {
+        if (path) {
+          const existing = this.tabs.find(t => t.kind === 'Editor' && this.editors[t.editorId]?.path === path);
+          if (existing) {
+            this.activeTabId = existing.id;
+            this.renderAll();
+            return;
+          }
+        }
+        const id = this.nextId++;
+        const name = title || `nuevo_${id}.rs`;
+        this.editors[id] = { id, title: name, path, language, dirty: false, content };
+        const tabId = `editor-${id}`;
+        this.tabs.push({ id: tabId, kind: 'Editor', title: name, closable: true, editorId: id });
+        this.activeTabId = tabId;
+        this.renderAll();
+      },
+
+      openSingleton(kind, title) {
+        let tab = this.tabs.find(t => t.kind === kind);
+        if (!tab) {
+          tab = { id: `tab-${kind.toLowerCase()}`, kind, title, closable: true };
+          this.tabs.push(tab);
+        }
+        this.activeTabId = tab.id;
+        this.renderAll();
+      },
+
+      closeTab(tabId, ev) {
+        if (ev) ev.stopPropagation();
+        const idx = this.tabs.findIndex(t => t.id === tabId);
+        if (idx === -1 || !this.tabs[idx].closable || this.tabs.length <= 1) return;
+        this.tabs.splice(idx, 1);
+        if (this.activeTabId === tabId) {
+          this.activeTabId = this.tabs[Math.max(0, idx - 1)].id;
+        }
+        this.renderAll();
+      },
+
+      async openFileFromServer(path) {
+        try {
+          const res = await this.api(`/api/fs/read?path=${encodeURIComponent(path)}`);
+          this.newEditorTab(res.name, res.path, res.content, res.language);
+          this.setStatus(`Archivo cargado desde servidor: ${res.path}`);
+        } catch (err) {
+          this.setStatus(`Error abriendo archivo: ${err.message}`);
+        }
+      },
+
+      async saveActiveEditor(targetPath = null) {
+        const tab = this.tabs.find(t => t.id === this.activeTabId);
+        if (!tab || tab.kind !== 'Editor') return;
+        const ed = this.editors[tab.editorId];
+        const path = targetPath || ed.path;
+        if (!path) {
+          return this.saveAsActiveEditor();
+        }
+        try {
+          const res = await this.api('/api/fs/write', {
+            method: 'POST',
+            body: JSON.stringify({ path, content: ed.content })
+          });
+          ed.path = res.path;
+          ed.title = res.name;
+          ed.dirty = false;
+          tab.title = res.name;
+          this.setStatus(`Guardado en servidor: ${res.path}`);
+          await this.refreshState();
+        } catch (err) {
+          this.setStatus(`Error guardando archivo: ${err.message}`);
+        }
+      },
+
+      saveAsActiveEditor() {
+        const tab = this.tabs.find(t => t.id === this.activeTabId);
+        if (!tab || tab.kind !== 'Editor') return;
+        const ed = this.editors[tab.editorId];
+        const suggested = ed.path || `${this.state.workspaceRoot}/${ed.title}`;
+        const dest = prompt('Ruta completa donde guardar en el servidor:', suggested);
+        if (dest && dest.trim()) {
+          this.saveActiveEditor(dest.trim());
+        }
+      },
+
+      async sendChatMessage(chatId) {
+        const chat = this.chats[chatId];
+        if (!chat || !chat.composer.trim() || chat.sending) return;
+        const promptText = chat.composer.trim();
+        chat.composer = '';
+        chat.sending = true;
+        chat.messages.push({
+          role: 'user',
+          time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          content: promptText
+        });
+        this.renderViewport();
+
+        try {
+          let sessionId = chat.sessionId || this.state.selectedSessionId;
+          if (!sessionId) {
+            this.setStatus('Creando sesión automática en corvusd…');
+            const created = await this.ipc({
+              op: 'create_session',
+              args: {
+                repo_path: this.state.workspaceRoot,
+                branch_name: null,
+                model: this.state.settings.default_model || 'gemma4:e4b-it-qat',
+                profile: 'code_and_test',
+                network_policy: { mode: 'deny_all' }
+              }
+            });
+            sessionId = created.data.session_id;
+          }
+          chat.sessionId = sessionId;
+          this.state.selectedSessionId = sessionId;
+          this.setStatus(`Ejecutando agente en sesión ${sessionId.slice(0, 8)}…`);
+
+          const resp = await this.ipc({
+            op: 'send_prompt',
+            args: { session_id: sessionId, prompt: promptText }
+          });
+
+          const outcome = resp.data;
+          const reply = outcome.response || JSON.stringify(outcome, null, 2);
+          chat.messages.push({
+            role: 'assistant',
+            time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+            content: reply
+          });
+          this.lastAssistantReply = reply;
+          if (this.state.settings.voice.auto_speak_responses) {
+            this.speakText(reply);
+          }
+          await this.refreshState();
+        } catch (err) {
+          chat.messages.push({
+            role: 'system',
+            time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+            content: `Error ejecutando prompt: ${err.message}`
+          });
+          this.setStatus(`Error en prompt: ${err.message}`);
+        } finally {
+          chat.sending = false;
+          this.renderViewport();
+        }
+      },
+
+      // Web Audio API + Server Fallback for Whisper STT
+      async toggleVoiceRecording() {
+        if (this.voiceRecording) {
+          await this.stopVoiceRecording();
+        } else {
+          await this.startVoiceRecording();
+        }
+      },
+
+      async startVoiceRecording() {
+        this.voiceRecording = true;
+        this.updateVoiceButtons();
+        // Try client browser microphone first (works remotely from Windows to Linux server!)
+        if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+          try {
+            this.mediaStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+            this.audioCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 16000 });
+            const source = this.audioCtx.createMediaStreamSource(this.mediaStream);
+            const processor = this.audioCtx.createScriptProcessor(4096, 1, 1);
+            this.pcmChunks = [];
+            processor.onaudioprocess = (e) => {
+              if (!this.voiceRecording) return;
+              const input = e.inputBuffer.getChannelData(0);
+              this.pcmChunks.push(new Float32Array(input));
+            };
+            source.connect(processor);
+            processor.connect(this.audioCtx.destination);
+            this._scriptProcessor = processor;
+            this.usingBrowserMic = true;
+            this.setStatus('Grabando micrófono del navegador (16 kHz mono)… Pulsa de nuevo para transcribir con Whisper.');
+            return;
+          } catch (_) {
+            // Fallback to server microphone
+          }
+        }
+        this.usingBrowserMic = false;
+        try {
+          await this.api('/api/voice/record/start', { method: 'POST' });
+          this.setStatus('Grabando micrófono local del servidor… Pulsa de nuevo para transcribir con Whisper.');
+        } catch (err) {
+          this.voiceRecording = false;
+          this.updateVoiceButtons();
+          this.setStatus(`Error iniciando micrófono: ${err.message}`);
+        }
+      },
+
+      async stopVoiceRecording() {
+        this.voiceRecording = false;
+        this.updateVoiceButtons();
+        this.setStatus('Transcribiendo voz con Whisper en el servidor…');
+        try {
+          let text = '';
+          if (this.usingBrowserMic) {
+            if (this._scriptProcessor) this._scriptProcessor.disconnect();
+            if (this.mediaStream) this.mediaStream.getTracks().forEach(t => t.stop());
+            const sampleRate = this.audioCtx ? this.audioCtx.sampleRate : 16000;
+            if (this.audioCtx) await this.audioCtx.close();
+            const wavBlob = this.encodeWavFromFloat32(this.pcmChunks, sampleRate);
+            const res = await fetch('/api/voice/stt', {
+              method: 'POST',
+              headers: this.token ? { 'X-Corvus-Token': this.token, 'Content-Type': 'audio/wav' } : { 'Content-Type': 'audio/wav' },
+              body: wavBlob
+            });
+            if (!res.ok) throw new Error(await res.text());
+            const data = await res.json();
+            text = data.text || '';
+          } else {
+            const data = await this.api('/api/voice/record/stop', { method: 'POST' });
+            text = data.text || '';
+          }
+
+          if (text.trim()) {
+            const activeTab = this.tabs.find(t => t.id === this.activeTabId);
+            const targetChatId = (activeTab && activeTab.kind === 'Chat') ? activeTab.chatId : 1;
+            const chat = this.chats[targetChatId];
+            if (chat) {
+              chat.composer = chat.composer ? `${chat.composer} ${text.trim()}` : text.trim();
+              this.setStatus(`Whisper transcribió: "${text.trim()}"`);
+              this.renderViewport();
+              if (this.state.settings.voice.auto_send_after_stt) {
+                this.sendChatMessage(targetChatId);
+              }
+            }
+          } else {
+            this.setStatus('Whisper no detectó voz en la grabación.');
+          }
+        } catch (err) {
+          this.setStatus(`Error en Whisper STT: ${err.message}`);
+        }
+      },
+
+      encodeWavFromFloat32(chunks, sampleRate) {
+        const totalLen = chunks.reduce((acc, c) => acc + c.length, 0);
+        const buffer = new ArrayBuffer(44 + totalLen * 2);
+        const view = new DataView(buffer);
+        const writeStr = (off, s) => { for (let i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i)); };
+        writeStr(0, 'RIFF');
+        view.setUint32(4, 36 + totalLen * 2, true);
+        writeStr(8, 'WAVE');
+        writeStr(12, 'fmt ');
+        view.setUint32(16, 16, true);
+        view.setUint16(20, 1, true);
+        view.setUint16(22, 1, true);
+        view.setUint32(24, sampleRate, true);
+        view.setUint32(28, sampleRate * 2, true);
+        view.setUint16(32, 2, true);
+        view.setUint16(34, 16, true);
+        writeStr(36, 'data');
+        view.setUint32(40, totalLen * 2, true);
+        let offset = 44;
+        for (const chunk of chunks) {
+          for (let i = 0; i < chunk.length; i++) {
+            const s = Math.max(-1, Math.min(1, chunk[i]));
+            view.setInt16(offset, s < 0 ? s * 0x8000 : s * 0x7FFF, true);
+            offset += 2;
+          }
+        }
+        return new Blob([buffer], { type: 'audio/wav' });
+      },
+
+      async speakText(text) {
+        if (!text || !text.trim()) return;
+        this.setStatus('Sintetizando voz con Piper TTS…');
+        try {
+          const res = await fetch('/api/voice/tts', {
+            method: 'POST',
+            headers: this.headers(),
+            body: JSON.stringify({ text })
+          });
+          if (!res.ok) throw new Error(await res.text());
+          const blob = await res.blob();
+          const url = URL.createObjectURL(blob);
+          const player = document.getElementById('tts-audio-player');
+          player.src = url;
+          await player.play();
+          this.setStatus('Reproduciendo respuesta con Piper TTS.');
+        } catch (err) {
+          this.setStatus(`Error en Piper TTS: ${err.message}`);
+        }
+      },
+
+      speakLastReply() {
+        if (this.lastAssistantReply) {
+          this.speakText(this.lastAssistantReply);
+        } else {
+          this.setStatus('Aún no hay respuesta del asistente para leer.');
+        }
+      },
+
+      async probeVoice() {
+        const data = await this.api('/api/voice/probe', { method: 'POST' });
+        this.state.voiceDiag = data;
+        this.openSingleton('Settings', 'Configuración');
+        this.setStatus('Diagnóstico de voz actualizado.');
+      },
+
+      updateVoiceButtons() {
+        const btn = document.getElementById('voice-top-btn');
+        const lbl = document.getElementById('voice-top-label');
+        const menuLbl = document.getElementById('menu-voice-rec-label');
+        if (this.voiceRecording) {
+          btn.classList.add('danger');
+          lbl.textContent = 'Detener STT';
+          menuLbl.textContent = 'Detener y transcribir (Whisper)';
+        } else {
+          btn.classList.remove('danger');
+          lbl.textContent = 'Whisper';
+          menuLbl.textContent = 'Grabar micrófono (Whisper STT)';
+        }
+      },
+
+      // Rendering
+      renderAll() {
+        this.renderTopBadges();
+        this.renderSidebar();
+        this.renderTabBar();
+        this.renderViewport();
+        this.renderInspector();
+      },
+
+      renderTopBadges() {
+        const db = document.getElementById('daemon-badge');
+        if (this.state.health) {
+          db.className = 'badge success';
+          db.innerHTML = `<span class="dot online"></span><span>corvusd v${this.escape(this.state.health.version)} · PID ${this.state.health.pid}</span>`;
+        } else {
+          db.className = 'badge danger';
+          db.innerHTML = `<span class="dot offline"></span><span>corvusd desconectado · Clic para iniciar</span>`;
+        }
+        const activeSession = this.state.sessions.find(s => s.session_id === this.state.selectedSessionId);
+        const model = activeSession ? activeSession.model : (this.state.settings.default_model || 'gemma4:e4b-it-qat');
+        document.getElementById('model-badge').textContent = `Modelo: ${model}`;
+        const pendingInbox = (this.state.inbox || []).filter(p => p.status === 'Pending').length;
+        const inboxBtn = document.getElementById('inbox-top-btn');
+        inboxBtn.textContent = `Inbox (${pendingInbox})`;
+        inboxBtn.className = pendingInbox > 0 ? 'btn sm primary' : 'btn sm';
+      },
+
+      renderSidebar() {
+        const el = document.getElementById('sidebar-body');
+        if (this.sidebarSection === 'sessions') {
+          const cards = this.state.sessions.map(s => {
+            const active = s.session_id === this.state.selectedSessionId;
+            const repoName = s.repo_path.split('/').filter(Boolean).pop() || s.repo_path;
+            return `
+              <div class="session-item ${active ? 'active' : ''}" onclick="App.selectSession('${s.session_id}')">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px">
+                  <strong style="font-size:0.88rem">${this.escape(repoName)}</strong>
+                  <span class="badge ${s.status === 'Idle' ? 'success' : 'warning'}">${this.escape(s.status)}</span>
+                </div>
+                <div class="mono" style="font-size:0.75rem;color:var(--text-secondary)">${this.escape(s.model)}</div>
+                <div class="mono" style="font-size:0.73rem;color:var(--text-muted)">ID: ${s.session_id.slice(0, 8)} · ${this.escape(s.profile)}</div>
+              </div>
+            `;
+          }).join('');
+          el.innerHTML = `
+            <div style="display:flex;gap:6px">
+              <button class="btn primary sm" style="flex:1" onclick="App.openNewSessionModal()">+ Nueva Sesión</button>
+              <button class="btn sm" onclick="App.openNewWorkspaceModal()">+ Workspace</button>
+            </div>
+            ${cards || '<div class="card" style="color:var(--text-muted);font-size:0.83rem">No hay sesiones activas. Crea una o envía un mensaje en el Chat.</div>'}
+          `;
+        } else {
+          const filter = (this.state.fileFilter || '').toLowerCase();
+          const items = (this.state.fileTree || [])
+            .filter(f => !filter || f.name.toLowerCase().includes(filter))
+            .map(f => {
+              const pad = Math.min(f.depth * 12, 60);
+              if (f.is_dir) {
+                return `<div class="tree-item dir" style="padding-left:${pad + 8}px" onclick="App.changeWorkspaceRoot('${this.escapeAttr(f.path)}')">${ICONS.folder}<span>${this.escape(f.name)}/</span></div>`;
+              }
+              return `<div class="tree-item" style="padding-left:${pad + 8}px" onclick="App.openFileFromServer('${this.escapeAttr(f.path)}')">${ICONS.file}<span>${this.escape(f.name)}</span></div>`;
+            }).join('');
+          el.innerHTML = `
+            <div class="mono" style="font-size:0.75rem;color:var(--text-secondary);word-break:break-all">${this.escape(this.state.workspaceRoot)}</div>
+            <div style="display:flex;gap:4px">
+              <button class="btn sm" style="flex:1" onclick="App.newEditorTab()">+ Archivo</button>
+              <button class="btn sm" onclick="App.openPathModal(true)">Carpeta…</button>
+            </div>
+            <input class="input" placeholder="Filtrar archivos…" value="${this.escapeAttr(this.state.fileFilter)}" oninput="App.state.fileFilter=this.value;App.renderSidebar()" />
+            <div style="display:flex;flex-direction:column;gap:2px">${items || '<div style="color:var(--text-muted);font-size:0.82rem">Carpeta vacía</div>'}</div>
+          `;
+        }
+      },
+
+      renderTabBar() {
+        const bar = document.getElementById('tabbar');
+        const iconFor = (k) => ({
+          Chat: ICONS.chat, Editor: ICONS.code, Diff: ICONS.diff, Inbox: ICONS.inbox,
+          Skills: ICONS.skills, Orchestration: ICONS.dag, Memory: ICONS.graph,
+          Integrations: ICONS.plug, Settings: ICONS.settings, Help: ICONS.help
+        }[k] || ICONS.file);
+
+        bar.innerHTML = this.tabs.map(t => {
+          const active = t.id === this.activeTabId;
+          const dirty = t.kind === 'Editor' && this.editors[t.editorId]?.dirty ? ' ●' : '';
+          return `
+            <div class="tab-pill ${active ? 'active' : ''}" onclick="App.activeTabId='${t.id}';App.renderAll()">
+              ${iconFor(t.kind)}
+              <span>${this.escape(t.title)}${dirty}</span>
+              ${t.closable ? `<button class="tab-close" onclick="App.closeTab('${t.id}', event)">×</button>` : ''}
+            </div>
+          `;
+        }).join('') + `
+          <button class="btn sm ghost" onclick="App.newChatTab()" title="Nuevo Chat">${ICONS.plus} Chat</button>
+          <button class="btn sm ghost" onclick="App.newEditorTab()" title="Nuevo Editor">${ICONS.plus} Editor</button>
+        `;
+      },
+
+      renderViewport() {
+        const vp = document.getElementById('tab-viewport');
+        const tab = this.tabs.find(t => t.id === this.activeTabId) || this.tabs[0];
+        if (!tab) return;
+
+        if (tab.kind === 'Chat') return this.renderChatView(vp, tab.chatId);
+        if (tab.kind === 'Editor') return this.renderEditorView(vp, tab.editorId);
+        if (tab.kind === 'Diff') return this.renderDiffView(vp);
+        if (tab.kind === 'Inbox') return this.renderInboxView(vp);
+        if (tab.kind === 'Skills') return this.renderSkillsView(vp);
+        if (tab.kind === 'Orchestration') return this.renderOrchestrationView(vp);
+        if (tab.kind === 'Memory') return this.renderMemoryView(vp);
+        if (tab.kind === 'Integrations') return this.renderIntegrationsView(vp);
+        if (tab.kind === 'Settings') return this.renderSettingsView(vp);
+        if (tab.kind === 'Help') return this.renderHelpView(vp);
+      },
+
+      renderChatView(vp, chatId) {
+        const chat = this.chats[chatId];
+        if (!chat) return;
+        const msgs = chat.messages.map((m, idx) => {
+          const roleLabel = { user: 'Tú', assistant: 'Agente Corvus', system: 'Sistema', tool: 'Herramienta' }[m.role] || m.role;
+          return `
+            <div class="msg-card ${m.role}">
+              <div class="msg-meta">
+                <strong>${roleLabel} · ${this.escape(m.time)}</strong>
+                ${m.role === 'assistant' ? `<button class="btn sm ghost" onclick="App.speakMessage(${chatId}, ${idx})">${ICONS.speaker} Escuchar</button>` : ''}
+              </div>
+              <div class="msg-body">${this.formatMarkdown(m.content)}</div>
+            </div>
+          `;
+        }).join('');
+
+        vp.innerHTML = `
+          <div class="chat-layout">
+            <div style="display:flex;justify-content:space-between;align-items:center">
+              <div style="display:flex;align-items:center;gap:8px">
+                <strong>${this.escape(chat.title)}</strong>
+                <span class="badge accent">${chat.sessionId ? 'Sesión ' + chat.sessionId.slice(0, 8) : 'Auto-crear sesión al enviar'}</span>
+              </div>
+              <div style="display:flex;gap:6px">
+                <button class="btn sm" onclick="App.quickPrompt(${chatId}, 'Analiza la arquitectura de este repositorio y resume los puntos críticos.')">Analizar arquitectura</button>
+                <button class="btn sm" onclick="App.quickPrompt(${chatId}, 'Revisa el git diff actual y busca posibles bugs o mejoras de seguridad.')">Revisar diff</button>
+                <button class="btn sm ghost" onclick="App.chats[${chatId}].messages=[];App.renderViewport()">Limpiar</button>
+              </div>
+            </div>
+            <div class="chat-stream" id="chat-stream-${chatId}">${msgs}</div>
+            <div class="chat-composer">
+              <textarea class="textarea" rows="3" id="chat-input-${chatId}" placeholder="Escribe un prompt para el agente o usa Whisper STT… (Ctrl+Enter para enviar)" oninput="App.chats[${chatId}].composer=this.value" onkeydown="if((event.ctrlKey||event.metaKey)&&event.key==='Enter'){event.preventDefault();App.sendChatMessage(${chatId})}">${this.escape(chat.composer)}</textarea>
+              <div style="display:flex;justify-content:space-between;align-items:center">
+                <div style="display:flex;gap:6px">
+                  <button class="btn sm ${this.voiceRecording ? 'danger' : ''}" onclick="App.toggleVoiceRecording()">
+                    ${this.voiceRecording ? '⏹ Detener y transcribir Whisper' : '🎙 Hablar con Whisper'}
+                  </button>
+                  <button class="btn sm" onclick="App.speakLastReply()">${ICONS.speaker} Piper TTS</button>
+                </div>
+                <button class="btn primary" onclick="App.sendChatMessage(${chatId})" ${chat.sending ? 'disabled' : ''}>
+                  ${chat.sending ? 'Ejecutando en Sandbox…' : 'Enviar Prompt (Ctrl+Enter)'}
+                </button>
+              </div>
+            </div>
+          </div>
+        `;
+        const stream = document.getElementById(`chat-stream-${chatId}`);
+        if (stream) stream.scrollTop = stream.scrollHeight;
+      },
+
+      speakMessage(chatId, idx) {
+        const msg = this.chats[chatId]?.messages[idx];
+        if (msg) this.speakText(msg.content);
+      },
+
+      quickPrompt(chatId, text) {
+        const chat = this.chats[chatId];
+        if (!chat) return;
+        chat.composer = text;
+        this.sendChatMessage(chatId);
+      },
+
+      renderEditorView(vp, editorId) {
+        const ed = this.editors[editorId];
+        if (!ed) return;
+        const linesCount = Math.max(1, ed.content.split('\n').length);
+        const nums = Array.from({ length: linesCount }, (_, i) => i + 1).join('\n');
+        vp.innerHTML = `
+          <div class="editor-layout">
+            <div class="card" style="padding:10px 14px;display:flex;justify-content:space-between;align-items:center">
+              <div style="display:flex;align-items:center;gap:8px">
+                <strong>${this.escape(ed.title)}</strong>
+                <span class="badge accent">${this.escape(ed.language)}</span>
+                <span class="mono" style="font-size:0.78rem;color:var(--text-muted)">${this.escape(ed.path || '(sin ruta en disco)')}</span>
+                ${ed.dirty ? '<span class="badge warning">Modificado ●</span>' : '<span class="badge success">Sincronizado</span>'}
+              </div>
+              <div style="display:flex;gap:6px">
+                <button class="btn primary sm" onclick="App.saveActiveEditor()">Guardar (Ctrl+S)</button>
+                <button class="btn sm" onclick="App.saveAsActiveEditor()">Guardar como…</button>
+                <button class="btn sm" onclick="App.sendEditorToChat(${editorId})">Enviar al Chat</button>
+              </div>
+            </div>
+            <div class="editor-surface">
+              <pre class="editor-gutter" id="ed-gutter-${editorId}">${nums}</pre>
+              <textarea class="editor-textarea" id="ed-area-${editorId}" spellcheck="false" oninput="App.onEditorInput(${editorId}, this)" onscroll="document.getElementById('ed-gutter-${editorId}').scrollTop=this.scrollTop">${this.escape(ed.content)}</textarea>
+            </div>
+          </div>
+        `;
+      },
+
+      onEditorInput(editorId, textarea) {
+        const ed = this.editors[editorId];
+        if (!ed) return;
+        ed.content = textarea.value;
+        ed.dirty = true;
+        const linesCount = Math.max(1, ed.content.split('\n').length);
+        const gutter = document.getElementById(`ed-gutter-${editorId}`);
+        if (gutter) gutter.textContent = Array.from({ length: linesCount }, (_, i) => i + 1).join('\n');
+        this.renderTabBar();
+      },
+
+      sendEditorToChat(editorId) {
+        const ed = this.editors[editorId];
+        if (!ed) return;
+        const chatTab = this.tabs.find(t => t.kind === 'Chat');
+        const chatId = chatTab ? chatTab.chatId : 1;
+        this.chats[chatId].composer = `Archivo \`${ed.title}\`:\n\`\`\`\n${ed.content}\n\`\`\`\n`;
+        if (chatTab) this.activeTabId = chatTab.id;
+        this.renderAll();
+      },
+
+      renderDiffView(vp) {
+        const diff = this.state.diff;
+        const rawPatch = diff?.unified_patch || diff?.raw_patch || '';
+        const patchLines = rawPatch.split('\n').map((line, i) => {
+          let cls = '';
+          if (line.startsWith('+')) cls = 'add';
+          else if (line.startsWith('-')) cls = 'del';
+          else if (line.startsWith('@@')) cls = 'hunk';
+          return `<div class="diff-line ${cls}" onclick="App.annotateDiffLine(${i + 1}, '${this.escapeAttr(line)}')">${this.escape(line || ' ')}</div>`;
+        }).join('');
+
+        const anns = (this.state.annotations || []).map(a => `
+          <div class="card" style="padding:10px;display:flex;justify-content:space-between;align-items:center">
+            <div>
+              <span class="badge ${a.resolved ? 'success' : 'warning'}">${this.escape(a.file_path)}:${a.line ?? a.line_number ?? 1}</span>
+              <span style="margin-left:8px">${this.escape(a.comment)}</span>
+            </div>
+            ${!a.resolved ? `<button class="btn sm" onclick="App.resolveAnnotation('${a.id}')">Resolver</button>` : ''}
+          </div>
+        `).join('');
+
+        vp.innerHTML = `
+          <div class="card">
+            <div class="card-header">
+              <div class="card-title">${ICONS.diff}<span>Diff Visual del Worktree & Anotaciones en Línea</span></div>
+              <div style="display:flex;gap:6px">
+                <button class="btn primary sm" onclick="App.sendDiffReview()">Enviar Revisión al Agente</button>
+                <button class="btn sm" onclick="App.refreshState()">Refrescar Diff</button>
+              </div>
+            </div>
+            ${diff ? `<div style="margin-bottom:10px"><span class="badge success">+${diff.total_additions}</span> <span class="badge danger">-${diff.total_deletions}</span> <span class="badge">${diff.files.length} archivos</span></div>` : ''}
+            <div style="background:var(--bg-input);border:1px solid var(--border-strong);border-radius:var(--radius-sm);max-height:380px;overflow:auto">
+              ${patchLines || '<div style="padding:14px;color:var(--text-muted)">El worktree está limpio o no hay sesión seleccionada. Haz clic en cualquier línea del diff para añadir una anotación.</div>'}
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-title" style="margin-bottom:8px">Anotaciones (${(this.state.annotations || []).length})</div>
+            <div style="display:flex;flex-direction:column;gap:6px">${anns || '<div style="color:var(--text-muted)">Haz clic sobre cualquier línea del parche superior para añadir una nota de revisión.</div>'}</div>
+          </div>
+        `;
+      },
+
+      async annotateDiffLine(lineNo, content) {
+        if (!this.state.selectedSessionId) return alert('Selecciona una sesión primero.');
+        const file = this.state.diff?.files?.[0]?.path || 'src/lib.rs';
+        const comment = prompt(`Añadir anotación en ${file}:${lineNo}\nLínea: ${content}`);
+        if (!comment || !comment.trim()) return;
+        await this.ipc({
+          op: 'diff_annotate',
+          args: {
+            session_id: this.state.selectedSessionId,
+            file_path: file,
+            line: lineNo,
+            comment: comment.trim()
+          }
+        });
+        await this.refreshState();
+      },
+
+      async resolveAnnotation(_id) {
+        await this.sendDiffReview();
+      },
+
+      async sendDiffReview() {
+        if (!this.state.selectedSessionId) return;
+        this.setStatus('Enviando revisión de anotaciones al agente…');
+        await this.ipc({
+          op: 'diff_review_send',
+          args: { session_id: this.state.selectedSessionId }
+        });
+        await this.refreshState();
+      },
+
+      renderInboxView(vp) {
+        const rows = (this.state.inbox || []).map(p => `
+          <div class="card" style="display:flex;justify-content:space-between;align-items:center;gap:12px">
+            <div>
+              <div style="display:flex;align-items:center;gap:8px;margin-bottom:4px">
+                <span class="badge ${p.status === 'Pending' ? 'warning' : (p.status === 'Approved' ? 'success' : 'danger')}">${this.escape(p.status)}</span>
+                <span class="badge purple">${this.escape(p.kind)}</span>
+                <strong>${this.escape(p.title)}</strong>
+              </div>
+              <div style="font-size:0.84rem;color:var(--text-secondary)">${this.escape(p.rationale)}</div>
+              <div class="mono" style="font-size:0.75rem;color:var(--text-muted);margin-top:4px">Confianza System-One: ${(p.confidence * 100).toFixed(1)}%</div>
+            </div>
+            ${p.status === 'Pending' ? `
+              <div style="display:flex;gap:6px">
+                <button class="btn primary sm" onclick="App.decideInbox('${p.id}', true)">Aprobar (A)</button>
+                <button class="btn danger sm" onclick="App.decideInbox('${p.id}', false)">Rechazar (X)</button>
+              </div>
+            ` : ''}
+          </div>
+        `).join('');
+
+        vp.innerHTML = `
+          <div class="card">
+            <div class="card-header">
+              <div class="card-title">${ICONS.inbox}<span>Inbox de Gobernanza Zero-Trust & System-One (Atajos: A = Aprobar, X = Rechazar)</span></div>
+              <button class="btn sm" onclick="App.refreshState()">Refrescar</button>
+            </div>
+            <div style="display:flex;flex-direction:column;gap:8px">${rows || '<div style="color:var(--text-muted)">No hay propuestas pendientes en el Inbox.</div>'}</div>
+          </div>
+        `;
+      },
+
+      async decideInbox(id, approve) {
+        await this.ipc({ op: 'inbox_decide', args: { proposal_id: id, approve, note: null } });
+        await this.refreshState();
+      },
+
+      renderSkillsView(vp) {
+        const list = (this.state.skills || []).map(s => `
+          <div class="card" style="display:flex;justify-content:space-between;align-items:center;gap:12px">
+            <div>
+              <div style="display:flex;align-items:center;gap:8px;margin-bottom:4px">
+                <strong>${this.escape(s.manifest.name)}</strong>
+                <span class="badge">v${this.escape(s.manifest.version)}</span>
+                <span class="badge ${s.status === 'Active' ? 'success' : 'warning'}">${this.escape(s.status)}</span>
+                <span class="badge accent">Veredicto: ${this.escape(s.scan_report.verdict)}</span>
+              </div>
+              <div style="font-size:0.84rem;color:var(--text-secondary)">${this.escape(s.manifest.description)}</div>
+            </div>
+            <div style="display:flex;gap:6px">
+              ${s.status === 'Quarantined' ? `<button class="btn primary sm" onclick="App.approveSkill('${this.escapeAttr(s.manifest.name)}', true)">Aprobar</button>` : ''}
+              ${s.status === 'Active' ? `<button class="btn primary sm" onclick="App.runSkill('${this.escapeAttr(s.manifest.name)}')">Ejecutar WASM</button>` : ''}
+            </div>
+          </div>
+        `).join('');
+
+        vp.innerHTML = `
+          <div class="grid-2">
+            <div class="card">
+              <div class="card-title" style="margin-bottom:8px">${ICONS.skills}<span>Instalar Skill con Pinning SHA-256</span></div>
+              <div style="display:flex;flex-direction:column;gap:8px">
+                <input class="input" id="sk-source" placeholder="Ruta local o URL https://…" value="${this.escapeAttr(this.state.workspaceRoot)}" />
+                <input class="input mono" id="sk-sha" placeholder="SHA-256 esperado (opcional para directorio local)" />
+                <button class="btn primary sm" onclick="App.installSkill()">Escanear e Instalar en Cuarentena</button>
+              </div>
+            </div>
+            <div class="card">
+              <div class="card-title" style="margin-bottom:8px">Auto-Generar Skill desde Context Graph</div>
+              <div style="display:flex;flex-direction:column;gap:8px">
+                <input class="input" id="sk-draft-name" placeholder="Nombre de la skill (ej. rust-security-audit)" value="rust-security-audit" />
+                <button class="btn sm" onclick="App.draftSkill()">Sintetizar Borrador desde Memoria</button>
+              </div>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-title" style="margin-bottom:10px">Registro de Skills (${(this.state.skills || []).length})</div>
+            <div style="display:flex;flex-direction:column;gap:8px">${list || '<div style="color:var(--text-muted)">No hay skills registradas.</div>'}</div>
+          </div>
+        `;
+      },
+
+      async installSkill() {
+        const source = document.getElementById('sk-source').value.trim();
+        const sha = document.getElementById('sk-sha').value.trim();
+        if (source.startsWith('http://') || source.startsWith('https://')) {
+          await this.ipc({ op: 'skill_download', args: { url: source, expected_sha256: sha, allow_hosts: [] } });
+        } else {
+          await this.ipc({ op: 'skill_install_local', args: { source_dir: source } });
+        }
+        await this.refreshState();
+      },
+
+      async draftSkill() {
+        const name = document.getElementById('sk-draft-name').value.trim();
+        await this.ipc({
+          op: 'skill_draft_from_graph',
+          args: { repo_path: this.state.workspaceRoot, skill_name: name, query: name }
+        });
+        await this.refreshState();
+      },
+
+      async approveSkill(name, approve) {
+        await this.ipc({ op: 'skill_decide', args: { name, approve, note: null } });
+        await this.refreshState();
+      },
+
+      async runSkill(name) {
+        const input = prompt(`JSON de entrada para la skill ${name}:`, '{"query":"status"}');
+        if (input === null) return;
+        const res = await this.ipc({ op: 'skill_run', args: { name, input, session_id: this.state.selectedSessionId } });
+        alert(`Salida WASM/Sandbox:\n${JSON.stringify(res.data, null, 2)}`);
+      },
+
+      renderOrchestrationView(vp) {
+        vp.innerHTML = `
+          <div class="grid-2">
+            <div class="card">
+              <div class="card-title" style="margin-bottom:8px">${ICONS.dag}<span>Orquestación Fan-Out (Best-of-N Worktrees)</span></div>
+              <div style="display:flex;flex-direction:column;gap:8px">
+                <input class="input" id="fo-goal" placeholder="Objetivo para los agentes candidatos…" value="Implementar mejora y verificar tests" />
+                <input class="input mono" id="fo-cands" value="gemma-a:gemma4:e4b-it-qat,gemma-b:gemma4:e4b-it-qat" />
+                <input class="input mono" id="fo-verify" placeholder="Comando verificador (ej. cargo test)" value="cargo test" />
+                <button class="btn primary sm" onclick="App.runFanout()">Ejecutar Fan-Out Paralelo</button>
+              </div>
+            </div>
+            <div class="card">
+              <div class="card-title" style="margin-bottom:8px">Pipeline DAG Declarativo (TOML)</div>
+              <div style="display:flex;flex-direction:column;gap:8px">
+                <textarea class="textarea mono" id="dag-toml" rows="5">name = "ci_pipeline"
+[[steps]]
+id = "check"
+kind = "sandbox_command"
+target = "cargo"
+args = ["check"]
+depends_on = []</textarea>
+                <button class="btn primary sm" onclick="App.runDag()">Ejecutar Pipeline DAG</button>
+              </div>
+            </div>
+          </div>
+          ${this.state.fanoutReport ? `<div class="card"><div class="card-title">Resultado Fan-Out</div><pre class="mono" style="margin-top:8px;overflow:auto">${this.escape(JSON.stringify(this.state.fanoutReport, null, 2))}</pre></div>` : ''}
+          ${this.state.dagReport ? `<div class="card"><div class="card-title">Resultado DAG</div><pre class="mono" style="margin-top:8px;overflow:auto">${this.escape(JSON.stringify(this.state.dagReport, null, 2))}</pre></div>` : ''}
+        `;
+      },
+
+      async runFanout() {
+        const goal = document.getElementById('fo-goal').value.trim();
+        const raw = document.getElementById('fo-cands').value.trim();
+        const verify = document.getElementById('fo-verify').value.trim().split(/\s+/).filter(Boolean);
+        const candidates = raw.split(',').map(s => {
+          const [label, model] = s.trim().split(':');
+          return { label: label || 'cand', backend: model || 'gemma4:e4b-it-qat', profile: 'CodeWithTests', extra_args: [] };
+        });
+        this.setStatus('Ejecutando Fan-Out en worktrees paralelos…');
+        const res = await this.ipc({
+          op: 'fan_out_run',
+          args: {
+            spec: { repo_path: this.state.workspaceRoot, prompt: goal, candidates, verify_command: verify, keep_worktrees: false }
+          }
+        });
+        this.state.fanoutReport = res.data;
+        this.renderViewport();
+      },
+
+      async runDag() {
+        if (!this.state.selectedSessionId) return alert('Selecciona una sesión activa.');
+        const toml = document.getElementById('dag-toml').value;
+        this.setStatus('Ejecutando pipeline DAG…');
+        const res = await this.ipc({
+          op: 'dag_run',
+          args: { session_id: this.state.selectedSessionId, pipeline_toml: toml }
+        });
+        this.state.dagReport = res.data;
+        this.renderViewport();
+      },
+
+      renderMemoryView(vp) {
+        const nodes = this.state.graph?.nodes || [];
+        vp.innerHTML = `
+          <div class="card">
+            <div class="card-header">
+              <div class="card-title">${ICONS.graph}<span>Context Graph Interactivo (Bóveda Estilo Obsidian) — Arrastra los nodos con el ratón</span></div>
+              <div style="display:flex;gap:6px">
+                <button class="btn sm" onclick="App.syncVault()">Sincronizar Bóveda Markdown (.corvus/vault)</button>
+                <button class="btn primary sm" onclick="App.addMemoryNodeModal()">+ Nuevo Nodo</button>
+              </div>
+            </div>
+            <div class="graph-canvas-wrap">
+              <canvas id="obsidian-canvas" width="900" height="440" style="width:100%;height:100%;cursor:grab"></canvas>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-title" style="margin-bottom:8px">Nodos en Memoria (${nodes.length})</div>
+            <div class="grid-2">
+              ${nodes.map(n => `
+                <div class="card" style="background:var(--bg-input)">
+                  <div style="display:flex;justify-content:space-between;margin-bottom:4px">
+                    <strong>${this.escape(n.title)}</strong>
+                    <span class="badge purple">${this.escape(n.kind)}</span>
+                  </div>
+                  <div style="font-size:0.83rem;color:var(--text-secondary)">${this.escape(n.body_preview)}</div>
+                </div>
+              `).join('') || '<div style="color:var(--text-muted)">El grafo está vacío. Añade un nodo o interactúa con el agente para poblar la memoria causal.</div>'}
+            </div>
+          </div>
+        `;
+        setTimeout(() => this.initGraphCanvas(), 20);
+      },
+
+      initGraphCanvas() {
+        const canvas = document.getElementById('obsidian-canvas');
+        if (!canvas) return;
+        const rect = canvas.parentElement.getBoundingClientRect();
+        canvas.width = rect.width || 860;
+        canvas.height = rect.height || 440;
+        const ctx = canvas.getContext('2d');
+        const rawNodes = this.state.graph?.nodes || [];
+        const nodes = rawNodes.map((n, i) => {
+          const angle = (i / Math.max(1, rawNodes.length)) * Math.PI * 2;
+          return {
+            id: n.id,
+            title: n.title,
+            kind: n.kind,
+            x: canvas.width / 2 + Math.cos(angle) * 130,
+            y: canvas.height / 2 + Math.sin(angle) * 110,
+            vx: 0,
+            vy: 0
+          };
+        });
+
+        let dragging = null;
+        canvas.onmousedown = (e) => {
+          const r = canvas.getBoundingClientRect();
+          const mx = e.clientX - r.left, my = e.clientY - r.top;
+          dragging = nodes.find(n => Math.hypot(n.x - mx, n.y - my) < 22) || null;
+        };
+        canvas.onmousemove = (e) => {
+          if (!dragging) return;
+          const r = canvas.getBoundingClientRect();
+          dragging.x = e.clientX - r.left;
+          dragging.y = e.clientY - r.top;
+          draw();
+        };
+        window.addEventListener('mouseup', () => { dragging = null; }, { once: false });
+
+        const draw = () => {
+          ctx.clearRect(0, 0, canvas.width, canvas.height);
+          // Edges
+          ctx.strokeStyle = 'rgba(76, 154, 255, 0.25)';
+          ctx.lineWidth = 1.4;
+          for (let i = 0; i < nodes.length; i++) {
+            for (let j = i + 1; j < Math.min(nodes.length, i + 3); j++) {
+              ctx.beginPath();
+              ctx.moveTo(nodes[i].x, nodes[i].y);
+              ctx.lineTo(nodes[j].x, nodes[j].y);
+              ctx.stroke();
+            }
+          }
+          // Nodes
+          for (const n of nodes) {
+            ctx.beginPath();
+            ctx.arc(n.x, n.y, 13, 0, Math.PI * 2);
+            ctx.fillStyle = n.kind === 'Correction' ? '#e3b341' : '#4c9aff';
+            ctx.fill();
+            ctx.strokeStyle = '#ffffff';
+            ctx.lineWidth = 1.5;
+            ctx.stroke();
+
+            ctx.fillStyle = '#eef2f7';
+            ctx.font = '600 12px Inter, Noto Sans, sans-serif';
+            ctx.fillText(n.title.slice(0, 24), n.x + 18, n.y + 4);
+          }
+        };
+        draw();
+      },
+
+      async syncVault() {
+        await this.ipc({ op: 'memory_sync_vault' });
+        this.setStatus('Bóveda Markdown sincronizada');
+        await this.refreshState();
+      },
+
+      async addMemoryNodeModal() {
+        const title = prompt('Título del nodo de memoria:');
+        if (!title) return;
+        const body = prompt('Contenido / regla aprendida:', 'Preferir código 100% Rust con tests deterministas.');
+        if (!body) return;
+        await this.ipc({
+          op: 'memory_add',
+          args: {
+            repo_path: this.state.workspaceRoot,
+            global: false,
+            view: 'Semantic',
+            layer: 'Semantic',
+            title,
+            short_summary: body.slice(0, 100),
+            body,
+            tags: ['studio']
+          }
+        });
+        await this.refreshState();
+      },
+
+      renderIntegrationsView(vp) {
+        vp.innerHTML = `
+          <div class="grid-2">
+            <div class="card">
+              <div class="card-title" style="margin-bottom:8px">${ICONS.plug}<span>Design Mode CDP (Chrome DevTools Protocol)</span></div>
+              <div style="display:flex;flex-direction:column;gap:8px">
+                <input class="input mono" id="cdp-host" value="127.0.0.1:9222" />
+                <input class="input mono" id="cdp-sel" value="body" placeholder="Selector CSS (ej. .hero-card)" />
+                <div style="display:flex;gap:6px">
+                  <button class="btn sm" onclick="App.cdpList()">Listar Pestañas CDP</button>
+                  <button class="btn primary sm" onclick="App.cdpInspect()">Inspeccionar DOM/CSS</button>
+                </div>
+              </div>
+            </div>
+            <div class="card">
+              <div class="card-title" style="margin-bottom:8px">Acceso Remoto Móvil E2EE (X25519 + ChaCha20)</div>
+              <div style="display:flex;flex-direction:column;gap:8px">
+                <input class="input" id="rem-label" value="mi-dispositivo-remoto" />
+                <button class="btn primary sm" onclick="App.pairRemote()">Generar Ticket E2EE</button>
+                ${this.state.remoteTicket ? `<pre class="mono" style="font-size:0.75rem;background:var(--bg-input);padding:8px;border-radius:6px;overflow:auto">${this.escape(JSON.stringify(this.state.remoteTicket, null, 2))}</pre>` : ''}
+              </div>
+            </div>
+          </div>
+        `;
+      },
+
+      async cdpList() {
+        const host = document.getElementById('cdp-host').value.trim();
+        const url = host.startsWith('http') ? host : `http://${host}`;
+        const res = await this.ipc({ op: 'design_targets', args: { cdp_http_url: url } });
+        alert(JSON.stringify(res.data, null, 2));
+      },
+
+      async cdpInspect() {
+        const host = document.getElementById('cdp-host').value.trim();
+        const selector = document.getElementById('cdp-sel').value.trim();
+        const ws = host.startsWith('ws') ? host : `ws://${host}/devtools/page/1`;
+        const res = await this.ipc({
+          op: 'design_inspect',
+          args: { cdp_ws_url: ws, selector, session_id: this.state.selectedSessionId, instruction: null }
+        });
+        alert(JSON.stringify(res.data, null, 2));
+      },
+
+      async pairRemote() {
+        const res = await this.ipc({ op: 'remote_start_pairing', args: { ttl_secs: 300 } });
+        this.state.remoteTicket = res.data;
+        this.renderViewport();
+      },
+
+      renderSettingsView(vp) {
+        const a = this.state.settings.appearance;
+        const v = this.state.settings.voice;
+        const diag = this.state.voiceDiag;
+        vp.innerHTML = `
+          <div class="grid-2">
+            <div class="card">
+              <div class="card-title" style="margin-bottom:10px">${ICONS.settings}<span>Sistema de Diseño, Temas y Tipografía</span></div>
+              <div style="display:flex;flex-direction:column;gap:10px">
+                <label>Tema visual
+                  <select class="select" onchange="App.setTheme(this.value)">
+                    ${['OrcaDark','OrcaMidnight','CarbonMono','NordicFrost','PaperLight','WarmSand'].map(t => `<option value="${t}" ${a.theme===t?'selected':''}>${t.replace('Orca','Corvus ')}</option>`).join('')}
+                  </select>
+                </label>
+                <label>Fuente de interfaz (UI)
+                  <select class="select" onchange="App.state.settings.appearance.ui_font=this.value;App.saveSettings()">
+                    ${['NotoSans','Lato','DejaVuSans','LiberationSans','Ubuntu'].map(f => `<option value="${f}" ${a.ui_font===f?'selected':''}>${f}</option>`).join('')}
+                  </select>
+                </label>
+                <label>Fuente de código (Monospace)
+                  <select class="select" onchange="App.state.settings.appearance.mono_font=this.value;App.saveSettings()">
+                    ${['DejaVuSansMono','NotoMono','LiberationMono','UbuntuMono'].map(f => `<option value="${f}" ${a.mono_font===f?'selected':''}>${f}</option>`).join('')}
+                  </select>
+                </label>
+                <label>Densidad de componentes
+                  <select class="select" onchange="App.setDensity(this.value)">
+                    ${['Compact','Comfortable','Spacious'].map(d => `<option value="${d}" ${a.density===d?'selected':''}>${d}</option>`).join('')}
+                  </select>
+                </label>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-title" style="margin-bottom:10px">Voz Local & Remota (Whisper STT + Piper TTS)</div>
+              <div style="display:flex;flex-direction:column;gap:8px">
+                <label>Ruta modelo Whisper (.bin ggml o nombre modelo)
+                  <input class="input mono" value="${this.escapeAttr(v.whisper_model_path || '')}" oninput="App.state.settings.voice.whisper_model_path=this.value" placeholder="/ruta/a/ggml-base.bin" />
+                </label>
+                <label>Ruta modelo Piper TTS (.onnx)
+                  <input class="input mono" value="${this.escapeAttr(v.piper_model_path || '')}" oninput="App.state.settings.voice.piper_model_path=this.value" placeholder="/ruta/a/es_ES-davefx-medium.onnx" />
+                </label>
+                <div style="display:flex;gap:6px;margin-top:4px">
+                  <button class="btn primary sm" onclick="App.saveSettings()">Guardar Configuración</button>
+                  <button class="btn sm" onclick="App.probeVoice()">Diagnosticar Entorno de Voz</button>
+                </div>
+                ${diag ? `<div class="mono" style="font-size:0.78rem;padding:8px;background:var(--bg-input);border-radius:6px">STT listo: ${diag.stt_ready} (${this.escape(diag.stt_summary)})<br/>TTS listo: ${diag.tts_ready} (${this.escape(diag.tts_summary)})</div>` : ''}
+              </div>
+            </div>
+          </div>
+        `;
+      },
+
+      renderHelpView(vp) {
+        vp.innerHTML = `
+          <div class="card">
+            <div class="card-title" style="margin-bottom:8px">${ICONS.help}<span>Corvus ADE — Guía del Producto y Conexión Remota Servidor Linux ↔ Windows</span></div>
+            <p style="color:var(--text-secondary)">
+              Corvus es un Entorno de Desarrollo Agéntico (ADE) 100% Rust Zero-Trust. Toda la ejecución pesada y sensible
+              (sesiones, worktrees Git, sandbox <code>bwrap</code>, proxy secretless, skills WASM, memoria Obsidian, Whisper y Piper)
+              corre en el servidor donde reside <code>corvusd</code>.
+            </p>
+          </div>
+          <div class="grid-2">
+            <div class="card">
+              <div class="card-title" style="margin-bottom:8px">1. Cómo ejecutar Corvus en un Servidor Linux y conectarte desde Windows</div>
+              <p style="font-size:0.86rem;color:var(--text-secondary);margin-bottom:8px">
+                ¡Sí! Puedes lanzar Corvus en tu servidor Linux y trabajar desde Windows (o cualquier portátil/tablet) ejecutando el 100% del trabajo en el servidor:
+              </p>
+              <div class="code-block">
+                <div class="code-block-header"><span>En el Servidor Linux</span></div>
+                <pre class="mono"># Opción A: En tu red local / VPN / Tailscale con Token de seguridad
+./target/debug/corvus-desktop --bind 0.0.0.0:7878 --token MI_CLAVE_SECRETA --no-open
+
+# Opción B: Por túnel SSH cifrado desde PowerShell en Windows
+ssh -L 7878:127.0.0.1:7878 usuario@ip-servidor-linux</pre>
+              </div>
+              <p style="font-size:0.85rem;color:var(--text-secondary)">
+                Después, en <strong>Windows</strong> abre Edge, Chrome o Firefox en <code>http://IP_SERVIDOR:7878/?token=MI_CLAVE_SECRETA</code>
+                (o <code>http://127.0.0.1:7878</code> si usas túnel SSH). Incluso puedes pulsar el botón <strong>"Instalar aplicación" (PWA)</strong>
+                en la barra de direcciones de Edge/Chrome en Windows para tener Corvus como ventana nativa en tu escritorio Windows.
+              </p>
+            </div>
+            <div class="card">
+              <div class="card-title" style="margin-bottom:8px">2. Voz (Whisper + Piper) funcionando entre Windows y el Servidor Linux</div>
+              <p style="font-size:0.86rem;color:var(--text-secondary);margin-bottom:8px">
+                Cuando pulsas <strong>🎙 Hablar con Whisper</strong> desde tu navegador en Windows, Corvus captura tu micrófono con
+                <code>Web Audio API</code> (WAV PCM 16 kHz mono), lo envía al servidor Linux para que Whisper lo transcriba, y cuando pulsas
+                <strong>🔊 Escuchar</strong>, Piper sintetiza el audio en el servidor Linux y lo reproduce directamente en los altavoces de tu Windows.
+              </p>
+              <div class="code-block">
+                <div class="code-block-header"><span>Atajos Rápidos</span></div>
+                <pre class="mono">Ctrl+K   Paleta rápida de comandos
+Ctrl+B   Mostrar / ocultar barra lateral
+Ctrl+S   Guardar archivo activo en el servidor
+Alt+T    Abrir nueva pestaña de Chat
+Alt+N    Abrir nueva pestaña de Editor
+A / X    Aprobar / Rechazar propuesta en Inbox</pre>
+              </div>
+            </div>
+          </div>
+        `;
+      },
+
+      renderInspector() {
+        const el = document.getElementById('right-inspector');
+        const s = this.state.sessions.find(x => x.session_id === this.state.selectedSessionId);
+        const g = this.state.graph?.stats;
+        const s1 = this.state.system1;
+        el.innerHTML = `
+          <div class="card">
+            <div class="card-title" style="margin-bottom:6px">Sesión Activa</div>
+            ${s ? `
+              <div class="mono" style="font-size:0.78rem;color:var(--text-secondary)">
+                <div>ID: ${s.session_id.slice(0, 12)}</div>
+                <div>Modelo: ${this.escape(s.model)}</div>
+                <div>Perfil: ${this.escape(s.profile)}</div>
+                <div>Iteraciones: ${s.iterations} · Tokens: ${s.total_tokens}</div>
+              </div>
+            ` : '<div style="font-size:0.82rem;color:var(--text-muted)">Ninguna sesión seleccionada.</div>'}
+          </div>
+          <div class="card">
+            <div class="card-title" style="margin-bottom:6px">Memoria & System-One</div>
+            <div class="mono" style="font-size:0.78rem;color:var(--text-secondary)">
+              <div>Nodos Grafo: ${g ? g.total_nodes : 0} · Aristas: ${g ? g.total_edges : 0}</div>
+              <div>System-One: ${s1 ? s1.total_decisions + ' dec · acc ' + ((s1.accuracy || 0) * 100).toFixed(0) + '%' : 'Offline'}</div>
+            </div>
+          </div>
+          <div class="card" style="flex:1;overflow-y:auto">
+            <div class="card-title" style="margin-bottom:6px">Checkpoints & Eventos</div>
+            <div style="display:flex;flex-direction:column;gap:6px">
+              ${(this.state.checkpoints || []).slice(0, 5).map(c => `
+                <div style="display:flex;justify-content:space-between;align-items:center;font-size:0.76rem">
+                  <span class="mono">${this.escape(c.commit_hash.slice(0, 7))} · ${this.escape(c.reason)}</span>
+                  <button class="btn sm" onclick="App.rollback('${c.checkpoint_id}')">Rollback</button>
+                </div>
+              `).join('') || '<div style="font-size:0.78rem;color:var(--text-muted)">Sin checkpoints aún.</div>'}
+            </div>
+          </div>
+        `;
+      },
+
+      async selectSession(id) {
+        this.state.selectedSessionId = id;
+        await this.refreshState();
+      },
+
+      async rollback(checkpointId) {
+        if (!this.state.selectedSessionId) return;
+        await this.ipc({ op: 'rollback', args: { session_id: this.state.selectedSessionId, checkpoint_id: checkpointId } });
+        await this.refreshState();
+      },
+
+      async changeWorkspaceRoot(path) {
+        this.state.workspaceRoot = path;
+        const res = await this.api(`/api/fs/tree?path=${encodeURIComponent(path)}`);
+        this.state.workspaceRoot = res.workspace_root;
+        this.state.fileTree = res.file_tree;
+        this.renderSidebar();
+      },
+
+      // Modals
+      openModal(html) {
+        document.getElementById('modal-content').innerHTML = html;
+        document.getElementById('modal-backdrop').classList.add('open');
+      },
+      closeModal() {
+        document.getElementById('modal-backdrop').classList.remove('open');
+      },
+
+      openPathModal(isDir) {
+        this.openModal(`
+          <div class="card-title">${isDir ? 'Abrir Carpeta / Workspace en el Servidor' : 'Abrir Archivo del Servidor'}</div>
+          <input class="input mono" id="modal-path-val" value="${this.escapeAttr(this.state.workspaceRoot)}" />
+          <div style="display:flex;justify-content:flex-end;gap:8px">
+            <button class="btn" onclick="App.closeModal()">Cancelar</button>
+            <button class="btn primary" onclick="App.confirmPathModal(${isDir})">Abrir</button>
+          </div>
+        `);
+      },
+
+      async confirmPathModal(isDir) {
+        const val = document.getElementById('modal-path-val').value.trim();
+        this.closeModal();
+        if (!val) return;
+        if (isDir) {
+          this.setSidebarSection('files');
+          await this.changeWorkspaceRoot(val);
+        } else {
+          await this.openFileFromServer(val);
+        }
+      },
+
+      openNewSessionModal() {
+        this.openModal(`
+          <div class="card-title">Crear Nueva Sesión Zero-Trust</div>
+          <label>Ruta del repositorio Git en el servidor
+            <input class="input mono" id="ns-repo" value="${this.escapeAttr(this.state.workspaceRoot)}" />
+          </label>
+          <label>Modelo LLM
+            <input class="input mono" id="ns-model" value="${this.escapeAttr(this.state.settings.default_model || 'gemma4:e4b-it-qat')}" />
+          </label>
+          <label>Perfil de capacidades Sandbox
+            <select class="select" id="ns-profile">
+              <option value="code_and_test">CodeAndTest (Recomendado)</option>
+              <option value="code_only">CodeOnly</option>
+              <option value="read_only">ReadOnly</option>
+              <option value="full_trusted">FullTrusted</option>
+            </select>
+          </label>
+          <div style="display:flex;justify-content:flex-end;gap:8px">
+            <button class="btn" onclick="App.closeModal()">Cancelar</button>
+            <button class="btn primary" onclick="App.confirmNewSession()">Crear Sesión</button>
+          </div>
+        `);
+      },
+
+      async confirmNewSession() {
+        const repo_path = document.getElementById('ns-repo').value.trim();
+        const model = document.getElementById('ns-model').value.trim();
+        const profile = document.getElementById('ns-profile').value;
+        this.closeModal();
+        const res = await this.ipc({
+          op: 'create_session',
+          args: { repo_path, branch_name: null, model, profile, network_policy: { mode: 'deny_all' } }
+        });
+        this.state.selectedSessionId = res.data.session_id;
+        await this.refreshState();
+      },
+
+      openNewWorkspaceModal() {
+        this.openModal(`
+          <div class="card-title">Generar Nuevo Workspace Zero-Trust</div>
+          <label>Directorio padre en el servidor
+            <input class="input mono" id="nw-parent" value="${this.escapeAttr(this.state.workspaceRoot)}" />
+          </label>
+          <label>Nombre del proyecto
+            <input class="input mono" id="nw-name" value="nuevo-proyecto-corvus" />
+          </label>
+          <div style="display:flex;justify-content:flex-end;gap:8px">
+            <button class="btn" onclick="App.closeModal()">Cancelar</button>
+            <button class="btn primary" onclick="App.confirmNewWorkspace()">Generar Workspace + Sesión</button>
+          </div>
+        `);
+      },
+
+      async confirmNewWorkspace() {
+        const parent_dir = document.getElementById('nw-parent').value.trim();
+        const name = document.getElementById('nw-name').value.trim();
+        this.closeModal();
+        const res = await this.api('/api/workspace/create', {
+          method: 'POST',
+          body: JSON.stringify({ parent_dir, name, init_git: true, write_policy: true })
+        });
+        this.state.workspaceRoot = res.workspace_root;
+        await this.refreshState();
+        this.setStatus(`Workspace creado en ${res.workspace_root}`);
+      },
+
+      openCommandPalette() {
+        this.openModal(`
+          <div class="card-title">Paleta Rápida de Comandos (Ctrl+K)</div>
+          <div style="display:flex;flex-direction:column;gap:6px">
+            <button class="btn" onclick="App.closeModal();App.newChatTab()">+ Abrir Nuevo Chat (Alt+T)</button>
+            <button class="btn" onclick="App.closeModal();App.newEditorTab()">+ Abrir Nuevo Editor de Código (Alt+N)</button>
+            <button class="btn" onclick="App.closeModal();App.openNewWorkspaceModal()">Generar Nuevo Workspace Zero-Trust</button>
+            <button class="btn" onclick="App.closeModal();App.openSingleton('Memory','Context Graph')">Abrir Context Graph Interactivo (Obsidian)</button>
+            <button class="btn" onclick="App.closeModal();App.openSingleton('Diff','Diff & Revisión')">Abrir Visor de Diff & Anotaciones</button>
+            <button class="btn" onclick="App.closeModal();App.openSingleton('Help','Ayuda')">Ver Guía: Conectar desde Windows a Servidor Linux</button>
+          </div>
+        `);
+      },
+
+      setupDropdowns() {
+        document.querySelectorAll('.menu-item > .menu-trigger').forEach(btn => {
+          btn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const parent = btn.parentElement;
+            const wasOpen = parent.classList.contains('open');
+            document.querySelectorAll('.menu-item.open').forEach(el => el.classList.remove('open'));
+            if (!wasOpen) parent.classList.add('open');
+          });
+        });
+        window.addEventListener('click', () => {
+          document.querySelectorAll('.menu-item.open').forEach(el => el.classList.remove('open'));
+        });
+      },
+
+      setupShortcuts() {
+        window.addEventListener('keydown', (e) => {
+          if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+            e.preventDefault();
+            this.openCommandPalette();
+          } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'b') {
+            e.preventDefault();
+            this.toggleSidebar();
+          } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+            e.preventDefault();
+            this.saveActiveEditor();
+          } else if (e.altKey && e.key.toLowerCase() === 't') {
+            e.preventDefault();
+            this.newChatTab();
+          } else if (e.altKey && e.key.toLowerCase() === 'n') {
+            e.preventDefault();
+            this.newEditorTab();
+          } else if (!['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName)) {
+            const tab = this.tabs.find(t => t.id === this.activeTabId);
+            if (tab?.kind === 'Inbox') {
+              const firstPending = (this.state.inbox || []).find(p => p.status === 'Pending');
+              if (firstPending && e.key.toLowerCase() === 'a') this.decideInbox(firstPending.id, true);
+              if (firstPending && e.key.toLowerCase() === 'x') this.decideInbox(firstPending.id, false);
+            }
+          }
+        });
+      },
+
+      formatMarkdown(text) {
+        const escaped = this.escape(text || '');
+        return escaped.replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g, (_, lang, code) => `
+          <div class="code-block">
+            <div class="code-block-header"><span>${lang || 'code'}</span></div>
+            <pre class="mono">${code}</pre>
+          </div>
+        `);
+      },
+
+      escape(s) {
+        return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      },
+      escapeAttr(s) {
+        return this.escape(s).replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+      }
+    };
+
+    window.addEventListener('DOMContentLoaded', () => App.init());
+  </script>
+</body>
+</html>

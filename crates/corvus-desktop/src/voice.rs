@@ -98,7 +98,7 @@ impl Default for VoiceSettings {
 }
 
 /// Resultado de inspección del entorno local de audio, Whisper y Piper.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VoiceDiagnostics {
     /// Grabador detectado (`pw-record`, `arecord` o ruta explícita).
     pub recorder: Option<String>,

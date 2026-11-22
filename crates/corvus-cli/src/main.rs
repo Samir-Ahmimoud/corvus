@@ -148,11 +148,27 @@ enum Commands {
         command: RemoteCommand,
     },
 
-    /// Lanza la interfaz gráfica de escritorio `corvus-desktop`.
+    /// Lanza la interfaz gráfica `corvus-desktop` (Senior Web/PWA Studio o modo nativo, local o servidor remoto).
     Desktop {
         /// Modelo LLM por defecto al crear sesiones nuevas desde la app de escritorio.
         #[arg(long, default_value = DEFAULT_MODEL, value_name = "MODEL")]
         model: String,
+
+        /// Dirección IP:PUERTO para el Studio Web/Remoto (ej. 0.0.0.0:7878 en servidor Linux para conectar desde Windows).
+        #[arg(long, default_value = "127.0.0.1:7878", value_name = "ADDR")]
+        bind: String,
+
+        /// Token de seguridad opcional requerido para conexiones remotas (Windows -> Servidor Linux).
+        #[arg(long, value_name = "TOKEN")]
+        token: Option<String>,
+
+        /// No abrir automáticamente el navegador local al arrancar el servidor Studio.
+        #[arg(long)]
+        no_open: bool,
+
+        /// Lanza la ventana nativa ligera `egui` en lugar del Studio Web Senior.
+        #[arg(long)]
+        native: bool,
     },
 
     /// Inicia la interfaz interactiva en terminal (TUI).
@@ -729,7 +745,13 @@ async fn run_cli(cli: Cli) -> Result<()> {
         Commands::Design { command } => handle_design_command(command, &client).await,
         Commands::Connector { command } => handle_connector_command(command, &client).await,
         Commands::Remote { command } => handle_remote_command(command, &client).await,
-        Commands::Desktop { model } => handle_desktop_command(&socket_path, model),
+        Commands::Desktop {
+            model,
+            bind,
+            token,
+            no_open,
+            native,
+        } => handle_desktop_command(&socket_path, model, bind, token, no_open, native),
         Commands::Tui { model } => tui::run_tui(client, model).await,
     }
 }
@@ -1827,20 +1849,37 @@ async fn handle_remote_command(command: RemoteCommand, client: &IpcClient) -> Re
     }
 }
 
-fn handle_desktop_command(socket_path: &Path, model: String) -> Result<()> {
+fn handle_desktop_command(
+    socket_path: &Path,
+    model: String,
+    bind: String,
+    token: Option<String>,
+    no_open: bool,
+    native: bool,
+) -> Result<()> {
     let bin = resolve_corvus_desktop_binary();
-    let status = Command::new(&bin)
-        .arg("--socket")
+    let mut cmd = Command::new(&bin);
+    cmd.arg("--socket")
         .arg(socket_path)
         .arg("--model")
         .arg(&model)
-        .status()
-        .with_context(|| {
-            format!(
-                "No se pudo iniciar `corvus-desktop` ({}). Asegúrate de que esté compilado junto a `corvus` o en PATH.",
-                bin.display()
-            )
-        })?;
+        .arg("--bind")
+        .arg(&bind);
+    if let Some(tok) = token {
+        cmd.arg("--token").arg(tok);
+    }
+    if no_open {
+        cmd.arg("--no-open");
+    }
+    if native {
+        cmd.arg("--native");
+    }
+    let status = cmd.status().with_context(|| {
+        format!(
+            "No se pudo iniciar `corvus-desktop` ({}). Asegúrate de que esté compilado junto a `corvus` o en PATH.",
+            bin.display()
+        )
+    })?;
 
     if !status.success() {
         bail!("`corvus-desktop` terminó con estado de error {status}");
@@ -3480,14 +3519,36 @@ mod tests {
         let desktop_default = Cli::try_parse_from(["corvus", "desktop"]).unwrap();
         assert!(matches!(
             desktop_default.command,
-            Commands::Desktop { model } if model == DEFAULT_MODEL
+            Commands::Desktop {
+                model,
+                bind,
+                token: None,
+                no_open: false,
+                native: false
+            } if model == DEFAULT_MODEL && bind == "127.0.0.1:7878"
         ));
 
-        let desktop_custom =
-            Cli::try_parse_from(["corvus", "desktop", "--model", "qwen2.5-coder:14b"]).unwrap();
+        let desktop_custom = Cli::try_parse_from([
+            "corvus",
+            "desktop",
+            "--model",
+            "qwen2.5-coder:14b",
+            "--bind",
+            "0.0.0.0:7878",
+            "--token",
+            "win-key",
+            "--no-open",
+        ])
+        .unwrap();
         assert!(matches!(
             desktop_custom.command,
-            Commands::Desktop { model } if model == "qwen2.5-coder:14b"
+            Commands::Desktop {
+                model,
+                bind,
+                token: Some(tok),
+                no_open: true,
+                native: false
+            } if model == "qwen2.5-coder:14b" && bind == "0.0.0.0:7878" && tok == "win-key"
         ));
     }
 

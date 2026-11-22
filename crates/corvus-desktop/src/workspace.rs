@@ -103,7 +103,7 @@ pub fn save_settings_to(path: &Path, settings: &DesktopSettings) -> Result<()> {
 }
 
 /// Entrada del árbol de archivos del workspace renderizado en la barra lateral.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileTreeEntry {
     /// Ruta completa en disco de la entrada.
     pub path: PathBuf,

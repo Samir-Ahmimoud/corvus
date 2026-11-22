@@ -6,8 +6,10 @@ mod state;
 mod theme;
 mod views;
 mod voice;
+mod web;
 mod workspace;
 
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
 
@@ -18,14 +20,18 @@ use tracing_subscriber::EnvFilter;
 
 use crate::ipc::{DesktopBridge, DesktopCommand, DesktopEvent};
 use crate::state::{DEFAULT_DESKTOP_MODEL, DesktopState};
+use crate::web::{StudioServerConfig, run_studio_blocking};
 use crate::workspace::{default_desktop_config_path, load_settings_from};
+
+/// Dirección local por defecto del servidor Studio Web/PWA.
+pub const DEFAULT_STUDIO_BIND: &str = "127.0.0.1:7878";
 
 /// Opciones de línea de comandos para la aplicación de escritorio `corvus-desktop`.
 #[derive(Debug, Parser)]
 #[command(
     name = "corvus-desktop",
     version,
-    about = "Interfaz gráfica nativa en Rust para corvusd"
+    about = "Interfaz gráfica Senior Web/PWA y escritorio nativo en Rust para corvusd"
 )]
 struct Cli {
     /// Ruta al Unix Domain Socket de `corvusd`.
@@ -39,6 +45,22 @@ struct Cli {
     /// Desactiva el arranque automático de `corvusd` al abrir la interfaz.
     #[arg(long)]
     no_autostart: bool,
+
+    /// Dirección IP:PUERTO donde escuchar el servidor Studio Web/Remoto (usa 0.0.0.0:7878 en servidor Linux para conectar desde Windows).
+    #[arg(long, value_name = "ADDR", default_value = DEFAULT_STUDIO_BIND)]
+    bind: SocketAddr,
+
+    /// Token de autenticación opcional requerido para clientes remotos (cabecera X-Corvus-Token o ?token=).
+    #[arg(long, value_name = "TOKEN")]
+    token: Option<String>,
+
+    /// No abrir automáticamente el navegador local al iniciar el servidor Studio.
+    #[arg(long)]
+    no_open: bool,
+
+    /// Lanza la ventana nativa ligera `eframe/egui` en lugar del Studio Web/PWA Senior.
+    #[arg(long)]
+    native: bool,
 }
 
 /// Aplicación principal `eframe` para el entorno agéntico Zero-Trust `corvus`.
@@ -180,6 +202,20 @@ fn main() -> Result<()> {
     let socket_path = cli.socket;
     let model = cli.model;
     let no_autostart = cli.no_autostart;
+
+    if !cli.native {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()?;
+        return rt.block_on(run_studio_blocking(StudioServerConfig {
+            bind_addr: cli.bind,
+            socket_path,
+            default_model: model,
+            auto_start_daemon: !no_autostart,
+            auth_token: cli.token,
+            open_browser: !cli.no_open,
+        }));
+    }
 
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -497,6 +533,13 @@ mod tests {
         assert_eq!(default_cli.socket, default_socket_path());
         assert_eq!(default_cli.model, DEFAULT_DESKTOP_MODEL);
         assert!(!default_cli.no_autostart);
+        assert_eq!(
+            default_cli.bind,
+            DEFAULT_STUDIO_BIND.parse::<SocketAddr>().unwrap()
+        );
+        assert!(default_cli.token.is_none());
+        assert!(!default_cli.no_open);
+        assert!(!default_cli.native);
 
         let custom_cli = Cli::try_parse_from([
             "corvus-desktop",
@@ -505,11 +548,24 @@ mod tests {
             "--model",
             "qwen2.5-coder:14b",
             "--no-autostart",
+            "--bind",
+            "0.0.0.0:8899",
+            "--token",
+            "win-secret",
+            "--no-open",
+            "--native",
         ])
         .expect("parseo CLI con flags");
         assert_eq!(custom_cli.socket, PathBuf::from("/tmp/corvus-test.sock"));
         assert_eq!(custom_cli.model, "qwen2.5-coder:14b");
         assert!(custom_cli.no_autostart);
+        assert_eq!(
+            custom_cli.bind,
+            "0.0.0.0:8899".parse::<SocketAddr>().unwrap()
+        );
+        assert_eq!(custom_cli.token.as_deref(), Some("win-secret"));
+        assert!(custom_cli.no_open);
+        assert!(custom_cli.native);
     }
 
     #[test]
