@@ -9,9 +9,9 @@ use std::time::Instant;
 
 use async_trait::async_trait;
 use corvus_core::{
-    AccountTestResult, AuthMode, CapabilityProfile, CliAccountStatus, CompiledLlmRequest,
-    CorvusError, LlmProvider, LlmResponse, ModelInfo, ProviderAccountInput, ProviderAccountSummary,
-    ProviderKind, Result,
+    AccountTestResult, AuthMode, CapabilityProfile, ChatMessage, ChatRole, CliAccountStatus,
+    CompiledLlmRequest, CorvusError, LlmProvider, LlmResponse, ModelInfo, ProviderAccountInput,
+    ProviderAccountSummary, ProviderKind, Result,
 };
 use corvus_llm::{AnthropicProvider, GeminiProvider, OllamaProvider, OpenAiCompatProvider};
 use serde::{Deserialize, Serialize};
@@ -153,7 +153,36 @@ fn default_accounts_catalog() -> AccountsFile {
                 account_hint: None,
                 oauth_client_id: None,
             },
+            StoredAccount {
+                id: "opencode".to_string(),
+                label: "OpenCode Zen".to_string(),
+                provider: ProviderKind::OpenAiCompatible,
+                auth_mode: AuthMode::ApiKey,
+                base_url: "https://opencode.ai/zen/v1".to_string(),
+                default_model: "claude-sonnet-4-5".to_string(),
+                models: vec![
+                    "claude-sonnet-4-5".to_string(),
+                    "gpt-5.1-codex".to_string(),
+                    "gemini-2.5-pro".to_string(),
+                    "big-pickle".to_string(),
+                ],
+                secret_token: None,
+                account_hint: Some("API OpenCode Zen (compatible OpenAI)".to_string()),
+                oauth_client_id: None,
+            },
         ],
+    }
+}
+
+impl StoredAccount {
+    fn is_connected(&self) -> bool {
+        matches!(self.provider, ProviderKind::Ollama)
+            || (self.provider == ProviderKind::OpenAiCompatible && self.auth_mode == AuthMode::None)
+            || self
+                .secret_token
+                .as_deref()
+                .map(str::trim)
+                .is_some_and(|s| !s.is_empty())
     }
 }
 
@@ -275,7 +304,7 @@ impl AccountManager {
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty());
-        let connected = matches!(acc.provider, ProviderKind::Ollama) || token.is_some();
+        let connected = acc.is_connected();
         ProviderAccountSummary {
             id: acc.id.clone(),
             label: acc.label.clone(),
@@ -398,7 +427,10 @@ impl AccountManager {
             ));
         }
 
-        if matches!(id, "openai" | "anthropic" | "gemini" | "openrouter") {
+        if matches!(
+            id,
+            "openai" | "anthropic" | "gemini" | "openrouter" | "opencode"
+        ) {
             if let Some(acc) = self.data.accounts.iter_mut().find(|a| a.id == id) {
                 acc.secret_token = None;
                 acc.account_hint = None;
@@ -462,11 +494,29 @@ impl AccountManager {
 
     fn resolve_target(&self, requested_model: &str) -> Result<(StoredAccount, String)> {
         let trimmed = requested_model.trim();
+        let active = self
+            .data
+            .accounts
+            .iter()
+            .find(|a| a.id == self.data.active_account_id)
+            .or_else(|| self.data.accounts.first())
+            .cloned()
+            .ok_or_else(|| CorvusError::Config("No hay ninguna cuenta LLM configurada".into()))?;
+
+        let active_owns_exact_model = active.is_connected()
+            && !trimmed.is_empty()
+            && (active.default_model == trimmed || active.models.iter().any(|m| m == trimmed));
+
         if let Some((prefix, rest)) = trimmed.split_once('/')
             && !rest.trim().is_empty()
             && let Some(acc) = self.data.accounts.iter().find(|a| a.id == prefix)
+            && (acc.is_connected() || !active_owns_exact_model)
         {
             return Ok((acc.clone(), rest.trim().to_string()));
+        }
+
+        if active_owns_exact_model {
+            return Ok((active, trimmed.to_string()));
         }
 
         let lower = trimmed.to_ascii_lowercase();
@@ -485,18 +535,18 @@ impl AccountManager {
         };
 
         if let Some(kind) = heuristic_provider
-            && let Some(acc) = self.data.accounts.iter().find(|a| {
-                a.provider == kind
-                    && a.secret_token
-                        .as_deref()
-                        .is_some_and(|s| !s.trim().is_empty())
-            })
+            && let Some(acc) = self
+                .data
+                .accounts
+                .iter()
+                .find(|a| a.provider == kind && a.is_connected())
         {
             return Ok((acc.clone(), trimmed.to_string()));
         }
 
         // Si parece una etiqueta local de Ollama (p. ej. `gemma4:e4b-it-qat`), priorizar Ollama.
         if trimmed.contains(':')
+            && !trimmed.contains('/')
             && let Some(ollama) = self
                 .data
                 .accounts
@@ -505,15 +555,6 @@ impl AccountManager {
         {
             return Ok((ollama.clone(), trimmed.to_string()));
         }
-
-        let active = self
-            .data
-            .accounts
-            .iter()
-            .find(|a| a.id == self.data.active_account_id)
-            .or_else(|| self.data.accounts.first())
-            .cloned()
-            .ok_or_else(|| CorvusError::Config("No hay ninguna cuenta LLM configurada".into()))?;
 
         let resolved_model = if trimmed.is_empty() {
             active.default_model.clone()
@@ -539,6 +580,12 @@ impl AccountManager {
         let gemini_inst = find_binary_in_path("gemini").is_some();
         let gemini_auth =
             has_home_file(&[".gemini/oauth_creds.json", ".gemini/google_accounts.json"]);
+        let opencode_inst = find_binary_in_path("opencode").is_some();
+        let opencode_auth = has_home_file(&[
+            ".local/share/opencode/auth.json",
+            ".config/opencode/opencode.json",
+            ".config/opencode/auth.json",
+        ]);
         let gcloud_inst = find_binary_in_path("gcloud").is_some();
         let gcloud_auth = has_home_file(&[".config/gcloud/application_default_credentials.json"]);
 
@@ -592,6 +639,22 @@ impl AccountManager {
                 install_hint: "npm install -g @google/gemini-cli".to_string(),
             },
             CliAccountStatus {
+                id: "opencode".to_string(),
+                label: "OpenCode CLI (Multi-proveedor / Zen)".to_string(),
+                binary: "opencode".to_string(),
+                installed: opencode_inst,
+                authenticated: opencode_auth,
+                detail: if opencode_auth {
+                    "Configuración/sesión local detectada (~/.config/opencode)".to_string()
+                } else if opencode_inst {
+                    "Binario instalado; ejecuta `opencode auth login`".to_string()
+                } else {
+                    "No instalado en PATH".to_string()
+                },
+                login_command: "opencode auth login".to_string(),
+                install_hint: "curl -fsSL https://opencode.ai/install | bash".to_string(),
+            },
+            CliAccountStatus {
                 id: "gcloud".to_string(),
                 label: "Google Cloud ADC (Vertex / Gemini)".to_string(),
                 binary: "gcloud".to_string(),
@@ -623,17 +686,16 @@ fn build_provider_for(
         });
     }
 
-    let token = acc
-        .secret_token
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| {
-            CorvusError::Config(format!(
-                "La cuenta '{}' ({}) no tiene token o API key configurado. Conéctala en la pestaña Cuentas.",
-                acc.label, acc.id
-            ))
-        })?;
+    let raw_token = acc.secret_token.as_deref().map(str::trim).unwrap_or("");
+    let keyless_compatible =
+        acc.provider == ProviderKind::OpenAiCompatible && acc.auth_mode == AuthMode::None;
+    if raw_token.is_empty() && !keyless_compatible {
+        return Err(CorvusError::Config(format!(
+            "La cuenta '{}' ({}) no tiene token o API key configurado. Conéctala en la pestaña Cuentas.",
+            acc.label, acc.id
+        )));
+    }
+    let token = raw_token;
     let use_bearer = acc.auth_mode == AuthMode::OAuthToken;
 
     match acc.provider {
@@ -688,7 +750,7 @@ pub async fn test_account_connection(
     match provider.list_models().await {
         Ok(infos) => {
             let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-            let names: Vec<String> = infos.into_iter().take(24).map(|m| m.name).collect();
+            let names: Vec<String> = infos.into_iter().take(40).map(|m| m.name).collect();
             let count = names.len();
             accounts.write().await.update_models(&acc.id, names.clone());
             Ok(AccountTestResult {
@@ -700,12 +762,46 @@ pub async fn test_account_connection(
             })
         }
         Err(err) => {
+            let err_msg = err.to_string();
+            if acc.provider == ProviderKind::OpenAiCompatible
+                && (err_msg.contains("404") || err_msg.contains("405"))
+            {
+                let ping_req = CompiledLlmRequest {
+                    model: acc.default_model.clone(),
+                    profile: CapabilityProfile::Frontier,
+                    messages: vec![ChatMessage {
+                        role: ChatRole::User,
+                        content: "ping".to_string(),
+                        images: Vec::new(),
+                        tool_call_id: None,
+                        tool_name: None,
+                    }],
+                    tools: Vec::new(),
+                    max_context_tokens: 512,
+                    temperature: Some(0.0),
+                    use_native_tools: false,
+                };
+                if provider.chat(ping_req).await.is_ok() {
+                    let latency_ms =
+                        u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+                    return Ok(AccountTestResult {
+                        account_id: acc.id,
+                        ok: true,
+                        latency_ms,
+                        message: format!(
+                            "Conexión verificada mediante chat con '{}' (/models no expuesto por el servidor)",
+                            acc.default_model
+                        ),
+                        models: acc.models.clone(),
+                    });
+                }
+            }
             let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
             Ok(AccountTestResult {
                 account_id: acc.id,
                 ok: false,
                 latency_ms,
-                message: err.to_string(),
+                message: err_msg,
                 models: Vec::new(),
             })
         }

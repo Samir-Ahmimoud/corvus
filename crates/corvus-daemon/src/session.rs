@@ -3560,4 +3560,150 @@ mod tests {
                 .any(|t| t.name == "write_marker")
         );
     }
+
+    #[tokio::test]
+    async fn accounts_include_opencode_custom_keyless_and_openrouter_model_routing() {
+        let tmp = TempDir::new().unwrap();
+        let db_path = tmp.path().join("data/corvusd.db");
+        let vault_path = tmp.path().join("vault");
+        let mock = Arc::new(SessionMockLlm::new(vec![]));
+        let state = Arc::new(
+            DaemonState::with_vault_and_provider(
+                &db_path,
+                &vault_path,
+                tmp.path().join("corvusd.sock"),
+                "http://127.0.0.1:11434",
+                mock,
+            )
+            .unwrap(),
+        );
+
+        let (accts, clis) = match handle_request(&state, IpcRequest::AccountsList).await {
+            IpcResponse::Ok {
+                payload:
+                    IpcPayload::Accounts {
+                        accounts,
+                        cli_accounts,
+                    },
+            } => (accounts, cli_accounts),
+            other => panic!("esperaba Accounts, obtenido: {other:?}"),
+        };
+        assert!(accts.iter().any(|a| a.id == "opencode"));
+        assert!(clis.iter().any(|c| c.id == "opencode"));
+
+        // Servidor HTTP mock para probar cuenta OpenAI-Compatible sin API key (AuthMode::None) y sin /models (fallback chat ping)
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut buf = vec![0u8; 4096];
+                let n = stream.read(&mut buf).await.unwrap();
+                let req_str = String::from_utf8_lossy(&buf[..n]);
+                if req_str.starts_with("GET ") {
+                    stream
+                        .write_all(
+                            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        )
+                        .await
+                        .unwrap();
+                } else {
+                    let body = serde_json::json!({
+                        "choices": [{
+                            "message": { "role": "assistant", "content": "pong" },
+                            "finish_reason": "stop"
+                        }]
+                    })
+                    .to_string();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    stream.write_all(resp.as_bytes()).await.unwrap();
+                }
+            }
+        });
+
+        let custom_summary = match handle_request(
+            &state,
+            IpcRequest::AccountUpsert {
+                input: Box::new(corvus_core::ProviderAccountInput {
+                    id: "local_vllm".to_string(),
+                    label: "vLLM Local Sin Clave".to_string(),
+                    provider: corvus_core::ProviderKind::OpenAiCompatible,
+                    auth_mode: corvus_core::AuthMode::None,
+                    base_url: format!("http://{addr}/v1"),
+                    default_model: "qwen3-coder".to_string(),
+                    models: vec!["qwen3-coder".to_string()],
+                    secret_token: None,
+                    account_hint: None,
+                    oauth_client_id: None,
+                    set_active: false,
+                }),
+            },
+        )
+        .await
+        {
+            IpcResponse::Ok {
+                payload: IpcPayload::AccountUpdated(acc),
+            } => acc,
+            other => panic!("esperaba AccountUpdated custom, obtenido: {other:?}"),
+        };
+        assert!(custom_summary.connected);
+
+        let test_res = match handle_request(
+            &state,
+            IpcRequest::AccountTest {
+                account_id: "local_vllm".to_string(),
+            },
+        )
+        .await
+        {
+            IpcResponse::Ok {
+                payload: IpcPayload::AccountTested(r),
+            } => r,
+            other => panic!("esperaba AccountTested custom, obtenido: {other:?}"),
+        };
+        assert!(test_res.ok, "Fallo inesperado en AccountTest: {test_res:?}");
+        srv.await.unwrap();
+
+        // Con OpenRouter conectado y activo, modelos con `/` y `:free` deben ir a `openrouter`, no a `anthropic` sin clave ni a `ollama`
+        let _ = handle_request(
+            &state,
+            IpcRequest::AccountUpsert {
+                input: Box::new(corvus_core::ProviderAccountInput {
+                    id: "openrouter".to_string(),
+                    label: "OpenRouter".to_string(),
+                    provider: corvus_core::ProviderKind::OpenAiCompatible,
+                    auth_mode: corvus_core::AuthMode::ApiKey,
+                    base_url: "https://openrouter.ai/api/v1".to_string(),
+                    default_model: "anthropic/claude-sonnet-4".to_string(),
+                    models: vec![
+                        "anthropic/claude-sonnet-4".to_string(),
+                        "deepseek/deepseek-r1:free".to_string(),
+                    ],
+                    secret_token: Some("sk-or-test-key".to_string()),
+                    account_hint: None,
+                    oauth_client_id: None,
+                    set_active: true,
+                }),
+            },
+        )
+        .await;
+
+        assert!(
+            state
+                .accounts
+                .read()
+                .await
+                .is_cloud_target_model("anthropic/claude-sonnet-4")
+        );
+        assert!(
+            state
+                .accounts
+                .read()
+                .await
+                .is_cloud_target_model("deepseek/deepseek-r1:free")
+        );
+    }
 }

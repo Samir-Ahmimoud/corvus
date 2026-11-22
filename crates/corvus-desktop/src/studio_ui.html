@@ -10,6 +10,7 @@
   <style>
     :root,
     [data-theme="OrcaDark"] {
+      color-scheme: dark;
       --bg-canvas: #0b0d12;
       --bg-activity: #090b10;
       --bg-sidebar: #10131b;
@@ -40,6 +41,7 @@
     }
 
     [data-theme="OrcaMidnight"] {
+      color-scheme: dark;
       --bg-canvas: #06080d;
       --bg-activity: #04060a;
       --bg-sidebar: #0b0e17;
@@ -61,6 +63,7 @@
     }
 
     [data-theme="CarbonMono"] {
+      color-scheme: dark;
       --bg-canvas: #101012;
       --bg-activity: #0c0c0e;
       --bg-sidebar: #151518;
@@ -82,6 +85,7 @@
     }
 
     [data-theme="NordicFrost"] {
+      color-scheme: dark;
       --bg-canvas: #191e28;
       --bg-activity: #141820;
       --bg-sidebar: #1e2430;
@@ -103,6 +107,7 @@
     }
 
     [data-theme="PaperLight"] {
+      color-scheme: light;
       --bg-canvas: #f6f8fa;
       --bg-activity: #e8edf4;
       --bg-sidebar: #eef1f6;
@@ -129,6 +134,7 @@
     }
 
     [data-theme="WarmSand"] {
+      color-scheme: light;
       --bg-canvas: #f6f2e9;
       --bg-activity: #e7dfd0;
       --bg-sidebar: #ede6d8;
@@ -846,6 +852,31 @@
       transition: border-color var(--transition);
     }
     .input:focus, .select:focus, .textarea:focus { border-color: var(--accent); }
+    .select {
+      -webkit-appearance: none;
+      appearance: none;
+      background-color: var(--bg-input);
+      color: var(--text-primary);
+      padding-right: 28px;
+      cursor: pointer;
+      background-image:
+        linear-gradient(45deg, transparent 50%, var(--text-secondary) 50%),
+        linear-gradient(135deg, var(--text-secondary) 50%, transparent 50%);
+      background-position:
+        calc(100% - 14px) 52%,
+        calc(100% - 9px) 52%;
+      background-size: 5px 5px, 5px 5px;
+      background-repeat: no-repeat;
+    }
+    .select option {
+      background-color: var(--bg-surface);
+      color: var(--text-primary);
+    }
+    .select optgroup {
+      background-color: var(--bg-sidebar);
+      color: var(--text-secondary);
+      font-weight: 600;
+    }
 
     .grid-2 {
       display: grid;
@@ -2321,7 +2352,12 @@
         }
         if (!res.ok) {
           const errText = await res.text();
-          throw new Error(errText || `HTTP ${res.status}`);
+          let cleanErr = errText;
+          try {
+            const parsed = JSON.parse(errText);
+            if (parsed && typeof parsed.error === 'string' && parsed.error) cleanErr = parsed.error;
+          } catch (_) {}
+          throw new Error(cleanErr || `HTTP ${res.status}`);
         }
         return res.json();
       },
@@ -3544,7 +3580,7 @@
           }).join('');
           if (opts) groups.push(`<optgroup label="${this.escapeAttr(a.label)}">${opts}</optgroup>`);
         }
-        const clis = (this.state.cliAccounts || []).filter(c => c.installed && ['claude', 'codex', 'gemini'].includes(c.id));
+        const clis = (this.state.cliAccounts || []).filter(c => c.installed && ['claude', 'codex', 'gemini', 'opencode'].includes(c.id));
         if (clis.length) {
           const cliOpts = clis.map(c => {
             const val = `cli:${c.id}`;
@@ -4707,17 +4743,96 @@ depends_on = []</textarea>
       },
 
       newCustomAccountForm() {
+        this.applyAccountPreset('custom');
+      },
+
+      applyAccountPreset(preset) {
+        const existingCustom = (this.state.accounts || []).filter(a => String(a.id || '').startsWith('custom_')).length;
+        const customId = `custom_${existingCustom + 1}`;
+        const presets = {
+          opencode: {
+            id: 'opencode',
+            label: 'OpenCode Zen',
+            provider: 'openai_compatible',
+            auth_mode: 'api_key',
+            base_url: 'https://opencode.ai/zen/v1',
+            default_model: 'claude-sonnet-4-5',
+            modelsText: 'claude-sonnet-4-5, gpt-5.1-codex, gemini-2.5-pro, big-pickle',
+            account_hint: 'API OpenCode Zen (compatible OpenAI)'
+          },
+          openrouter: {
+            id: 'openrouter',
+            label: 'OpenRouter',
+            provider: 'openai_compatible',
+            auth_mode: 'api_key',
+            base_url: 'https://openrouter.ai/api/v1',
+            default_model: 'anthropic/claude-sonnet-4',
+            modelsText: 'anthropic/claude-sonnet-4, openai/gpt-4o, deepseek/deepseek-r1:free',
+            account_hint: 'Router multi-modelo'
+          },
+          deepseek: {
+            id: 'deepseek',
+            label: 'DeepSeek',
+            provider: 'openai_compatible',
+            auth_mode: 'api_key',
+            base_url: 'https://api.deepseek.com/v1',
+            default_model: 'deepseek-chat',
+            modelsText: 'deepseek-chat, deepseek-reasoner',
+            account_hint: 'API DeepSeek'
+          },
+          groq: {
+            id: 'groq',
+            label: 'Groq',
+            provider: 'openai_compatible',
+            auth_mode: 'api_key',
+            base_url: 'https://api.groq.com/openai/v1',
+            default_model: 'llama-3.3-70b-versatile',
+            modelsText: 'llama-3.3-70b-versatile, deepseek-r1-distill-llama-70b',
+            account_hint: 'Inferencia rápida Groq'
+          },
+          xai: {
+            id: 'xai',
+            label: 'xAI (Grok)',
+            provider: 'openai_compatible',
+            auth_mode: 'api_key',
+            base_url: 'https://api.x.ai/v1',
+            default_model: 'grok-3',
+            modelsText: 'grok-3, grok-3-mini',
+            account_hint: 'API xAI Grok'
+          },
+          local_vllm: {
+            id: 'local_vllm',
+            label: 'LM Studio / vLLM Local',
+            provider: 'openai_compatible',
+            auth_mode: 'none',
+            base_url: 'http://127.0.0.1:1234/v1',
+            default_model: 'local-model',
+            modelsText: 'local-model',
+            account_hint: 'Servidor OpenAI-compatible sin API key'
+          },
+          custom: {
+            id: customId,
+            label: `Cuenta Custom ${existingCustom + 1}`,
+            provider: 'openai_compatible',
+            auth_mode: 'api_key',
+            base_url: 'https://api.openai.com/v1',
+            default_model: 'gpt-4o',
+            modelsText: 'gpt-4o, claude-sonnet-4-5',
+            account_hint: 'Endpoint personalizado'
+          }
+        };
+        const p = presets[preset] || presets.custom;
         this.state.selectedAccountId = '';
         this.state.accountForm = {
-          id: 'openrouter',
-          label: 'OpenRouter / Custom',
-          provider: 'openai_compatible',
-          auth_mode: 'api_key',
-          base_url: 'https://openrouter.ai/api/v1',
-          default_model: 'openai/gpt-4o',
-          modelsText: 'openai/gpt-4o, anthropic/claude-sonnet-4-5, google/gemini-2.5-pro',
+          id: p.id,
+          label: p.label,
+          provider: p.provider,
+          auth_mode: p.auth_mode,
+          base_url: p.base_url,
+          default_model: p.default_model,
+          modelsText: p.modelsText,
           secret_token: '',
-          account_hint: '',
+          account_hint: p.account_hint || '',
           oauth_client_id: '',
           set_active: true
         };
@@ -4750,10 +4865,22 @@ depends_on = []</textarea>
           });
           this.state.accountForm.secret_token = '';
           this.state.selectedAccountId = saved.id;
+          if (saved.is_active) {
+            for (const c of Object.values(this.chats || {})) c.model = '';
+          }
           this.toast(`Cuenta "${saved.label}" guardada en permisos 0o600`, 'success');
           await this.refreshState(true);
+          return saved;
         } catch (err) {
           this.toast(`Error guardando cuenta: ${err.message}`, 'danger');
+          return null;
+        }
+      },
+
+      async saveAndTestAccountForm() {
+        const saved = await this.saveAccountForm();
+        if (saved && saved.id) {
+          await this.testAccount(saved.id);
         }
       },
 
@@ -4763,6 +4890,9 @@ depends_on = []</textarea>
             method: 'POST',
             body: JSON.stringify({ account_id: accountId })
           });
+          for (const c of Object.values(this.chats || {})) {
+            c.model = '';
+          }
           this.toast(`Cuenta activa: ${acc.label} (${acc.default_model})`, 'success');
           await this.refreshState(true);
         } catch (err) {
@@ -4882,14 +5012,20 @@ depends_on = []</textarea>
         vp.innerHTML = `
           <div class="card">
             <div class="card-header">
-              <div class="card-title">${ICONS.accounts}<span>Cuentas & Modelos LLM (Tokens API, OAuth PKCE y CLI Oficiales)</span></div>
-              <div style="display:flex;gap:6px">
+              <div class="card-title">${ICONS.accounts}<span>Cuentas & Modelos LLM (Tokens API, OpenCode, OAuth PKCE y CLI Oficiales)</span></div>
+              <div style="display:flex;gap:5px;flex-wrap:wrap">
                 <button class="btn sm" data-act="acct-refresh">Actualizar</button>
-                <button class="btn sm primary" data-act="acct-new">+ Proveedor Compatible</button>
+                <button class="btn sm" data-act="acct-preset" data-preset="opencode">+ OpenCode Zen</button>
+                <button class="btn sm" data-act="acct-preset" data-preset="openrouter">+ OpenRouter</button>
+                <button class="btn sm" data-act="acct-preset" data-preset="deepseek">+ DeepSeek</button>
+                <button class="btn sm" data-act="acct-preset" data-preset="groq">+ Groq</button>
+                <button class="btn sm" data-act="acct-preset" data-preset="xai">+ xAI Grok</button>
+                <button class="btn sm" data-act="acct-preset" data-preset="local_vllm">+ Local sin clave</button>
+                <button class="btn sm primary" data-act="acct-new">+ Cuenta Custom</button>
               </div>
             </div>
             <p style="font-size:0.82rem;color:var(--text-secondary)">
-              Conecta tus cuentas de OpenAI, Anthropic Claude, Google Gemini u OpenRouter mediante API Key / Token OAuth (almacenado en local <code>0o600</code> y nunca reenviado a la UI), o reutiliza tus sesiones de Claude Code, Codex y Gemini CLI.
+              Conecta OpenAI, Anthropic Claude (incluyendo tokens OAuth <code>sk-ant-oat…</code>), Google Gemini, <strong>OpenCode Zen</strong>, OpenRouter, LM Studio/vLLM o cualquier endpoint OpenAI-compatible personalizado. Almacenamiento local cifrado en permisos <code>0o600</code>.
             </p>
           </div>
 
@@ -4972,9 +5108,9 @@ depends_on = []</textarea>
                 <label style="flex-direction:row;align-items:center;gap:6px;font-size:0.82rem">
                   <input type="checkbox" data-change="acct-setactive" ${f.set_active ? 'checked' : ''} /> Activar para nuevos chats
                 </label>
-                <div style="display:flex;gap:6px">
+                <div style="display:flex;gap:6px;flex-wrap:wrap">
                   <button class="btn primary sm" data-act="acct-save">Guardar Cuenta</button>
-                  <button class="btn sm" data-act="acct-test" data-id="${this.escapeAttr(f.id)}">Probar Conexión</button>
+                  <button class="btn sm" data-act="acct-save-test">Guardar y Probar Conexión</button>
                 </div>
               </div>
             </div>
@@ -4989,14 +5125,24 @@ depends_on = []</textarea>
                 </div>
               </div>
               <div style="display:flex;flex-direction:column;gap:7px">
+                <div style="font-size:0.76rem;color:var(--text-secondary)">
+                  Usa tu OAuth Client ID con Redirect URI: <code class="mono">${this.escape(window.location.origin)}/oauth/callback</code>. Si usas una API key o token <code>sk-ant-oat…</code>, guárdalo en el panel izquierdo.
+                </div>
                 <div class="grid-2">
+                  <label>Proveedor OAuth
+                    <select class="select" data-change="oauth-provider">
+                      <option value="google" ${o.provider==='gemini'?'selected':''}>Google Gemini OAuth</option>
+                      <option value="openai" ${o.provider==='openai'?'selected':''}>OpenAI OAuth</option>
+                      <option value="anthropic" ${o.provider==='anthropic'?'selected':''}>Anthropic OAuth</option>
+                    </select>
+                  </label>
                   <label>Cuenta destino
                     <input class="input mono" data-input="oauth-acct" value="${this.escapeAttr(o.account_id)}" />
                   </label>
-                  <label>Client ID
-                    <input class="input mono" data-input="oauth-client" value="${this.escapeAttr(o.client_id)}" placeholder="Tu OAuth Client ID" />
-                  </label>
                 </div>
+                <label>Client ID
+                  <input class="input mono" data-input="oauth-client" value="${this.escapeAttr(o.client_id)}" placeholder="Tu OAuth Client ID" />
+                </label>
                 <label>Authorize URL
                   <input class="input mono" data-input="oauth-authurl" value="${this.escapeAttr(o.authorize_url)}" />
                 </label>
@@ -5018,7 +5164,7 @@ depends_on = []</textarea>
 
           <div class="card">
             <div class="card-header">
-              <div class="card-title">Cuentas CLI Oficiales Detectadas (Claude Code / Codex / Gemini CLI / gcloud ADC)</div>
+              <div class="card-title">Cuentas CLI Oficiales Detectadas (Claude Code / Codex / Gemini CLI / OpenCode / gcloud)</div>
               <button class="btn sm" data-act="acct-refresh">Re-detectar</button>
             </div>
             <div class="accounts-grid" style="margin-bottom:0">
@@ -5034,7 +5180,7 @@ depends_on = []</textarea>
                   <div class="mono" style="font-size:0.72rem;color:var(--text-muted)">Login: <code>${this.escape(c.login_command)}</code></div>
                   <div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:auto">
                     ${c.installed ? `<button class="btn sm" data-act="acct-cli-login" data-id="${this.escapeAttr(c.id)}">Iniciar sesión CLI</button>` : ''}
-                    ${c.installed && ['claude','codex','gemini'].includes(c.id) ? `<button class="btn sm primary" data-act="acct-cli-use" data-id="${this.escapeAttr(c.id)}">Usar en Chat</button>` : ''}
+                    ${c.installed && ['claude','codex','gemini','opencode'].includes(c.id) ? `<button class="btn sm primary" data-act="acct-cli-use" data-id="${this.escapeAttr(c.id)}">Usar en Chat</button>` : ''}
                   </div>
                 </div>
               `).join('')}
@@ -5934,7 +6080,9 @@ Arrastrar tab  Suelta cualquier pestaña en el otro panel para combinar vistas</
           case 'open-extensions-tab': this.openSingleton('Extensions', 'Tools & MCPs'); break;
           case 'acct-select': this.selectAccountIntoForm(d.id); break;
           case 'acct-new': this.newCustomAccountForm(); break;
+          case 'acct-preset': this.applyAccountPreset(d.preset); break;
           case 'acct-save': this.saveAccountForm(); break;
+          case 'acct-save-test': this.saveAndTestAccountForm(); break;
           case 'acct-activate': this.activateAccount(d.id); break;
           case 'acct-test': this.testAccount(d.id); break;
           case 'acct-delete': this.deleteAccount(d.id); break;
@@ -6158,6 +6306,7 @@ Arrastrar tab  Suelta cualquier pestaña en el otro panel para combinar vistas</
           }
           else if (kind === 'acct-authmode') { this.state.accountForm.auth_mode = el.value; }
           else if (kind === 'acct-setactive') { this.state.accountForm.set_active = el.checked; }
+          else if (kind === 'oauth-provider') { this.applyOAuthPreset(el.value); }
           else if (kind === 'ext-mcp-transport') { this.state.extMcpForm.transportType = el.value; this.renderPanes(); }
           else if (kind === 'ext-tool-kind') { this.state.extToolForm.kindType = el.value; this.renderPanes(); }
           else if (kind === 'ext-tool-method') { this.state.extToolForm.method = el.value; }

@@ -1428,4 +1428,113 @@ Texto intermedio
         assert_eq!(gem_res.tool_calls[0].name, "list_files");
         gem_srv.await.unwrap();
     }
+
+    #[tokio::test]
+    async fn cloud_providers_normalize_urls_oauth_headers_and_models_shapes() {
+        // 1. OpenAI Compatible: /chat/completions stripped, {"models":[...]} parsed, keyless allowed
+        let local_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let local_addr = local_listener.local_addr().unwrap();
+        let local_srv = tokio::spawn(async move {
+            let (mut stream, _) = local_listener.accept().await.unwrap();
+            let raw = read_http_request(&mut stream).await;
+            assert!(raw.starts_with("GET /v1/models"));
+            assert!(!raw.to_ascii_lowercase().contains("authorization:"));
+            let body =
+                json!({ "models": ["local-coder", { "name": "qwen2.5-coder" }] }).to_string();
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(resp.as_bytes()).await.unwrap();
+        });
+        let local_prov = OpenAiCompatProvider::new(
+            format!("http://{local_addr}/v1/chat/completions"),
+            "",
+            "local_vllm",
+        );
+        let listed = local_prov.list_models().await.unwrap();
+        assert_eq!(listed[0].name, "local-coder");
+        assert_eq!(listed[1].name, "qwen2.5-coder");
+        local_srv.await.unwrap();
+
+        // 2. Bare endpoint omitting /v1 falls back to /v1/models on 404
+        let bare_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let bare_addr = bare_listener.local_addr().unwrap();
+        let bare_srv = tokio::spawn(async move {
+            let (mut s1, _) = bare_listener.accept().await.unwrap();
+            let r1 = read_http_request(&mut s1).await;
+            assert!(r1.starts_with("GET /models"));
+            s1.write_all(
+                b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            )
+            .await
+            .unwrap();
+
+            let (mut s2, _) = bare_listener.accept().await.unwrap();
+            let r2 = read_http_request(&mut s2).await;
+            assert!(r2.starts_with("GET /v1/models"));
+            let body = json!([{ "id": "fallback-model" }]).to_string();
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            s2.write_all(resp.as_bytes()).await.unwrap();
+        });
+        let bare_prov =
+            OpenAiCompatProvider::new(format!("http://{bare_addr}"), "sk-test", "custom");
+        let bare_models = bare_prov.list_models().await.unwrap();
+        assert_eq!(bare_models[0].name, "fallback-model");
+        bare_srv.await.unwrap();
+
+        // 3. Anthropic sk-ant-oat token automatically switches to Bearer + anthropic-beta
+        let ant_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let ant_addr = ant_listener.local_addr().unwrap();
+        let ant_srv = tokio::spawn(async move {
+            let (mut stream, _) = ant_listener.accept().await.unwrap();
+            let raw = read_http_request(&mut stream).await;
+            let low = raw.to_ascii_lowercase();
+            assert!(low.contains("authorization: bearer sk-ant-oat01-demo"));
+            assert!(low.contains("anthropic-beta: oauth-2025-04-20"));
+            assert!(raw.starts_with("GET /v1/models"));
+            let body = json!({ "data": [{ "id": "claude-sonnet-4-5" }] }).to_string();
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(resp.as_bytes()).await.unwrap();
+        });
+        let ant_oat =
+            AnthropicProvider::new(format!("http://{ant_addr}/v1"), "sk-ant-oat01-demo", false);
+        assert_eq!(
+            ant_oat.list_models().await.unwrap()[0].name,
+            "claude-sonnet-4-5"
+        );
+        ant_srv.await.unwrap();
+
+        // 4. Gemini strips /v1beta suffix and orders gemini-* before embedding models
+        let gem_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let gem_addr = gem_listener.local_addr().unwrap();
+        let gem_srv = tokio::spawn(async move {
+            let (mut stream, _) = gem_listener.accept().await.unwrap();
+            let raw = read_http_request(&mut stream).await;
+            assert!(raw.starts_with("GET /v1beta/models"));
+            let body = json!({
+                "models": [
+                    { "name": "models/embedding-001" },
+                    { "name": "models/gemini-2.5-flash" }
+                ]
+            })
+            .to_string();
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(resp.as_bytes()).await.unwrap();
+        });
+        let gem = GeminiProvider::new(format!("http://{gem_addr}/v1beta"), "AIzaTest", false);
+        let gem_models = gem.list_models().await.unwrap();
+        assert_eq!(gem_models[0].name, "gemini-2.5-flash");
+        assert_eq!(gem_models[1].name, "embedding-001");
+        gem_srv.await.unwrap();
+    }
 }

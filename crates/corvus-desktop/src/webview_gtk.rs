@@ -177,6 +177,8 @@ mod linux {
         unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char);
     type FnWebkitWebViewSetBackgroundColor = unsafe extern "C" fn(*mut c_void, *const GdkRgba);
     type FnWebkitPermissionRequestAllow = unsafe extern "C" fn(*mut c_void);
+    type FnGtkSettingsGetDefault = unsafe extern "C" fn() -> *mut c_void;
+    type FnGObjectSet = unsafe extern "C" fn(*mut c_void, *const c_char, ...);
 
     struct LoadedLibs {
         handles: Vec<*mut c_void>,
@@ -262,6 +264,8 @@ mod linux {
             Option<FnWebkitSettingsUserAgentDetails>,
         webkit_web_view_set_background_color: Option<FnWebkitWebViewSetBackgroundColor>,
         webkit_permission_request_allow: FnWebkitPermissionRequestAllow,
+        gtk_settings_get_default: Option<FnGtkSettingsGetDefault>,
+        g_object_set: Option<FnGObjectSet>,
     }
 
     // SAFETY: Todos los campos son handles inmutables cargados con `RTLD_NODELETE` y punteros de función C globales.
@@ -331,6 +335,9 @@ mod linux {
                 > = libs.sym(3, "webkit_web_view_set_background_color").ok();
                 let webkit_permission_request_allow: FnWebkitPermissionRequestAllow =
                     libs.sym(3, "webkit_permission_request_allow")?;
+                let gtk_settings_get_default: Option<FnGtkSettingsGetDefault> =
+                    libs.sym(2, "gtk_settings_get_default").ok();
+                let g_object_set: Option<FnGObjectSet> = libs.sym(1, "g_object_set").ok();
 
                 Ok(Self {
                     _libs: libs,
@@ -359,6 +366,8 @@ mod linux {
                     webkit_settings_set_user_agent_with_application_details,
                     webkit_web_view_set_background_color,
                     webkit_permission_request_allow,
+                    gtk_settings_get_default,
+                    g_object_set,
                 })
             }
         }
@@ -549,6 +558,19 @@ mod linux {
 
             if (api.gtk_init_check)(ptr::null_mut(), ptr::null_mut()) == 0 {
                 bail!("gtk_init_check falló al inicializar el servidor gráfico");
+            }
+            if let (Some(get_settings), Some(g_set)) =
+                (api.gtk_settings_get_default, api.g_object_set)
+            {
+                let gtk_settings = get_settings();
+                if !gtk_settings.is_null() {
+                    g_set(
+                        gtk_settings,
+                        c"gtk-application-prefer-dark-theme".as_ptr(),
+                        1 as c_int,
+                        ptr::null::<c_void>(),
+                    );
+                }
             }
 
             let window = (api.gtk_window_new)(0); // GTK_WINDOW_TOPLEVEL

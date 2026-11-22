@@ -3402,6 +3402,7 @@ fn handle_api_accounts_cli_login(
         "claude" => ("claude", &["setup-token"], "claude setup-token"),
         "codex" => ("codex", &["login"], "codex login"),
         "gemini" => ("gemini", &[], "gemini"),
+        "opencode" => ("opencode", &["auth", "login"], "opencode auth login"),
         "gcloud" => (
             "gcloud",
             &["auth", "application-default", "login"],
@@ -4305,6 +4306,12 @@ mod tests {
             "Extensions",
             "/api/accounts",
             "/api/extensions",
+            "color-scheme: dark",
+            "appearance: none",
+            ".select option",
+            "opencode",
+            "acct-save-test",
+            "acct-preset",
         ] {
             assert!(
                 STUDIO_HTML.contains(marker),

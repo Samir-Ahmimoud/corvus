@@ -121,12 +121,44 @@ impl OpenAiCompatProvider {
         api_key: impl Into<String>,
         provider_id: impl Into<String>,
     ) -> Self {
+        let mut url = base_url.into().trim().trim_end_matches('/').to_string();
+        for suffix in ["/chat/completions", "/models"] {
+            if let Some(stripped) = url.strip_suffix(suffix) {
+                url = stripped.trim_end_matches('/').to_string();
+            }
+        }
+        if matches!(
+            url.as_str(),
+            "https://api.openai.com"
+                | "https://api.deepseek.com"
+                | "https://api.x.ai"
+                | "https://openrouter.ai/api"
+                | "https://opencode.ai/zen"
+                | "https://api.groq.com/openai"
+                | "http://127.0.0.1:1234"
+                | "http://localhost:1234"
+        ) {
+            url.push_str("/v1");
+        }
         Self {
-            base_url: base_url.into().trim_end_matches('/').to_string(),
+            base_url: url,
             api_key: api_key.into(),
             provider_id: provider_id.into(),
             client: build_http_client(),
         }
+    }
+
+    fn apply_headers(&self, builder: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        let mut builder = builder.header("Accept", "application/json");
+        if !self.api_key.trim().is_empty() {
+            builder = builder.bearer_auth(self.api_key.trim());
+        }
+        if self.base_url.contains("openrouter.ai") {
+            builder = builder
+                .header("HTTP-Referer", "https://corvus.local")
+                .header("X-Title", "Corvus ADE");
+        }
+        builder
     }
 
     fn build_openai_messages(req: &CompiledLlmRequest, inject_compact_tools: bool) -> Vec<Value> {
@@ -191,17 +223,17 @@ impl LlmProvider for OpenAiCompatProvider {
             payload.insert("tools".to_string(), Value::Array(tools));
         }
 
-        let mut builder = self.client.post(&url).json(&Value::Object(payload));
-        if !self.api_key.trim().is_empty() {
-            builder = builder.bearer_auth(self.api_key.trim());
-        }
-
-        let resp = builder.send().await.map_err(|e| {
-            CorvusError::Llm(format!(
-                "Error HTTP conectando con {} ({url}): {e}",
-                self.provider_id
-            ))
-        })?;
+        let resp = self
+            .apply_headers(self.client.post(&url))
+            .json(&Value::Object(payload))
+            .send()
+            .await
+            .map_err(|e| {
+                CorvusError::Llm(format!(
+                    "Error HTTP conectando con {} ({url}): {e}",
+                    self.provider_id
+                ))
+            })?;
         let status = resp.status();
         let body = resp.text().await.unwrap_or_default();
         if !status.is_success() {
@@ -316,19 +348,38 @@ impl LlmProvider for OpenAiCompatProvider {
     }
 
     async fn list_models(&self) -> Result<Vec<ModelInfo>> {
-        let url = format!("{}/models", self.base_url);
-        let mut builder = self.client.get(&url);
-        if !self.api_key.trim().is_empty() {
-            builder = builder.bearer_auth(self.api_key.trim());
+        let primary_url = format!("{}/models", self.base_url);
+        let mut resp = self
+            .apply_headers(self.client.get(&primary_url))
+            .send()
+            .await
+            .map_err(|e| {
+                CorvusError::Llm(format!(
+                    "No se pudo consultar modelos en {} ({primary_url}): {e}",
+                    self.provider_id
+                ))
+            })?;
+        if resp.status() == StatusCode::NOT_FOUND
+            && !self.base_url.contains("/v1")
+            && !self.base_url.contains("/v2")
+        {
+            let fallback_url = format!("{}/v1/models", self.base_url);
+            if let Ok(alt) = self
+                .apply_headers(self.client.get(&fallback_url))
+                .send()
+                .await
+            {
+                resp = alt;
+            }
         }
-        let resp = builder.send().await.map_err(|e| {
-            CorvusError::Llm(format!(
-                "No se pudo consultar modelos en {} ({url}): {e}",
-                self.provider_id
-            ))
-        })?;
         let status = resp.status();
         let body = resp.text().await.unwrap_or_default();
+        if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
+            return Err(CorvusError::Llm(format!(
+                "Credenciales rechazadas por {} (HTTP {status}): {body}",
+                self.provider_id
+            )));
+        }
         if !status.is_success() {
             return Err(CorvusError::Llm(format!(
                 "{} respondió HTTP {status} en /models: {body}",
@@ -341,20 +392,30 @@ impl LlmProvider for OpenAiCompatProvider {
                 self.provider_id
             ))
         })?;
+        let items: Vec<Value> = if let Some(arr) = parsed.get("data").and_then(Value::as_array) {
+            arr.clone()
+        } else if let Some(arr) = parsed.get("models").and_then(Value::as_array) {
+            arr.clone()
+        } else if let Some(arr) = parsed.as_array() {
+            arr.clone()
+        } else {
+            Vec::new()
+        };
         let mut models = Vec::new();
-        if let Some(arr) = parsed.get("data").and_then(Value::as_array) {
-            for item in arr {
-                if let Some(id) = item.get("id").and_then(Value::as_str) {
-                    models.push(ModelInfo {
-                        name: id.to_string(),
-                        size_bytes: None,
-                        parameter_size: None,
-                        context_length: Some(
-                            CapabilityProfile::Frontier.effective_context_tokens(),
-                        ),
-                        suggested_profile: CapabilityProfile::Frontier,
-                    });
-                }
+        for item in items {
+            let model_name = item
+                .get("id")
+                .or_else(|| item.get("name"))
+                .and_then(Value::as_str)
+                .or_else(|| item.as_str());
+            if let Some(id) = model_name.map(str::trim).filter(|s| !s.is_empty()) {
+                models.push(ModelInfo {
+                    name: id.to_string(),
+                    size_bytes: None,
+                    parameter_size: None,
+                    context_length: Some(CapabilityProfile::Frontier.effective_context_tokens()),
+                    suggested_profile: CapabilityProfile::Frontier,
+                });
             }
         }
         Ok(models)
@@ -388,11 +449,17 @@ impl AnthropicProvider {
     }
 
     fn apply_auth(&self, builder: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
-        let builder = builder.header("anthropic-version", "2023-06-01");
-        if self.use_bearer {
-            builder.bearer_auth(self.token.trim())
+        let trimmed = self.token.trim();
+        let effective_bearer = self.use_bearer || trimmed.starts_with("sk-ant-oat");
+        let builder = builder
+            .header("Accept", "application/json")
+            .header("anthropic-version", "2023-06-01");
+        if effective_bearer {
+            builder
+                .bearer_auth(trimmed)
+                .header("anthropic-beta", "oauth-2025-04-20")
         } else {
-            builder.header("x-api-key", self.token.trim())
+            builder.header("x-api-key", trimmed)
         }
     }
 }
@@ -666,11 +733,12 @@ pub struct GeminiProvider {
 impl GeminiProvider {
     #[must_use]
     pub fn new(base_url: impl Into<String>, token: impl Into<String>, use_bearer: bool) -> Self {
-        let trimmed = base_url.into().trim_end_matches('/').to_string();
-        let normalized = trimmed
-            .strip_suffix("/v1beta")
-            .unwrap_or(&trimmed)
-            .to_string();
+        let mut normalized = base_url.into().trim().trim_end_matches('/').to_string();
+        for suffix in ["/models", "/v1beta", "/v1"] {
+            if let Some(stripped) = normalized.strip_suffix(suffix) {
+                normalized = stripped.trim_end_matches('/').to_string();
+            }
+        }
         Self {
             base_url: normalized,
             token: token.into(),
@@ -932,6 +1000,7 @@ impl LlmProvider for GeminiProvider {
                 }
             }
         }
+        models.sort_by_key(|m| !m.name.starts_with("gemini"));
         Ok(models)
     }
 
