@@ -318,7 +318,7 @@ fn strip_tag_blocks(
     out
 }
 
-fn extract_inline_thinking(raw_content: &str) -> (String, Option<String>) {
+pub(crate) fn extract_inline_thinking(raw_content: &str) -> (String, Option<String>) {
     let mut thoughts = Vec::new();
     let stage1 = strip_tag_blocks(raw_content, "<think>", "</think>", &mut thoughts);
     let stage2 = strip_tag_blocks(&stage1, "<thought>", "</thought>", &mut thoughts);
@@ -335,7 +335,7 @@ fn extract_inline_thinking(raw_content: &str) -> (String, Option<String>) {
     (cleaned, combined)
 }
 
-fn strip_channel_markers(raw: &str) -> String {
+pub(crate) fn strip_channel_markers(raw: &str) -> String {
     if !raw.contains("<|") && !raw.contains("<channel|>") {
         return raw.to_string();
     }

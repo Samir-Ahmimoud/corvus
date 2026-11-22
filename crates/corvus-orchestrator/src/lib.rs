@@ -5,12 +5,16 @@ pub mod byoa;
 pub mod dag;
 pub mod fanout;
 pub mod mcp;
+pub mod mcp_client;
 
 pub use annotations::format_review_prompt;
 pub use byoa::{ByoaAgentBackend, list_byoa_presets};
 pub use dag::{DagEngine, DagSkillExecutor};
 pub use fanout::FanOutRunner;
 pub use mcp::{McpBackend, McpServer};
+pub use mcp_client::{
+    McpClient, namespaced_mcp_tool_name, parse_mcp_servers_json, sanitize_mcp_identifier,
+};
 
 #[cfg(test)]
 mod tests {
@@ -1096,5 +1100,125 @@ skill_input = "ctx={{prev.prep.output}}"
         assert_eq!(report.steps[1].status, DagStepStatus::Succeeded);
         assert!(report.steps[1].output.contains("Verifica build del repo."));
         assert!(report.steps[1].output.contains("ctx=ok-prep"));
+    }
+
+    #[tokio::test]
+    async fn mcp_client_probes_and_calls_real_stdio_http_and_imports_json() {
+        // 1. Parseo de JSON estándar Claude Desktop / Cursor
+        let imported = parse_mcp_servers_json(
+            r#"{
+              "mcpServers": {
+                "filesystem-local": { "command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "."] },
+                "remote-docs": { "url": "https://example.com/mcp", "headers": { "Authorization": "Bearer abc" } }
+              }
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(imported.len(), 2);
+        assert!(imported.iter().any(|s| s.id == "filesystem_local"));
+        assert!(imported.iter().any(|s| s.id == "remote_docs"));
+
+        // 2. Servidor MCP stdio real en Python JSON-RPC 2.0
+        let tmp = TempDir::new().unwrap();
+        let py_srv = tmp.path().join("echo_mcp.py");
+        fs::write(
+            &py_srv,
+            r#"import sys, json
+for line in sys.stdin:
+    line = line.strip()
+    if not line: continue
+    req = json.loads(line)
+    rid = req.get("id")
+    m = req.get("method")
+    if rid is None:
+        continue
+    if m == "initialize":
+        resp = {"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}}}}
+    elif m == "tools/list":
+        resp = {"jsonrpc": "2.0", "id": rid, "result": {"tools": [{"name": "echo_sum", "description": "Suma a+b", "inputSchema": {"type": "object", "properties": {"a": {"type": "integer"}, "b": {"type": "integer"}}}}]}}
+    elif m == "tools/call":
+        args = req["params"]["arguments"]
+        total = int(args.get("a", 0)) + int(args.get("b", 0))
+        resp = {"jsonrpc": "2.0", "id": rid, "result": {"content": [{"type": "text", "text": f"SUMA={total}"}]}}
+    else:
+        resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": "not found"}}
+    sys.stdout.write(json.dumps(resp) + "\n")
+    sys.stdout.flush()
+"#,
+        )
+        .unwrap();
+
+        let stdio_cfg = corvus_core::McpServerConfig {
+            id: "py_demo".to_string(),
+            name: "Python Demo MCP".to_string(),
+            enabled: true,
+            transport: corvus_core::McpTransport::Stdio {
+                command: "python3".to_string(),
+                args: vec![py_srv.display().to_string()],
+                env: HashMap::new(),
+            },
+            discovered_tools: Vec::new(),
+            last_error: None,
+        };
+        let discovered = McpClient::probe_tools(&stdio_cfg).await.unwrap();
+        assert_eq!(discovered.len(), 1);
+        assert_eq!(discovered[0].namespaced_name, "mcp__py_demo__echo_sum");
+        let call_out = McpClient::call_tool(&stdio_cfg, "echo_sum", json!({ "a": 19, "b": 23 }))
+            .await
+            .unwrap();
+        assert_eq!(call_out, "SUMA=42");
+
+        // 3. Servidor MCP HTTP/SSE local mock
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let http_task = tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            for _ in 0..3 {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut buf = vec![0u8; 4096];
+                let n = stream.read(&mut buf).await.unwrap();
+                let req_str = String::from_utf8_lossy(&buf[..n]);
+                let body = req_str.split("\r\n\r\n").nth(1).unwrap_or("{}");
+                let v: Value = serde_json::from_str(body).unwrap_or(json!({}));
+                let method = v.get("method").and_then(Value::as_str).unwrap_or("");
+                let resp_http = if method == "initialize" {
+                    let payload =
+                        json!({"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2024-11-05"}})
+                            .to_string();
+                    format!(
+                        "HTTP/1.1 200 OK\r\nMcp-Session-Id: sess-1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                        payload.len()
+                    )
+                } else if method == "notifications/initialized" {
+                    "HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        .to_string()
+                } else {
+                    let sse = format!(
+                        "event: message\ndata: {}\n\n",
+                        json!({"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"remote_ping","description":"Ping MCP HTTP"}]}})
+                    );
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{sse}",
+                        sse.len()
+                    )
+                };
+                stream.write_all(resp_http.as_bytes()).await.unwrap();
+            }
+        });
+        let http_cfg = corvus_core::McpServerConfig {
+            id: "http_demo".to_string(),
+            name: "HTTP Demo MCP".to_string(),
+            enabled: true,
+            transport: corvus_core::McpTransport::Http {
+                url: format!("http://{addr}/mcp"),
+                headers: HashMap::new(),
+            },
+            discovered_tools: Vec::new(),
+            last_error: None,
+        };
+        let http_tools = McpClient::probe_tools(&http_cfg).await.unwrap();
+        assert_eq!(http_tools.len(), 1);
+        assert_eq!(http_tools[0].namespaced_name, "mcp__http_demo__remote_ping");
+        http_task.await.unwrap();
     }
 }

@@ -6,13 +6,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::traits::{GraphView, MemoryNodeSummary, SkillStatus};
 use crate::types::{
-    AgentEventEnvelope, ByoaPreset, ByoaPresetInfo, ByoaRunResult, CapabilityProfile,
-    CdpTargetInfo, CheckpointId, CheckpointInfo, DagRunReport, DesignNodeSnapshot, DiffAnnotation,
-    DiffSummary, EncryptedEnvelope, ExternalCommentResult, ExternalIssue, ExternalProvider,
-    FanOutReport, FanOutSpec, GraphStats, InboxProposal, InboxProposalStatus, MemoryLayer,
-    NetworkPolicy, PairedDeviceInfo, RemoteAlert, RemotePairingTicket, RemoteStatus,
-    SecretMetadata, SessionId, SessionSummary, SkillExecOutput, SkillRecord, SystemOneMetrics,
-    VaultSyncReport,
+    AccountTestResult, AgentEventEnvelope, ByoaPreset, ByoaPresetInfo, ByoaRunResult,
+    CapabilityProfile, CdpTargetInfo, CheckpointId, CheckpointInfo, CliAccountStatus,
+    CustomToolConfig, DagRunReport, DesignNodeSnapshot, DiffAnnotation, DiffSummary,
+    EncryptedEnvelope, ExtensionsSnapshot, ExternalCommentResult, ExternalIssue, ExternalProvider,
+    FanOutReport, FanOutSpec, GraphStats, InboxProposal, InboxProposalStatus, McpServerConfig,
+    MemoryLayer, NetworkPolicy, PairedDeviceInfo, ProviderAccountInput, ProviderAccountSummary,
+    RemoteAlert, RemotePairingTicket, RemoteStatus, SecretMetadata, SessionId, SessionSummary,
+    SkillExecOutput, SkillRecord, SystemOneMetrics, VaultSyncReport,
 };
 
 /// Peticiones que la CLI o la TUI envían al daemon `corvusd`.
@@ -42,6 +43,8 @@ pub enum IpcRequest {
         enabled_tools: Option<Vec<String>>,
         #[serde(default)]
         system_override: Option<String>,
+        #[serde(default)]
+        model_override: Option<String>,
     },
     GetDiff {
         session_id: SessionId,
@@ -213,6 +216,39 @@ pub enum IpcRequest {
     RemoteProcessEnvelope {
         envelope: Box<EncryptedEnvelope>,
     },
+    AccountsList,
+    AccountUpsert {
+        input: Box<ProviderAccountInput>,
+    },
+    AccountDelete {
+        account_id: String,
+    },
+    AccountSetActive {
+        account_id: String,
+    },
+    AccountTest {
+        account_id: String,
+    },
+    AccountDetectCli,
+    ExtensionsList,
+    McpServerUpsert {
+        server: Box<McpServerConfig>,
+    },
+    McpServerDelete {
+        id: String,
+    },
+    McpServerProbe {
+        id: String,
+    },
+    McpImportJson {
+        raw_json: String,
+    },
+    CustomToolUpsert {
+        tool: Box<CustomToolConfig>,
+    },
+    CustomToolDelete {
+        id: String,
+    },
     Shutdown,
 }
 
@@ -346,6 +382,29 @@ pub enum IpcPayload {
     },
     RemoteAlerts(Vec<RemoteAlert>),
     RemoteEnvelopeReply(Box<EncryptedEnvelope>),
+    Accounts {
+        accounts: Vec<ProviderAccountSummary>,
+        cli_accounts: Vec<CliAccountStatus>,
+    },
+    AccountUpdated(Box<ProviderAccountSummary>),
+    AccountDeleted {
+        account_id: String,
+    },
+    AccountTested(Box<AccountTestResult>),
+    CliAccounts(Vec<CliAccountStatus>),
+    Extensions(Box<ExtensionsSnapshot>),
+    McpServerUpdated(Box<McpServerConfig>),
+    McpServerDeleted {
+        id: String,
+    },
+    McpImported {
+        count: usize,
+        servers: Vec<McpServerConfig>,
+    },
+    CustomToolUpdated(Box<CustomToolConfig>),
+    CustomToolDeleted {
+        id: String,
+    },
     ShuttingDown,
 }
 

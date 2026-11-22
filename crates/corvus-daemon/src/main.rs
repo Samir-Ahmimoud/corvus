@@ -1,5 +1,7 @@
 //! Punto de entrada del daemon `corvusd` para orquestación de sesiones, sandbox e IPC Unix.
 
+mod accounts;
+mod extensions;
 mod server;
 mod session;
 mod storage;

@@ -1436,3 +1436,211 @@ pub struct RemoteStatus {
     pub active_devices: usize,
     pub pending_alerts: usize,
 }
+
+/// Tipo de proveedor LLM soportado de forma nativa por Corvus.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderKind {
+    Ollama,
+    #[serde(rename = "openai", alias = "open_ai")]
+    OpenAi,
+    Anthropic,
+    Gemini,
+    #[serde(rename = "openai_compatible", alias = "open_ai_compatible")]
+    OpenAiCompatible,
+}
+
+impl fmt::Display for ProviderKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Ollama => write!(f, "ollama"),
+            Self::OpenAi => write!(f, "openai"),
+            Self::Anthropic => write!(f, "anthropic"),
+            Self::Gemini => write!(f, "gemini"),
+            Self::OpenAiCompatible => write!(f, "openai_compatible"),
+        }
+    }
+}
+
+/// Método de autenticación de una cuenta de proveedor LLM.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AuthMode {
+    None,
+    ApiKey,
+    #[serde(rename = "oauth_token", alias = "o_auth_token")]
+    OAuthToken,
+    CliAccount,
+}
+
+/// Resumen seguro de una cuenta LLM conectada (nunca incluye el secreto en texto claro).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderAccountSummary {
+    pub id: String,
+    pub label: String,
+    pub provider: ProviderKind,
+    pub auth_mode: AuthMode,
+    pub base_url: String,
+    pub default_model: String,
+    #[serde(default)]
+    pub models: Vec<String>,
+    pub connected: bool,
+    #[serde(default)]
+    pub masked_credential: Option<String>,
+    #[serde(default)]
+    pub account_hint: Option<String>,
+    #[serde(default)]
+    pub oauth_client_id: Option<String>,
+    #[serde(default)]
+    pub is_active: bool,
+}
+
+/// Datos de entrada para crear o actualizar una cuenta LLM (el secreto se redacta en `Debug`).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderAccountInput {
+    pub id: String,
+    pub label: String,
+    pub provider: ProviderKind,
+    pub auth_mode: AuthMode,
+    pub base_url: String,
+    pub default_model: String,
+    #[serde(default)]
+    pub models: Vec<String>,
+    #[serde(default)]
+    pub secret_token: Option<String>,
+    #[serde(default)]
+    pub account_hint: Option<String>,
+    #[serde(default)]
+    pub oauth_client_id: Option<String>,
+    #[serde(default)]
+    pub set_active: bool,
+}
+
+impl fmt::Debug for ProviderAccountInput {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ProviderAccountInput")
+            .field("id", &self.id)
+            .field("label", &self.label)
+            .field("provider", &self.provider)
+            .field("auth_mode", &self.auth_mode)
+            .field("base_url", &self.base_url)
+            .field("default_model", &self.default_model)
+            .field("models", &self.models)
+            .field(
+                "secret_token",
+                &self.secret_token.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("account_hint", &self.account_hint)
+            .field("oauth_client_id", &self.oauth_client_id)
+            .field("set_active", &self.set_active)
+            .finish()
+    }
+}
+
+/// Resultado de probar la conectividad y credenciales de una cuenta LLM.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountTestResult {
+    pub account_id: String,
+    pub ok: bool,
+    pub latency_ms: u64,
+    pub message: String,
+    #[serde(default)]
+    pub models: Vec<String>,
+}
+
+/// Estado de detección de cuentas CLI externas en el host (Claude Code, Codex, Gemini CLI, gcloud).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CliAccountStatus {
+    pub id: String,
+    pub label: String,
+    pub binary: String,
+    pub installed: bool,
+    pub authenticated: bool,
+    pub detail: String,
+    pub login_command: String,
+    pub install_hint: String,
+}
+
+/// Transporte soportado para conectar servidores MCP externos.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum McpTransport {
+    Stdio {
+        command: String,
+        #[serde(default)]
+        args: Vec<String>,
+        #[serde(default)]
+        env: std::collections::HashMap<String, String>,
+    },
+    Http {
+        url: String,
+        #[serde(default)]
+        headers: std::collections::HashMap<String, String>,
+    },
+}
+
+/// Herramienta descubierta mediante `tools/list` en un servidor MCP.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpDiscoveredTool {
+    pub name: String,
+    pub namespaced_name: String,
+    #[serde(default)]
+    pub description: String,
+    pub parameters_schema: serde_json::Value,
+}
+
+/// Configuración persistida de un servidor MCP registrado por el usuario.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpServerConfig {
+    pub id: String,
+    pub name: String,
+    #[serde(default = "default_true_flag")]
+    pub enabled: bool,
+    pub transport: McpTransport,
+    #[serde(default)]
+    pub discovered_tools: Vec<McpDiscoveredTool>,
+    #[serde(default)]
+    pub last_error: Option<String>,
+}
+
+/// Tipo de herramienta personalizada definible fácilmente desde la UI.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum CustomToolKind {
+    SandboxCommand {
+        command: String,
+        #[serde(default)]
+        args_template: Vec<String>,
+    },
+    HttpEndpoint {
+        method: String,
+        url_template: String,
+        #[serde(default)]
+        headers: std::collections::HashMap<String, String>,
+    },
+}
+
+/// Definición de una herramienta personalizada ejecutable por el agente.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CustomToolConfig {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    #[serde(default = "default_true_flag")]
+    pub enabled: bool,
+    pub kind: CustomToolKind,
+    pub parameters_schema: serde_json::Value,
+}
+
+/// Instantánea completa de extensiones (servidores MCP y tools personalizadas).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExtensionsSnapshot {
+    #[serde(default)]
+    pub mcp_servers: Vec<McpServerConfig>,
+    #[serde(default)]
+    pub custom_tools: Vec<CustomToolConfig>,
+}
+
+const fn default_true_flag() -> bool {
+    true
+}

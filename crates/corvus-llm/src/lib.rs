@@ -3,12 +3,14 @@
 pub mod breaker;
 pub mod compiler;
 pub mod ollama;
+pub mod providers;
 pub mod runtime;
 pub mod tools;
 
 pub use breaker::CircuitBreaker;
 pub use compiler::{ContextCompiler, estimate_tokens};
 pub use ollama::{DEFAULT_OLLAMA_URL, OllamaProvider, suggest_profile};
+pub use providers::{AnthropicProvider, GeminiProvider, OpenAiCompatProvider};
 pub use runtime::NativeAgentLoop;
 pub use tools::{
     ToolExecutor, WorktreeToolExecutor, default_tools, execute_filesystem_tool,
@@ -1243,5 +1245,187 @@ Texto intermedio
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].command, "python3");
         assert_eq!(calls[0].args, vec!["test_calc.py".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn cloud_providers_openai_anthropic_and_gemini_handle_chat_tools_images_and_models() {
+        // 1. OpenAI Compatible (chat + tools + vision + list_models)
+        let oai_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let oai_addr = oai_listener.local_addr().unwrap();
+        let oai_srv = tokio::spawn(async move {
+            for _ in 0..2 {
+                let (mut stream, _) = oai_listener.accept().await.unwrap();
+                let raw = read_http_request(&mut stream).await;
+                assert!(
+                    raw.to_ascii_lowercase()
+                        .contains("authorization: bearer sk-oai-test")
+                );
+                let body = if raw.starts_with("GET /v1/models") {
+                    json!({ "data": [{ "id": "gpt-4o" }, { "id": "o3-mini" }] }).to_string()
+                } else {
+                    assert!(raw.contains("\"image_url\""));
+                    assert!(raw.contains("[Resultado de herramienta 'read_file']"));
+                    json!({
+                        "choices": [{
+                            "message": {
+                                "role": "assistant",
+                                "reasoning_content": "Pensando en OpenAI",
+                                "content": "Respuesta OpenAI",
+                                "tool_calls": [{
+                                    "id": "tc_1",
+                                    "type": "function",
+                                    "function": { "name": "git_diff", "arguments": "{}" }
+                                }]
+                            },
+                            "finish_reason": "tool_calls"
+                        }],
+                        "usage": { "prompt_tokens": 11, "completion_tokens": 7, "total_tokens": 18 }
+                    })
+                    .to_string()
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(resp.as_bytes()).await.unwrap();
+            }
+        });
+
+        let oai =
+            OpenAiCompatProvider::new(format!("http://{oai_addr}/v1"), "sk-oai-test", "openai");
+        let oai_models = oai.list_models().await.unwrap();
+        assert_eq!(oai_models[0].name, "gpt-4o");
+        let oai_req = ContextCompiler::compile(
+            "gpt-4o",
+            CapabilityProfile::Frontier,
+            "sys",
+            &[],
+            &[
+                ChatMessage {
+                    role: ChatRole::User,
+                    content: "Mira foto".to_string(),
+                    images: vec!["QUJD".to_string()],
+                    tool_call_id: None,
+                    tool_name: None,
+                },
+                ChatMessage {
+                    role: ChatRole::Tool,
+                    content: "ok".to_string(),
+                    images: vec![],
+                    tool_call_id: Some("t1".to_string()),
+                    tool_name: Some("read_file".to_string()),
+                },
+            ],
+            &default_tools(),
+        );
+        let oai_res = oai.chat(oai_req).await.unwrap();
+        assert_eq!(oai_res.content, "Respuesta OpenAI");
+        assert_eq!(oai_res.thinking.as_deref(), Some("Pensando en OpenAI"));
+        assert_eq!(oai_res.tool_calls[0].name, "git_diff");
+        oai_srv.await.unwrap();
+
+        // 2. Anthropic Claude (x-api-key + thinking + tool_use)
+        let ant_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let ant_addr = ant_listener.local_addr().unwrap();
+        let ant_srv = tokio::spawn(async move {
+            let (mut stream, _) = ant_listener.accept().await.unwrap();
+            let raw = read_http_request(&mut stream).await;
+            assert!(raw.to_ascii_lowercase().contains("x-api-key: sk-ant-test"));
+            let body = json!({
+                "content": [
+                    { "type": "thinking", "thinking": "Analizando en Claude" },
+                    { "type": "text", "text": "Listo en Claude" },
+                    { "type": "tool_use", "id": "tu_1", "name": "read_file", "input": { "path": "Cargo.toml" } }
+                ],
+                "stop_reason": "tool_use",
+                "usage": { "input_tokens": 15, "output_tokens": 9 }
+            })
+            .to_string();
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(resp.as_bytes()).await.unwrap();
+        });
+        let ant = AnthropicProvider::new(format!("http://{ant_addr}"), "sk-ant-test", false);
+        let ant_req = ContextCompiler::compile(
+            "claude-sonnet-4-20250514",
+            CapabilityProfile::Frontier,
+            "sys",
+            &[],
+            &[ChatMessage {
+                role: ChatRole::User,
+                content: "Lee Cargo.toml".to_string(),
+                images: vec![],
+                tool_call_id: None,
+                tool_name: None,
+            }],
+            &default_tools(),
+        );
+        let ant_res = ant.chat(ant_req).await.unwrap();
+        assert_eq!(ant_res.content, "Listo en Claude");
+        assert_eq!(ant_res.thinking.as_deref(), Some("Analizando en Claude"));
+        assert_eq!(ant_res.tool_calls[0].name, "read_file");
+        assert_eq!(ant_res.usage.total_tokens, 24);
+        ant_srv.await.unwrap();
+
+        // 3. Google Gemini (Bearer OAuth + functionCall + thought + list_models)
+        let gem_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let gem_addr = gem_listener.local_addr().unwrap();
+        let gem_srv = tokio::spawn(async move {
+            for _ in 0..2 {
+                let (mut stream, _) = gem_listener.accept().await.unwrap();
+                let raw = read_http_request(&mut stream).await;
+                assert!(
+                    raw.to_ascii_lowercase()
+                        .contains("authorization: bearer ya29.test-oauth")
+                );
+                let body = if raw.starts_with("GET /v1beta/models") {
+                    json!({ "models": [{ "name": "models/gemini-2.5-pro" }] }).to_string()
+                } else {
+                    json!({
+                        "candidates": [{
+                            "content": {
+                                "parts": [
+                                    { "thought": true, "text": "Razonamiento Gemini" },
+                                    { "text": "Respuesta Gemini" },
+                                    { "functionCall": { "name": "list_files", "args": {} } }
+                                ]
+                            },
+                            "finishReason": "STOP"
+                        }],
+                        "usageMetadata": { "promptTokenCount": 10, "candidatesTokenCount": 5, "totalTokenCount": 15 }
+                    })
+                    .to_string()
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(resp.as_bytes()).await.unwrap();
+            }
+        });
+        let gem = GeminiProvider::new(format!("http://{gem_addr}"), "ya29.test-oauth", true);
+        let gem_models = gem.list_models().await.unwrap();
+        assert_eq!(gem_models[0].name, "gemini-2.5-pro");
+        let gem_req = ContextCompiler::compile(
+            "gemini-2.5-pro",
+            CapabilityProfile::Frontier,
+            "sys",
+            &[],
+            &[ChatMessage {
+                role: ChatRole::User,
+                content: "Lista archivos".to_string(),
+                images: vec![],
+                tool_call_id: None,
+                tool_name: None,
+            }],
+            &default_tools(),
+        );
+        let gem_res = gem.chat(gem_req).await.unwrap();
+        assert_eq!(gem_res.content, "Respuesta Gemini");
+        assert_eq!(gem_res.thinking.as_deref(), Some("Razonamiento Gemini"));
+        assert_eq!(gem_res.tool_calls[0].name, "list_files");
+        gem_srv.await.unwrap();
     }
 }

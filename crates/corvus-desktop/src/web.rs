@@ -15,10 +15,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow, bail};
 use corvus_core::{
-    AgentEvent, CapabilityProfile, FanOutCandidateSpec, FanOutSpec, GraphStats, IpcPayload,
-    IpcRequest, MemoryNodeSummary, NetworkPolicy, SessionId,
+    AgentEvent, AuthMode, ByoaPreset, CapabilityProfile, CliAccountStatus, CustomToolConfig,
+    CustomToolKind, ExtensionsSnapshot, FanOutCandidateSpec, FanOutSpec, GraphStats, IpcPayload,
+    IpcRequest, McpServerConfig, McpTransport, MemoryNodeSummary, NetworkPolicy,
+    ProviderAccountInput, ProviderAccountSummary, ProviderKind, SessionId,
 };
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -169,6 +172,17 @@ pub struct StudioServerConfig {
     pub initial_workspace: Option<PathBuf>,
 }
 
+struct PendingOAuthFlow {
+    account_id: String,
+    provider: ProviderKind,
+    token_url: String,
+    client_id: String,
+    client_secret: Option<String>,
+    redirect_uri: String,
+    code_verifier: String,
+    created_at: std::time::Instant,
+}
+
 struct StudioContext {
     socket_path: PathBuf,
     config_path: PathBuf,
@@ -181,6 +195,7 @@ struct StudioContext {
     settings: Mutex<DesktopSettings>,
     active_recording: Mutex<Option<ActiveRecording>>,
     jobs: Mutex<HashMap<String, PromptJobState>>,
+    oauth_states: Mutex<HashMap<String, PendingOAuthFlow>>,
 }
 
 #[derive(Debug, Serialize)]
@@ -216,6 +231,9 @@ struct StudioStateSnapshot {
     graph: StudioGraphView,
     system1: Option<corvus_core::SystemOneMetrics>,
     remote: Option<corvus_core::RemoteStatus>,
+    accounts: Vec<ProviderAccountSummary>,
+    cli_accounts: Vec<CliAccountStatus>,
+    extensions: ExtensionsSnapshot,
     voice_diag: VoiceDiagnostics,
     security: StudioSecuritySummary,
 }
@@ -434,6 +452,7 @@ pub async fn spawn_studio_server(
         settings: Mutex::new(settings),
         active_recording: Mutex::new(None),
         jobs: Mutex::new(HashMap::new()),
+        oauth_states: Mutex::new(HashMap::new()),
     });
 
     let handle = tokio::spawn(async move {
@@ -961,6 +980,9 @@ async fn handle_connection(mut stream: TcpStream, ctx: Arc<StudioContext>) -> Re
             )
             .await;
         }
+        ("GET", "/oauth/callback") => {
+            return handle_oauth_callback(&mut stream, &ctx, &req).await;
+        }
         _ => {}
     }
 
@@ -985,6 +1007,28 @@ async fn handle_connection(mut stream: TcpStream, ctx: Arc<StudioContext>) -> Re
             ("POST", "/api/desktop/install") => handle_api_desktop_install(),
             ("POST", "/api/dialog/open") => handle_api_dialog_open(&ctx, &req).await,
             ("POST", "/api/settings") => handle_api_save_settings(&ctx, &req),
+            ("GET", "/api/accounts") => handle_api_accounts_list(&ctx).await,
+            ("POST", "/api/accounts") => handle_api_accounts_upsert(&ctx, &req).await,
+            ("POST", "/api/accounts/delete") => handle_api_accounts_delete(&ctx, &req).await,
+            ("POST", "/api/accounts/active") => handle_api_accounts_active(&ctx, &req).await,
+            ("POST", "/api/accounts/test") => handle_api_accounts_test(&ctx, &req).await,
+            ("POST", "/api/accounts/oauth/start") => handle_api_accounts_oauth_start(&ctx, &req),
+            ("POST", "/api/accounts/cli-login") => handle_api_accounts_cli_login(&ctx, &req),
+            ("GET", "/api/extensions") => handle_api_extensions_list(&ctx).await,
+            ("POST", "/api/extensions/mcp") => handle_api_extensions_mcp_upsert(&ctx, &req).await,
+            ("POST", "/api/extensions/mcp/delete") => {
+                handle_api_extensions_mcp_delete(&ctx, &req).await
+            }
+            ("POST", "/api/extensions/mcp/probe") => {
+                handle_api_extensions_mcp_probe(&ctx, &req).await
+            }
+            ("POST", "/api/extensions/mcp/import") => {
+                handle_api_extensions_mcp_import(&ctx, &req).await
+            }
+            ("POST", "/api/extensions/tool") => handle_api_extensions_tool_upsert(&ctx, &req).await,
+            ("POST", "/api/extensions/tool/delete") => {
+                handle_api_extensions_tool_delete(&ctx, &req).await
+            }
             ("GET", "/api/fs/tree") => handle_api_fs_tree(&ctx, &req),
             ("GET", "/api/fs/children") => handle_api_fs_children(&ctx, &req),
             ("GET", "/api/fs/read") => handle_api_fs_read(&ctx, &req),
@@ -1074,14 +1118,18 @@ async fn handle_api_state(
     };
     let req_sys1 = IpcRequest::SystemOneStatus;
     let req_remote = IpcRequest::RemoteStatus;
+    let req_accounts = IpcRequest::AccountsList;
+    let req_extensions = IpcRequest::ExtensionsList;
 
-    let (inbox_res, skills_res, nodes_res, stats_res, sys1_res, rem_res) = tokio::join!(
+    let (inbox_res, skills_res, nodes_res, stats_res, sys1_res, rem_res, accounts_res, ext_res) = tokio::join!(
         send_ipc_request(socket, &req_inbox),
         send_ipc_request(socket, &req_skills),
         send_ipc_request(socket, &req_mem_query),
         send_ipc_request(socket, &req_mem_stats),
         send_ipc_request(socket, &req_sys1),
         send_ipc_request(socket, &req_remote),
+        send_ipc_request(socket, &req_accounts),
+        send_ipc_request(socket, &req_extensions),
     );
 
     let inbox = match inbox_res {
@@ -1107,6 +1155,17 @@ async fn handle_api_state(
     let remote = match rem_res {
         Ok(IpcPayload::RemoteStatus(r)) => Some(*r),
         _ => None,
+    };
+    let (accounts, cli_accounts) = match accounts_res {
+        Ok(IpcPayload::Accounts {
+            accounts,
+            cli_accounts,
+        }) => (accounts, cli_accounts),
+        _ => (Vec::new(), Vec::new()),
+    };
+    let extensions = match ext_res {
+        Ok(IpcPayload::Extensions(ext)) => *ext,
+        _ => ExtensionsSnapshot::default(),
     };
 
     let (events, checkpoints, diff, annotations) = if let Some(sid) = requested_sid {
@@ -1186,6 +1245,9 @@ async fn handle_api_state(
         },
         system1,
         remote,
+        accounts,
+        cli_accounts,
+        extensions,
         voice_diag,
         security: StudioSecuritySummary {
             token_active: true,
@@ -1373,10 +1435,11 @@ fn handle_api_chat_prompt(
         .clone();
 
     let repo_path = parsed.repo_path.unwrap_or(default_repo);
-    let model = parsed
+    let requested_model = parsed
         .model
-        .filter(|m| !m.trim().is_empty())
-        .unwrap_or(default_model);
+        .map(|m| m.trim().to_string())
+        .filter(|m| !m.is_empty());
+    let model = requested_model.clone().unwrap_or(default_model);
     let profile = parsed.profile.unwrap_or_default();
     let now_utc = chrono::Utc::now();
 
@@ -1424,6 +1487,7 @@ fn handle_api_chat_prompt(
             parsed.session_id,
             repo_path,
             model,
+            requested_model,
             profile,
             compiled_prompt,
             images,
@@ -1551,8 +1615,13 @@ async fn send_session_prompt(
     images: Vec<String>,
     enabled_tools: Option<Vec<String>>,
     system_override: Option<String>,
+    model_override: Option<String>,
 ) -> Result<(String, usize, usize, Option<String>)> {
-    let req = if images.is_empty() && enabled_tools.is_none() && system_override.is_none() {
+    let req = if images.is_empty()
+        && enabled_tools.is_none()
+        && system_override.is_none()
+        && model_override.is_none()
+    {
         IpcRequest::SendPrompt { session_id, prompt }
     } else {
         IpcRequest::SendPromptAdvanced {
@@ -1561,6 +1630,7 @@ async fn send_session_prompt(
             images,
             enabled_tools,
             system_override,
+            model_override,
         }
     };
     let payload = match send_ipc_request(&ctx.socket_path, &req).await {
@@ -1611,6 +1681,7 @@ async fn run_async_chat_prompt(
     requested_session: Option<SessionId>,
     repo_path: PathBuf,
     model: String,
+    requested_model: Option<String>,
     profile: CapabilityProfile,
     prompt: String,
     images: Vec<String>,
@@ -1620,6 +1691,75 @@ async fn run_async_chat_prompt(
     if ctx.auto_start_daemon {
         ensure_corvusd_running(&ctx.socket_path).await?;
     }
+
+    if let Some(cli_id) = model.strip_prefix("cli:") {
+        let preset: ByoaPreset = cli_id.parse()?;
+        let session_id = ensure_session_for_job(
+            &ctx,
+            job_id,
+            requested_session,
+            repo_path,
+            model.clone(),
+            profile,
+        )
+        .await?;
+        let step_title = format!("CLI OAuth · {cli_id}");
+        set_job_phase(
+            &ctx,
+            job_id,
+            format!("Ejecutando CLI oficial ({cli_id}) en worktree aislado…"),
+        );
+        push_job_step(
+            &ctx,
+            job_id,
+            JobTraceStep {
+                kind: "phase".to_string(),
+                title: step_title.clone(),
+                detail: "Ejecución PTY + bwrap con sesión local".to_string(),
+                status: "running".to_string(),
+            },
+        );
+        let payload = send_ipc_request(
+            &ctx.socket_path,
+            &IpcRequest::ByoaRun {
+                session_id,
+                preset,
+                prompt,
+                timeout_secs: Some(300),
+            },
+        )
+        .await?;
+        let IpcPayload::ByoaCompleted(res) = payload else {
+            bail!("Respuesta inesperada de corvusd en ByoaRun: {payload:?}");
+        };
+        complete_job_step(
+            &ctx,
+            job_id,
+            &step_title,
+            if res.exit_code == 0 { "done" } else { "error" },
+        );
+        let response = if res.output.trim().is_empty() {
+            format!(
+                "Ejecución de CLI `{}` finalizada con código {} ({} ms).",
+                res.preset, res.exit_code, res.duration_ms
+            )
+        } else {
+            res.output
+        };
+        return Ok(PromptJobOutcome {
+            session_id: Some(session_id),
+            response,
+            iterations: 1,
+            total_tokens: 0,
+            tripped_breaker: None,
+        });
+    }
+
+    let turn_model_override = if requested_session.is_some() {
+        requested_model
+    } else {
+        None
+    };
 
     if agent_mode == "multi_fanout" {
         validate_git_repo_for_agent(&repo_path)?;
@@ -1734,6 +1874,7 @@ async fn run_async_chat_prompt(
             images.clone(),
             Some(ro_tools.clone()),
             Some("Eres el Agente Planificador de Corvus (solo lectura). Inspecciona lo mínimo necesario y devuelve un plan técnico conciso de máximo 5 puntos.".to_string()),
+            turn_model_override.clone(),
         )
         .await?;
         total_iter = total_iter.saturating_add(i1);
@@ -1768,6 +1909,7 @@ async fn run_async_chat_prompt(
             images,
             enabled_tools,
             Some("Eres el Agente Implementador de Corvus. Ejecuta únicamente los cambios necesarios con las herramientas permitidas, verifica el resultado y nunca afirmes cambios que no hayas aplicado.".to_string()),
+            turn_model_override.clone(),
         )
         .await?;
         total_iter = total_iter.saturating_add(i2);
@@ -1802,6 +1944,7 @@ async fn run_async_chat_prompt(
             Vec::new(),
             Some(ro_tools),
             Some("Eres el Agente Revisor QA de Corvus (solo lectura). Verifica brevemente el resultado frente al objetivo y redacta una respuesta final clara y honesta en español para el usuario.".to_string()),
+            turn_model_override,
         )
         .await?;
         total_iter = total_iter.saturating_add(i3);
@@ -1827,8 +1970,16 @@ async fn run_async_chat_prompt(
     }
 
     set_job_phase(&ctx, job_id, "Ejecutando agente Corvus…");
-    let (response, iterations, total_tokens, tripped_breaker) =
-        send_session_prompt(&ctx, session_id, prompt, images, enabled_tools, None).await?;
+    let (response, iterations, total_tokens, tripped_breaker) = send_session_prompt(
+        &ctx,
+        session_id,
+        prompt,
+        images,
+        enabled_tools,
+        None,
+        turn_model_override,
+    )
+    .await?;
     Ok(PromptJobOutcome {
         session_id: Some(session_id),
         response,
@@ -2021,6 +2172,24 @@ async fn handle_api_ipc(
     }
     let parsed: IpcBridgeRequest =
         serde_json::from_slice(&req.body).context("JSON IPC inválido")?;
+    if !ctx.is_loopback {
+        let blocked = match &parsed.payload {
+            IpcRequest::McpServerUpsert { server } => {
+                matches!(server.transport, McpTransport::Stdio { .. })
+            }
+            IpcRequest::McpImportJson { .. } => true,
+            IpcRequest::CustomToolUpsert { tool } => {
+                matches!(tool.kind, CustomToolKind::SandboxCommand { .. })
+            }
+            _ => false,
+        };
+        if blocked {
+            return Ok(json_error_bytes(
+                403,
+                "Seguridad Zero-Trust: las extensiones locales stdio/sandbox están bloqueadas en acceso remoto",
+            ));
+        }
+    }
     let payload = send_ipc_request(&ctx.socket_path, &parsed.payload).await?;
     Ok((
         200,
@@ -2640,6 +2809,788 @@ async fn handle_api_voice_tts(
     .await??;
 
     Ok((200, "audio/wav", wav_bytes))
+}
+
+#[derive(Debug, Deserialize)]
+struct AccountIdRequest {
+    account_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct ExtensionIdRequest {
+    id: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct McpImportRequest {
+    raw_json: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct OAuthStartRequest {
+    account_id: String,
+    provider: ProviderKind,
+    authorize_url: String,
+    token_url: String,
+    client_id: String,
+    #[serde(default)]
+    client_secret: Option<String>,
+    #[serde(default)]
+    scope: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct CliLoginRequest {
+    id: String,
+}
+
+fn json_ok_bytes<T: Serialize>(value: &T) -> Result<(u16, &'static str, Vec<u8>)> {
+    Ok((
+        200,
+        "application/json; charset=utf-8",
+        serde_json::to_vec(value)?,
+    ))
+}
+
+fn json_error_bytes(status: u16, message: &str) -> (u16, &'static str, Vec<u8>) {
+    let body = serde_json::to_vec(&serde_json::json!({ "error": message }))
+        .unwrap_or_else(|_| br#"{"error":"Error interno"}"#.to_vec());
+    (status, "application/json; charset=utf-8", body)
+}
+
+fn base64url_encode(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    let mut i = 0;
+    while i + 3 <= bytes.len() {
+        let n = ((bytes[i] as u32) << 16) | ((bytes[i + 1] as u32) << 8) | (bytes[i + 2] as u32);
+        out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 6) & 0x3f) as usize] as char);
+        out.push(TABLE[(n & 0x3f) as usize] as char);
+        i += 3;
+    }
+    let rem = bytes.len() - i;
+    if rem == 1 {
+        let n = (bytes[i] as u32) << 16;
+        out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+    } else if rem == 2 {
+        let n = ((bytes[i] as u32) << 16) | ((bytes[i + 1] as u32) << 8);
+        out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 6) & 0x3f) as usize] as char);
+    }
+    out
+}
+
+fn sha256_pkce_challenge(verifier: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(verifier.as_bytes());
+    let digest = hasher.finalize();
+    base64url_encode(&digest)
+}
+
+fn percent_encode_component(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for byte in input.as_bytes() {
+        let safe = byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~');
+        if safe {
+            out.push(*byte as char);
+        } else {
+            out.push('%');
+            let hi = (byte >> 4) & 0x0f;
+            let lo = byte & 0x0f;
+            out.push(char::from(if hi < 10 { b'0' + hi } else { b'A' + hi - 10 }));
+            out.push(char::from(if lo < 10 { b'0' + lo } else { b'A' + lo - 10 }));
+        }
+    }
+    out
+}
+
+fn is_safe_oauth_endpoint(url: &str) -> bool {
+    let trimmed = url.trim();
+    trimmed.starts_with("https://")
+        || trimmed.starts_with("http://127.0.0.1")
+        || trimmed.starts_with("http://localhost")
+}
+
+fn html_escape(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn render_oauth_result_html(title: &str, detail: &str, ok: bool) -> Vec<u8> {
+    let accent = if ok { "#34d399" } else { "#f87171" };
+    let safe_title = html_escape(title);
+    let safe_detail = html_escape(detail);
+    format!(
+        "<!doctype html><html lang=\"es\"><head><meta charset=\"utf-8\"><title>{safe_title}</title>\
+        <style>body{{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0d1117;color:#e6edf3;font-family:system-ui,-apple-system,sans-serif;}}\
+        .box{{max-width:460px;padding:24px 28px;border:1px solid #30363d;border-left:4px solid {accent};border-radius:8px;background:#161b22;}}\
+        h1{{margin:0 0 10px;font-size:18px;}}p{{margin:0;font-size:13px;line-height:1.55;color:#8b949e;}}</style></head>\
+        <body><div class=\"box\"><h1>{safe_title}</h1><p>{safe_detail}</p></div></body></html>"
+    )
+    .into_bytes()
+}
+
+fn default_oauth_meta(provider: ProviderKind) -> (&'static str, &'static str, &'static str) {
+    match provider {
+        ProviderKind::Ollama => (
+            "Ollama Local",
+            "http://127.0.0.1:11434",
+            "gemma4:e4b-it-qat",
+        ),
+        ProviderKind::OpenAi => ("OpenAI (OAuth)", "https://api.openai.com/v1", "gpt-4o"),
+        ProviderKind::Anthropic => (
+            "Anthropic Claude (OAuth)",
+            "https://api.anthropic.com",
+            "claude-sonnet-4-5",
+        ),
+        ProviderKind::Gemini => (
+            "Google Gemini (OAuth)",
+            "https://generativelanguage.googleapis.com",
+            "gemini-2.5-pro",
+        ),
+        ProviderKind::OpenAiCompatible => (
+            "Proveedor Compatible",
+            "https://openrouter.ai/api/v1",
+            "openai/gpt-4o",
+        ),
+    }
+}
+
+async fn handle_oauth_callback(
+    stream: &mut TcpStream,
+    ctx: &StudioContext,
+    req: &ParsedHttpRequest,
+) -> Result<()> {
+    if !ctx.is_loopback {
+        return write_http_response(
+            stream,
+            403,
+            "text/html; charset=utf-8",
+            &render_oauth_result_html(
+                "Acceso remoto bloqueado",
+                "El callback OAuth loopback solo está habilitado cuando Corvus se ejecuta localmente.",
+                false,
+            ),
+        )
+        .await;
+    }
+
+    let state = req
+        .query
+        .get("state")
+        .map(String::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    let flow = {
+        let mut map = ctx.oauth_states.lock().expect("lock oauth_states");
+        map.retain(|_, v| v.created_at.elapsed().as_secs() <= 600);
+        map.remove(state)
+    };
+    let Some(flow) = flow else {
+        return write_http_response(
+            stream,
+            400,
+            "text/html; charset=utf-8",
+            &render_oauth_result_html(
+                "Estado OAuth inválido o expirado",
+                "Vuelve a Corvus y reinicia el flujo 'Conectar con cuenta (OAuth)'.",
+                false,
+            ),
+        )
+        .await;
+    };
+
+    if let Some(err) = req.query.get("error") {
+        let desc = req
+            .query
+            .get("error_description")
+            .map(String::as_str)
+            .unwrap_or("El proveedor rechazó o canceló la autorización.");
+        return write_http_response(
+            stream,
+            400,
+            "text/html; charset=utf-8",
+            &render_oauth_result_html(&format!("Autorización cancelada ({err})"), desc, false),
+        )
+        .await;
+    }
+
+    let Some(code) = req
+        .query
+        .get("code")
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return write_http_response(
+            stream,
+            400,
+            "text/html; charset=utf-8",
+            &render_oauth_result_html(
+                "Código OAuth ausente",
+                "El proveedor redirigió sin el parámetro 'code'.",
+                false,
+            ),
+        )
+        .await;
+    };
+
+    let client = match reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(20))
+        .build()
+    {
+        Ok(c) => c,
+        Err(err) => {
+            return write_http_response(
+                stream,
+                500,
+                "text/html; charset=utf-8",
+                &render_oauth_result_html("Error HTTP interno", &err.to_string(), false),
+            )
+            .await;
+        }
+    };
+
+    let mut form: Vec<(&str, &str)> = vec![
+        ("grant_type", "authorization_code"),
+        ("code", code),
+        ("redirect_uri", &flow.redirect_uri),
+        ("client_id", &flow.client_id),
+        ("code_verifier", &flow.code_verifier),
+    ];
+    if let Some(secret) = flow
+        .client_secret
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+    {
+        form.push(("client_secret", secret));
+    }
+
+    let token_resp = client
+        .post(&flow.token_url)
+        .header("Accept", "application/json")
+        .form(&form)
+        .send()
+        .await;
+
+    let access_token = match token_resp {
+        Ok(resp) => {
+            let status = resp.status();
+            let body_val = resp
+                .json::<serde_json::Value>()
+                .await
+                .unwrap_or(serde_json::Value::Null);
+            if !status.is_success() {
+                let err_detail = body_val["error_description"]
+                    .as_str()
+                    .or_else(|| body_val["error"].as_str())
+                    .unwrap_or("El endpoint de tokens devolvió error.");
+                return write_http_response(
+                    stream,
+                    400,
+                    "text/html; charset=utf-8",
+                    &render_oauth_result_html(
+                        &format!("Fallo intercambiando token ({status})"),
+                        err_detail,
+                        false,
+                    ),
+                )
+                .await;
+            }
+            body_val["access_token"]
+                .as_str()
+                .map(str::trim)
+                .unwrap_or("")
+                .to_string()
+        }
+        Err(err) => {
+            return write_http_response(
+                stream,
+                500,
+                "text/html; charset=utf-8",
+                &render_oauth_result_html(
+                    "Error conectando al servidor OAuth",
+                    &err.to_string(),
+                    false,
+                ),
+            )
+            .await;
+        }
+    };
+
+    if access_token.is_empty() {
+        return write_http_response(
+            stream,
+            400,
+            "text/html; charset=utf-8",
+            &render_oauth_result_html(
+                "Token vacío en respuesta OAuth",
+                "El servidor no devolvió el campo 'access_token'.",
+                false,
+            ),
+        )
+        .await;
+    }
+
+    let existing = match send_ipc_request(&ctx.socket_path, &IpcRequest::AccountsList).await {
+        Ok(IpcPayload::Accounts { accounts, .. }) => {
+            accounts.into_iter().find(|a| a.id == flow.account_id)
+        }
+        _ => None,
+    };
+    let (def_label, def_base, def_model) = default_oauth_meta(flow.provider);
+    let input = ProviderAccountInput {
+        id: flow.account_id.clone(),
+        label: existing
+            .as_ref()
+            .map_or_else(|| def_label.to_string(), |a| a.label.clone()),
+        provider: flow.provider,
+        auth_mode: AuthMode::OAuthToken,
+        base_url: existing
+            .as_ref()
+            .map_or_else(|| def_base.to_string(), |a| a.base_url.clone()),
+        default_model: existing
+            .as_ref()
+            .map_or_else(|| def_model.to_string(), |a| a.default_model.clone()),
+        models: existing
+            .as_ref()
+            .map_or_else(|| vec![def_model.to_string()], |a| a.models.clone()),
+        secret_token: Some(access_token),
+        account_hint: Some("Conectado vía OAuth PKCE".to_string()),
+        oauth_client_id: Some(flow.client_id),
+        set_active: existing.as_ref().is_some_and(|a| a.is_active),
+    };
+
+    if let Err(err) = send_ipc_request(
+        &ctx.socket_path,
+        &IpcRequest::AccountUpsert {
+            input: Box::new(input),
+        },
+    )
+    .await
+    {
+        return write_http_response(
+            stream,
+            500,
+            "text/html; charset=utf-8",
+            &render_oauth_result_html("Error guardando cuenta en corvusd", &err.to_string(), false),
+        )
+        .await;
+    }
+
+    write_http_response(
+        stream,
+        200,
+        "text/html; charset=utf-8",
+        &render_oauth_result_html(
+            "Cuenta conectada en Corvus",
+            "El token OAuth se almacenó cifrado en permisos locales (0o600). Ya puedes cerrar esta pestaña y pulsar Actualizar en Cuentas.",
+            true,
+        ),
+    )
+    .await
+}
+
+async fn handle_api_accounts_list(ctx: &StudioContext) -> Result<(u16, &'static str, Vec<u8>)> {
+    if ctx.auto_start_daemon {
+        let _ = ensure_corvusd_running(&ctx.socket_path).await;
+    }
+    match send_ipc_request(&ctx.socket_path, &IpcRequest::AccountsList).await? {
+        IpcPayload::Accounts {
+            accounts,
+            cli_accounts,
+        } => json_ok_bytes(&serde_json::json!({
+            "accounts": accounts,
+            "cli_accounts": cli_accounts,
+        })),
+        other => bail!("Respuesta inesperada en AccountsList: {other:?}"),
+    }
+}
+
+async fn handle_api_accounts_upsert(
+    ctx: &StudioContext,
+    req: &ParsedHttpRequest,
+) -> Result<(u16, &'static str, Vec<u8>)> {
+    if ctx.auto_start_daemon {
+        let _ = ensure_corvusd_running(&ctx.socket_path).await;
+    }
+    let input: ProviderAccountInput =
+        serde_json::from_slice(&req.body).context("JSON de cuenta inválido")?;
+    match send_ipc_request(
+        &ctx.socket_path,
+        &IpcRequest::AccountUpsert {
+            input: Box::new(input),
+        },
+    )
+    .await?
+    {
+        IpcPayload::AccountUpdated(acc) => json_ok_bytes(&acc),
+        other => bail!("Respuesta inesperada en AccountUpsert: {other:?}"),
+    }
+}
+
+async fn handle_api_accounts_delete(
+    ctx: &StudioContext,
+    req: &ParsedHttpRequest,
+) -> Result<(u16, &'static str, Vec<u8>)> {
+    let parsed: AccountIdRequest = serde_json::from_slice(&req.body)?;
+    send_ipc_request(
+        &ctx.socket_path,
+        &IpcRequest::AccountDelete {
+            account_id: parsed.account_id,
+        },
+    )
+    .await?;
+    json_ok_bytes(&serde_json::json!({ "ok": true }))
+}
+
+async fn handle_api_accounts_active(
+    ctx: &StudioContext,
+    req: &ParsedHttpRequest,
+) -> Result<(u16, &'static str, Vec<u8>)> {
+    let parsed: AccountIdRequest = serde_json::from_slice(&req.body)?;
+    match send_ipc_request(
+        &ctx.socket_path,
+        &IpcRequest::AccountSetActive {
+            account_id: parsed.account_id,
+        },
+    )
+    .await?
+    {
+        IpcPayload::AccountUpdated(acc) => json_ok_bytes(&acc),
+        other => bail!("Respuesta inesperada en AccountSetActive: {other:?}"),
+    }
+}
+
+async fn handle_api_accounts_test(
+    ctx: &StudioContext,
+    req: &ParsedHttpRequest,
+) -> Result<(u16, &'static str, Vec<u8>)> {
+    if ctx.auto_start_daemon {
+        let _ = ensure_corvusd_running(&ctx.socket_path).await;
+    }
+    let parsed: AccountIdRequest = serde_json::from_slice(&req.body)?;
+    match send_ipc_request(
+        &ctx.socket_path,
+        &IpcRequest::AccountTest {
+            account_id: parsed.account_id,
+        },
+    )
+    .await?
+    {
+        IpcPayload::AccountTested(res) => json_ok_bytes(&res),
+        other => bail!("Respuesta inesperada en AccountTest: {other:?}"),
+    }
+}
+
+fn handle_api_accounts_oauth_start(
+    ctx: &StudioContext,
+    req: &ParsedHttpRequest,
+) -> Result<(u16, &'static str, Vec<u8>)> {
+    if !ctx.is_loopback {
+        return Ok(json_error_bytes(
+            403,
+            "Seguridad Zero-Trust: el flujo OAuth con callback loopback solo puede iniciarse desde la máquina local",
+        ));
+    }
+    let parsed: OAuthStartRequest =
+        serde_json::from_slice(&req.body).context("Petición OAuth inválida")?;
+    if parsed.account_id.trim().is_empty() || parsed.client_id.trim().is_empty() {
+        return Ok(json_error_bytes(
+            400,
+            "Debes indicar account_id y client_id para iniciar OAuth",
+        ));
+    }
+    if !is_safe_oauth_endpoint(&parsed.authorize_url) || !is_safe_oauth_endpoint(&parsed.token_url)
+    {
+        return Ok(json_error_bytes(
+            400,
+            "Las URLs authorize_url y token_url deben comenzar por https:// (o http://127.0.0.1)",
+        ));
+    }
+
+    let state = generate_ephemeral_token();
+    let code_verifier = format!(
+        "{}{}",
+        generate_ephemeral_token(),
+        generate_ephemeral_token()
+    );
+    let challenge = sha256_pkce_challenge(&code_verifier);
+    let redirect_uri = format!("http://127.0.0.1:{}/oauth/callback", ctx.bound_port);
+
+    {
+        let mut map = ctx.oauth_states.lock().expect("lock oauth_states");
+        map.retain(|_, v| v.created_at.elapsed().as_secs() <= 600);
+        map.insert(
+            state.clone(),
+            PendingOAuthFlow {
+                account_id: parsed.account_id.trim().to_string(),
+                provider: parsed.provider,
+                token_url: parsed.token_url.trim().to_string(),
+                client_id: parsed.client_id.trim().to_string(),
+                client_secret: parsed.client_secret.clone(),
+                redirect_uri: redirect_uri.clone(),
+                code_verifier,
+                created_at: std::time::Instant::now(),
+            },
+        );
+    }
+
+    let sep = if parsed.authorize_url.contains('?') {
+        '&'
+    } else {
+        '?'
+    };
+    let mut full_url = format!(
+        "{}{sep}response_type=code&client_id={}&redirect_uri={}&state={}&code_challenge={}&code_challenge_method=S256",
+        parsed.authorize_url.trim(),
+        percent_encode_component(parsed.client_id.trim()),
+        percent_encode_component(&redirect_uri),
+        percent_encode_component(&state),
+        percent_encode_component(&challenge),
+    );
+    if let Some(scope) = parsed
+        .scope
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        full_url.push_str("&scope=");
+        full_url.push_str(&percent_encode_component(scope));
+    }
+
+    let _ = Command::new("xdg-open")
+        .arg(&full_url)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+
+    json_ok_bytes(&serde_json::json!({
+        "ok": true,
+        "authorize_url": full_url,
+        "redirect_uri": redirect_uri
+    }))
+}
+
+fn handle_api_accounts_cli_login(
+    ctx: &StudioContext,
+    req: &ParsedHttpRequest,
+) -> Result<(u16, &'static str, Vec<u8>)> {
+    if !ctx.is_loopback {
+        return Ok(json_error_bytes(
+            403,
+            "Seguridad Zero-Trust: iniciar sesión de CLIs locales solo está permitido en localhost",
+        ));
+    }
+    let parsed: CliLoginRequest = serde_json::from_slice(&req.body)?;
+    let (bin, args, display_cmd): (&str, &[&str], &str) = match parsed.id.trim() {
+        "claude" => ("claude", &["setup-token"], "claude setup-token"),
+        "codex" => ("codex", &["login"], "codex login"),
+        "gemini" => ("gemini", &[], "gemini"),
+        "gcloud" => (
+            "gcloud",
+            &["auth", "application-default", "login"],
+            "gcloud auth application-default login",
+        ),
+        other => {
+            return Ok(json_error_bytes(
+                400,
+                &format!("CLI no soportada '{other}'"),
+            ));
+        }
+    };
+
+    let mut launched = false;
+    let terms = [
+        "x-terminal-emulator",
+        "gnome-terminal",
+        "konsole",
+        "xfce4-terminal",
+        "alacritty",
+        "kitty",
+    ];
+    if let Some(term) = crate::voice::find_binary(&terms, "") {
+        let mut cmd = Command::new(&term);
+        let term_name = Path::new(&term)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("");
+        if term_name == "gnome-terminal" {
+            cmd.arg("--").arg(bin).args(args);
+        } else if term_name == "kitty" {
+            cmd.arg(bin).args(args);
+        } else {
+            cmd.arg("-e").arg(bin).args(args);
+        }
+        launched = cmd
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .is_ok();
+    }
+
+    let message = if launched {
+        format!("Terminal abierto ejecutando `{display_cmd}`. Al finalizar pulsa Re-detectar.")
+    } else {
+        format!(
+            "No se encontró un emulador de terminal gráfico; ejecuta manualmente `{display_cmd}` y pulsa Re-detectar."
+        )
+    };
+
+    json_ok_bytes(&serde_json::json!({
+        "ok": true,
+        "launched": launched,
+        "command": display_cmd,
+        "message": message,
+    }))
+}
+
+async fn handle_api_extensions_list(ctx: &StudioContext) -> Result<(u16, &'static str, Vec<u8>)> {
+    if ctx.auto_start_daemon {
+        let _ = ensure_corvusd_running(&ctx.socket_path).await;
+    }
+    match send_ipc_request(&ctx.socket_path, &IpcRequest::ExtensionsList).await? {
+        IpcPayload::Extensions(ext) => json_ok_bytes(&ext),
+        other => bail!("Respuesta inesperada en ExtensionsList: {other:?}"),
+    }
+}
+
+async fn handle_api_extensions_mcp_upsert(
+    ctx: &StudioContext,
+    req: &ParsedHttpRequest,
+) -> Result<(u16, &'static str, Vec<u8>)> {
+    let server: McpServerConfig =
+        serde_json::from_slice(&req.body).context("JSON de servidor MCP inválido")?;
+    if !ctx.is_loopback && matches!(server.transport, McpTransport::Stdio { .. }) {
+        return Ok(json_error_bytes(
+            403,
+            "Seguridad Zero-Trust: los servidores MCP stdio solo pueden configurarse desde la sesión local",
+        ));
+    }
+    match send_ipc_request(
+        &ctx.socket_path,
+        &IpcRequest::McpServerUpsert {
+            server: Box::new(server),
+        },
+    )
+    .await?
+    {
+        IpcPayload::McpServerUpdated(srv) => json_ok_bytes(&srv),
+        other => bail!("Respuesta inesperada en McpServerUpsert: {other:?}"),
+    }
+}
+
+async fn handle_api_extensions_mcp_delete(
+    ctx: &StudioContext,
+    req: &ParsedHttpRequest,
+) -> Result<(u16, &'static str, Vec<u8>)> {
+    let parsed: ExtensionIdRequest = serde_json::from_slice(&req.body)?;
+    send_ipc_request(
+        &ctx.socket_path,
+        &IpcRequest::McpServerDelete { id: parsed.id },
+    )
+    .await?;
+    json_ok_bytes(&serde_json::json!({ "ok": true }))
+}
+
+async fn handle_api_extensions_mcp_probe(
+    ctx: &StudioContext,
+    req: &ParsedHttpRequest,
+) -> Result<(u16, &'static str, Vec<u8>)> {
+    if ctx.auto_start_daemon {
+        let _ = ensure_corvusd_running(&ctx.socket_path).await;
+    }
+    let parsed: ExtensionIdRequest = serde_json::from_slice(&req.body)?;
+    match send_ipc_request(
+        &ctx.socket_path,
+        &IpcRequest::McpServerProbe { id: parsed.id },
+    )
+    .await?
+    {
+        IpcPayload::McpServerUpdated(srv) => json_ok_bytes(&srv),
+        other => bail!("Respuesta inesperada en McpServerProbe: {other:?}"),
+    }
+}
+
+async fn handle_api_extensions_mcp_import(
+    ctx: &StudioContext,
+    req: &ParsedHttpRequest,
+) -> Result<(u16, &'static str, Vec<u8>)> {
+    if !ctx.is_loopback {
+        return Ok(json_error_bytes(
+            403,
+            "Seguridad Zero-Trust: importar configuraciones mcpServers JSON solo está permitido en localhost",
+        ));
+    }
+    let parsed: McpImportRequest = serde_json::from_slice(&req.body)?;
+    match send_ipc_request(
+        &ctx.socket_path,
+        &IpcRequest::McpImportJson {
+            raw_json: parsed.raw_json,
+        },
+    )
+    .await?
+    {
+        IpcPayload::McpImported { count, servers } => json_ok_bytes(&serde_json::json!({
+            "count": count,
+            "servers": servers,
+        })),
+        other => bail!("Respuesta inesperada en McpImportJson: {other:?}"),
+    }
+}
+
+async fn handle_api_extensions_tool_upsert(
+    ctx: &StudioContext,
+    req: &ParsedHttpRequest,
+) -> Result<(u16, &'static str, Vec<u8>)> {
+    let tool: CustomToolConfig =
+        serde_json::from_slice(&req.body).context("JSON de herramienta personalizada inválido")?;
+    if !ctx.is_loopback && matches!(tool.kind, CustomToolKind::SandboxCommand { .. }) {
+        return Ok(json_error_bytes(
+            403,
+            "Seguridad Zero-Trust: las herramientas SandboxCommand solo pueden crearse desde la sesión local",
+        ));
+    }
+    match send_ipc_request(
+        &ctx.socket_path,
+        &IpcRequest::CustomToolUpsert {
+            tool: Box::new(tool),
+        },
+    )
+    .await?
+    {
+        IpcPayload::CustomToolUpdated(t) => json_ok_bytes(&t),
+        other => bail!("Respuesta inesperada en CustomToolUpsert: {other:?}"),
+    }
+}
+
+async fn handle_api_extensions_tool_delete(
+    ctx: &StudioContext,
+    req: &ParsedHttpRequest,
+) -> Result<(u16, &'static str, Vec<u8>)> {
+    let parsed: ExtensionIdRequest = serde_json::from_slice(&req.body)?;
+    send_ipc_request(
+        &ctx.socket_path,
+        &IpcRequest::CustomToolDelete { id: parsed.id },
+    )
+    .await?;
+    json_ok_bytes(&serde_json::json!({ "ok": true }))
 }
 
 #[cfg(test)]
@@ -3343,6 +4294,23 @@ mod tests {
             STUDIO_HTML.contains("!navigator.userAgent.includes('CorvusADE/')"),
             "El registro del Service Worker debe estar desactivado dentro de CorvusADE/"
         );
+        assert!(
+            !STUDIO_HTML.contains(".msg-card {"),
+            "El chat debe usar el diseño plano moderno .chat-turn y no burbujas .msg-card"
+        );
+        for marker in [
+            "chat-turn",
+            "think-block",
+            "Accounts",
+            "Extensions",
+            "/api/accounts",
+            "/api/extensions",
+        ] {
+            assert!(
+                STUDIO_HTML.contains(marker),
+                "La UI debe contener el componente actualizado '{marker}'"
+            );
+        }
 
         let mut actions = HashSet::new();
         let mut cursor = 0usize;
@@ -3453,5 +4421,101 @@ mod tests {
             "no debe listar directorios ocultos: {msg}"
         );
         assert!(validate_git_repo_for_agent(&subrepo).is_ok());
+    }
+
+    #[test]
+    fn pkce_s256_challenge_matches_rfc_7636_vector() {
+        // Vector oficial del Apéndice B del RFC 7636.
+        let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+        let expected = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
+        assert_eq!(sha256_pkce_challenge(verifier), expected);
+    }
+
+    #[tokio::test]
+    async fn studio_server_blocks_remote_stdio_sandbox_and_oauth_actions() {
+        let tmp = TempDir::new().expect("tempdir");
+        let (addr, _tok, handle) = spawn_studio_server(StudioServerConfig {
+            bind_addr: "0.0.0.0:0".parse().unwrap(),
+            socket_path: tmp.path().join("no.sock"),
+            default_model: "gemma4:e4b-it-qat".to_string(),
+            auto_start_daemon: false,
+            auth_token: Some("sec05-tok".to_string()),
+            open_browser: false,
+            web_only: true,
+            initial_workspace: Some(tmp.path().to_path_buf()),
+        })
+        .await
+        .expect("spawn remote studio");
+
+        let connect_addr: SocketAddr = format!("127.0.0.1:{}", addr.port()).parse().unwrap();
+
+        let cases: Vec<(&str, String)> = vec![
+            (
+                "/api/extensions/mcp",
+                serde_json::json!({
+                    "id": "fs",
+                    "name": "Filesystem",
+                    "enabled": true,
+                    "transport": { "type": "stdio", "command": "npx", "args": [], "env": {} }
+                })
+                .to_string(),
+            ),
+            (
+                "/api/extensions/mcp/import",
+                serde_json::json!({ "raw_json": "{}" }).to_string(),
+            ),
+            (
+                "/api/extensions/tool",
+                serde_json::json!({
+                    "id": "custom1",
+                    "name": "custom1",
+                    "description": "demo",
+                    "parameters_schema": {"type": "object"},
+                    "enabled": true,
+                    "kind": { "type": "sandbox_command", "command": "/bin/echo", "args_template": ["hi"] }
+                })
+                .to_string(),
+            ),
+            (
+                "/api/accounts/oauth/start",
+                serde_json::json!({
+                    "account_id": "gemini",
+                    "provider": "gemini",
+                    "authorize_url": "https://accounts.google.com/o/oauth2/v2/auth",
+                    "token_url": "https://oauth2.googleapis.com/token",
+                    "client_id": "demo-client"
+                })
+                .to_string(),
+            ),
+            (
+                "/api/accounts/cli-login",
+                serde_json::json!({ "id": "claude" }).to_string(),
+            ),
+            (
+                "/api/ipc",
+                serde_json::json!({
+                    "payload": {
+                        "op": "mcp_import_json",
+                        "args": { "raw_json": "{}" }
+                    }
+                })
+                .to_string(),
+            ),
+        ];
+
+        for (path, body) in cases {
+            let raw = format!(
+                "POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nX-Corvus-Token: sec05-tok\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                addr.port(),
+                body.len()
+            );
+            let resp = http_raw_call(connect_addr, &raw).await;
+            assert!(
+                resp.starts_with("HTTP/1.1 403 Forbidden"),
+                "Se esperaba 403 Forbidden para {path} en modo remoto, recibido:\n{resp}"
+            );
+        }
+
+        handle.abort();
     }
 }

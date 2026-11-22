@@ -853,27 +853,105 @@
       gap: var(--gap-base);
     }
 
-    /* Chat View */
-    .chat-layout { display: flex; flex-direction: column; height: 100%; min-height: 0; gap: 9px; }
-    .chat-stream { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; padding-right: 4px; }
-    .msg-card {
-      padding: 11px 14px;
-      border-radius: var(--radius-md);
-      border: 1px solid var(--border-subtle);
-      background: var(--assistant-bubble);
-      max-width: 94%;
+    /* Chat View — Plano moderno estilo VS Code / Antigravity */
+    .chat-layout { display: flex; flex-direction: column; height: 100%; min-height: 0; gap: 0; }
+    .chat-topbar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+      padding: 6px 12px;
+      border-bottom: 1px solid var(--border-subtle);
+      background: var(--bg-surface);
     }
-    .msg-card.user { align-self: flex-end; background: var(--user-bubble); border-color: var(--accent-border); }
-    .msg-card.system { border-left: 3px solid var(--warning); }
-    .msg-meta {
+    .flat-banner {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      padding: 8px 14px;
+      border-bottom: 1px solid var(--border-subtle);
+      border-left: 3px solid var(--accent);
+      background: color-mix(in srgb, var(--accent) 8%, transparent);
+      font-size: 0.81rem;
+    }
+    .flat-banner.warn {
+      border-left-color: var(--warning);
+      background: color-mix(in srgb, var(--warning) 8%, transparent);
+    }
+    .chat-stream {
+      flex: 1;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 0;
+      padding: 0;
+    }
+    .chat-turn {
+      padding: 14px 16px;
+      border-bottom: 1px solid var(--border-subtle);
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      background: transparent;
+    }
+    .chat-turn.user {
+      background: color-mix(in srgb, var(--bg-surface) 70%, transparent);
+      border-left: 2px solid var(--accent);
+      padding-left: 14px;
+    }
+    .chat-turn.system {
+      background: color-mix(in srgb, var(--warning) 7%, transparent);
+      border-left: 2px solid var(--warning);
+      padding-left: 14px;
+    }
+    .turn-head {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      margin-bottom: 5px;
-      font-size: 0.76rem;
+      gap: 8px;
+      font-size: 0.77rem;
       color: var(--text-muted);
     }
-    .msg-body { white-space: pre-wrap; word-break: break-word; }
+    .turn-author {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+    .role-badge {
+      width: 20px;
+      height: 20px;
+      border-radius: 5px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 0.68rem;
+      font-weight: 700;
+      border: 1px solid var(--border-strong);
+      background: var(--bg-elevated);
+      color: var(--text-secondary);
+      flex-shrink: 0;
+    }
+    .chat-turn.user .role-badge {
+      color: var(--accent);
+      border-color: var(--accent-border);
+      background: color-mix(in srgb, var(--accent) 12%, transparent);
+    }
+    .chat-turn.assistant .role-badge {
+      color: var(--purple);
+      border-color: color-mix(in srgb, var(--purple) 45%, var(--border-strong));
+      background: color-mix(in srgb, var(--purple) 12%, transparent);
+    }
+    .turn-body {
+      white-space: pre-wrap;
+      word-break: break-word;
+      padding-left: 28px;
+      font-size: 0.91rem;
+      line-height: 1.56;
+    }
+    .chat-turn .att-chips { padding-left: 28px; }
 
     .code-block {
       margin: 8px 0;
@@ -894,14 +972,28 @@
     }
     .code-block pre { padding: 10px; overflow-x: auto; }
 
-    .chat-composer {
+    .chat-dock {
+      padding: 8px 12px 10px;
+      border-top: 1px solid var(--border-subtle);
       background: var(--bg-surface);
+    }
+    .chat-composer {
+      background: var(--bg-input);
       border: 1px solid var(--border-strong);
-      border-radius: var(--radius-md);
-      padding: 9px;
+      border-radius: 8px;
+      padding: 8px 10px;
       display: flex;
       flex-direction: column;
-      gap: 7px;
+      gap: 6px;
+      transition: border-color var(--transition);
+    }
+    .chat-composer:focus-within { border-color: var(--accent); }
+    .chat-composer .textarea {
+      border: none;
+      background: transparent;
+      padding: 2px 2px;
+      resize: vertical;
+      min-height: 52px;
     }
 
     /* Code Editor View */
@@ -1260,7 +1352,9 @@
       left: 0;
       bottom: calc(100% + 8px);
       z-index: 60;
-      width: min(320px, 88vw);
+      width: min(360px, 90vw);
+      max-height: 360px;
+      overflow-y: auto;
       background: var(--bg-surface);
       border: 1px solid var(--border-strong);
       border-radius: var(--radius-md);
@@ -1268,40 +1362,79 @@
       padding: 10px 12px;
       display: flex;
       flex-direction: column;
-      gap: 7px;
+      gap: 6px;
+    }
+    .tools-group-hdr {
+      font-size: 0.7rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--text-muted);
+      margin-top: 4px;
+      padding-top: 4px;
+      border-top: 1px solid var(--border-subtle);
     }
     .tool-toggle-row {
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 8px;
-      font-size: 0.8rem;
+      font-size: 0.79rem;
       color: var(--text-secondary);
       cursor: pointer;
     }
-    .thought-live, .thought-panel {
+    .think-block {
+      margin: 2px 0 2px 28px;
+      font-size: 0.8rem;
+    }
+    .think-summary {
+      list-style: none;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 3px 8px;
+      border-radius: 5px;
+      color: var(--text-muted);
+      font-weight: 500;
+      user-select: none;
+      transition: background var(--transition), color var(--transition);
+    }
+    .think-summary::-webkit-details-marker { display: none; }
+    .think-summary:hover {
+      background: var(--bg-elevated);
+      color: var(--text-secondary);
+    }
+    .think-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--purple);
+      flex-shrink: 0;
+    }
+    .think-block.live .think-dot {
+      background: var(--accent);
+      box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 25%, transparent);
+    }
+    .think-rail {
+      margin: 6px 0 2px 7px;
+      padding-left: 12px;
+      border-left: 2px solid var(--border-strong);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .think-text {
+      margin: 0;
+      padding: 7px 10px;
       background: var(--bg-input);
       border: 1px solid var(--border-subtle);
-      border-left: 3px solid var(--purple);
-      border-radius: var(--radius-sm);
-      padding: 8px 11px;
-      margin-bottom: 8px;
-      font-size: 0.81rem;
-    }
-    .thought-panel summary {
-      cursor: pointer;
-      font-weight: 600;
-      color: var(--text-secondary);
-      user-select: none;
-    }
-    .thought-box {
-      margin-top: 7px;
-      padding: 7px 9px;
-      background: var(--bg-sidebar);
       border-radius: 5px;
       color: var(--text-secondary);
       white-space: pre-wrap;
-      font-size: 0.78rem;
+      font-family: var(--font-mono);
+      font-size: 0.75rem;
+      line-height: 1.48;
       max-height: 220px;
       overflow-y: auto;
     }
@@ -1309,13 +1442,12 @@
       display: flex;
       flex-direction: column;
       gap: 4px;
-      margin-top: 7px;
     }
-    .trace-item {
+    .step-row, .trace-item {
       display: flex;
       align-items: flex-start;
       gap: 7px;
-      font-size: 0.77rem;
+      font-size: 0.76rem;
       color: var(--text-secondary);
     }
     .trace-badge {
@@ -1328,6 +1460,23 @@
     .trace-badge.running { color: var(--accent); }
     .trace-badge.warn { color: var(--warning); }
     .trace-badge.error { color: var(--danger); }
+    .accounts-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+    .account-card, .ext-card {
+      padding: 11px 13px;
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+      background: var(--bg-surface);
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+    .account-card.selected { border-color: var(--accent); }
+    .account-card.active-acct { border-left: 3px solid var(--success); }
 
     /* Rich Prose Markdown */
     .md-prose { white-space: normal; line-height: 1.56; }
@@ -1410,6 +1559,9 @@
               <button class="menu-option" data-act="open-singleton" data-kind="Orchestration" data-title="Fan-Out & DAG"><span>Fan-Out & DAG</span></button>
               <button class="menu-option" data-act="open-singleton" data-kind="Memory" data-title="Context Graph"><span>Context Graph (Obsidian)</span></button>
               <button class="menu-option" data-act="open-singleton" data-kind="Integrations" data-title="CDP / Conectores / E2EE"><span>CDP / Conectores / E2EE</span></button>
+              <div class="menu-sep"></div>
+              <button class="menu-option" data-act="open-singleton" data-kind="Accounts" data-title="Cuentas & Modelos"><span>Cuentas & Modelos (OpenAI, Claude, Gemini, OAuth)</span></button>
+              <button class="menu-option" data-act="open-singleton" data-kind="Extensions" data-title="Tools & MCPs"><span>Tools & MCPs (Servidores + Custom Tools)</span></button>
               <button class="menu-option" data-act="open-singleton" data-kind="Settings" data-title="Configuración"><span>Configuración</span></button>
               <button class="menu-option" data-act="open-singleton" data-kind="Help" data-title="Ayuda"><span>Ayuda</span></button>
             </div>
@@ -1543,6 +1695,12 @@
           </button>
         </div>
         <div class="activity-group">
+          <button class="act-btn" id="act-accounts" data-act="open-singleton" data-kind="Accounts" data-title="Cuentas & Modelos" title="Cuentas & Modelos (OpenAI, Claude, Gemini, OAuth, CLI)">
+            <svg class="icon" viewBox="0 0 24 24"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+          </button>
+          <button class="act-btn" id="act-extensions" data-act="open-singleton" data-kind="Extensions" data-title="Tools & MCPs" title="Tools Personalizadas & Servidores MCP">
+            <svg class="icon" viewBox="0 0 24 24"><rect x="3" y="3" width="8" height="8" rx="1"/><rect x="13" y="3" width="8" height="8" rx="1"/><rect x="3" y="13" width="8" height="8" rx="1"/><path d="M17 13v8"/><path d="M13 17h8"/></svg>
+          </button>
           <button class="act-btn" id="act-settings" data-act="open-singleton" data-kind="Settings" data-title="Configuración" title="Configuración y Seguridad">
             <svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
           </button>
@@ -1656,6 +1814,8 @@
       skills: '<svg class="icon" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>',
       dag: '<svg class="icon" viewBox="0 0 24 24"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>',
       graph: '<svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><circle cx="19" cy="5" r="2"/><circle cx="5" cy="19" r="2"/><circle cx="5" cy="5" r="2"/><circle cx="19" cy="19" r="2"/><path d="m14.2 9.8 3.3-3.3"/><path d="m6.5 17.5 3.3-3.3"/><path d="m9.8 9.8-3.3-3.3"/><path d="m14.2 14.2 3.3 3.3"/></svg>',
+      accounts: '<svg class="icon" viewBox="0 0 24 24"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>',
+      extensions: '<svg class="icon" viewBox="0 0 24 24"><rect x="3" y="3" width="8" height="8" rx="1"/><rect x="13" y="3" width="8" height="8" rx="1"/><rect x="3" y="13" width="8" height="8" rx="1"/><path d="M17 13v8"/><path d="M13 17h8"/></svg>',
       plug: '<svg class="icon" viewBox="0 0 24 24"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg>',
       settings: '<svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>',
       help: '<svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>',
@@ -1676,6 +1836,8 @@
         sessions: [],
         selectedSessionId: null,
         workspaceRoot: '',
+        workspaceIsGit: true,
+        gitSubrepos: [],
         fileTree: [],
         expandedDirs: {},
         dirChildren: {},
@@ -1693,6 +1855,58 @@
         remoteDevices: null,
         remoteAlerts: null,
         externalIssues: null,
+        accounts: [],
+        cliAccounts: [],
+        extensions: { mcp_servers: [], custom_tools: [] },
+        selectedAccountId: 'openai',
+        lastAccountTest: null,
+        accountForm: {
+          id: 'openai',
+          label: 'OpenAI',
+          provider: 'openai',
+          auth_mode: 'api_key',
+          base_url: 'https://api.openai.com/v1',
+          default_model: 'gpt-4o',
+          modelsText: 'gpt-4o, gpt-4o-mini, o3-mini',
+          secret_token: '',
+          account_hint: '',
+          oauth_client_id: '',
+          set_active: true
+        },
+        oauthForm: {
+          account_id: 'gemini',
+          provider: 'gemini',
+          authorize_url: 'https://accounts.google.com/o/oauth2/v2/auth',
+          token_url: 'https://oauth2.googleapis.com/token',
+          client_id: '',
+          client_secret: '',
+          scope: 'https://www.googleapis.com/auth/generative-language.retriever openid email'
+        },
+        extMcpForm: {
+          id: 'filesystem',
+          name: 'Filesystem',
+          transportType: 'stdio',
+          command: 'npx',
+          argsText: '-y @modelcontextprotocol/server-filesystem .',
+          envText: '',
+          url: '',
+          headersText: '',
+          enabled: true
+        },
+        extToolForm: {
+          id: 'check_tests',
+          name: 'check_tests',
+          description: 'Ejecuta verificación rápida en el workspace dentro de bwrap',
+          kindType: 'sandbox_command',
+          command: '/usr/bin/cargo',
+          argsText: 'test --quiet',
+          method: 'GET',
+          url_template: '',
+          headersText: '',
+          schemaText: '{\n  "type": "object",\n  "properties": {},\n  "required": []\n}',
+          enabled: true
+        },
+        extImportJson: '{\n  "mcpServers": {\n    "filesystem": {\n      "command": "npx",\n      "args": ["-y", "@modelcontextprotocol/server-filesystem", "."]\n    }\n  }\n}',
         voiceDiag: null,
         security: { token_active: true, is_loopback: true, workspace_confined: true },
         logs: [],
@@ -1762,6 +1976,7 @@
           id: 1,
           title: 'Chat IA #1',
           sessionId: null,
+          model: '',
           composer: '',
           attachments: [],
           agentMode: 'single',
@@ -1779,7 +1994,7 @@
             {
               role: 'system',
               time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-              content: 'Corvus Workbench activo. Adjunta fragmentos desde el Editor, imágenes o archivos y alterna tools o modo Multiagente.'
+              content: 'Corvus Workbench activo. Selecciona proveedor/modelo (Ollama, OpenAI, Claude, Gemini o CLI), adjunta archivos o imágenes y gestiona Tools/MCPs en el compositor.'
             }
           ]
         }
@@ -2150,6 +2365,11 @@
             }
             this.state.workspaceRoot = data.workspace_root;
           }
+          this.state.workspaceIsGit = data.workspace_is_git !== false;
+          this.state.gitSubrepos = data.git_subrepos || [];
+          this.state.accounts = data.accounts || [];
+          this.state.cliAccounts = data.cli_accounts || [];
+          if (data.extensions) this.state.extensions = data.extensions;
           if (data.file_tree) this.state.fileTree = data.file_tree;
           for (const expPath of Object.keys(this.state.expandedDirs || {})) {
             this.api(`/api/fs/children?path=${encodeURIComponent(expPath)}`)
@@ -2401,6 +2621,7 @@
           id,
           title: `Chat IA #${id}`,
           sessionId: this.state.selectedSessionId,
+          model: '',
           composer: '',
           attachments: [],
           agentMode: 'single',
@@ -2728,7 +2949,8 @@
           const requestedSessionId = chat.sessionId || this.state.selectedSessionId || null;
           this.setStatus('Iniciando turno de agente en corvusd…');
 
-          const enabledTools = Object.keys(chat.tools || {}).filter(k => chat.tools[k]);
+          const enabledTools = this.computeEnabledToolsList(chat);
+          const chosenModel = chat.model || this.activeChatDefaultModel() || this.state.settings.default_model || 'gemma4:e4b-it-qat';
           const payloadAtts = atts.map(a => ({
             kind: a.kind,
             name: a.name,
@@ -2746,7 +2968,7 @@
             body: JSON.stringify({
               session_id: requestedSessionId,
               repo_path: this.state.workspaceRoot || null,
-              model: this.state.settings.default_model || 'gemma4:e4b-it-qat',
+              model: chosenModel,
               profile: 'local-compact',
               prompt: promptText,
               attachments: payloadAtts,
@@ -2807,10 +3029,12 @@
           const reply = finalJob.response || '';
           chat.messages.push({
             role: 'assistant',
+            model: chosenModel,
             time: `${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} · ${finalJob.iterations || 0} iter · ${finalJob.total_tokens || 0} tok`,
             content: reply,
             trace: {
               agentMode: finalJob.agent_mode || chat.agentMode || 'single',
+              elapsedSecs: finalJob.elapsed_ms ? Math.round(finalJob.elapsed_ms / 1000) : (chat.elapsedSecs || 0),
               steps: finalJob.steps || [],
               thinking: finalJob.thinking || [],
               iterations: finalJob.iterations || 0,
@@ -3213,7 +3437,8 @@
         const iconFor = (k) => ({
           Chat: ICONS.chat, Editor: ICONS.code, Diff: ICONS.diff, Inbox: ICONS.inbox,
           Skills: ICONS.skills, Orchestration: ICONS.dag, Memory: ICONS.graph,
-          Integrations: ICONS.plug, Settings: ICONS.settings, Help: ICONS.help
+          Integrations: ICONS.plug, Accounts: ICONS.accounts, Extensions: ICONS.extensions,
+          Settings: ICONS.settings, Help: ICONS.help
         }[k] || ICONS.file);
 
         bar.innerHTML = pane.tabs.map(t => {
@@ -3259,17 +3484,89 @@
         if (tab.kind === 'Orchestration') return this.renderOrchestrationView(vp);
         if (tab.kind === 'Memory') return this.renderMemoryView(vp);
         if (tab.kind === 'Integrations') return this.renderIntegrationsView(vp);
+        if (tab.kind === 'Accounts') return this.renderAccountsView(vp);
+        if (tab.kind === 'Extensions') return this.renderExtensionsView(vp);
         if (tab.kind === 'Settings') return this.renderSettingsView(vp);
         if (tab.kind === 'Help') return this.renderHelpView(vp);
       },
 
+      activeChatDefaultModel() {
+        const accts = this.state.accounts || [];
+        const active = accts.find(a => a.is_active && a.connected) || accts.find(a => a.connected);
+        if (active) {
+          if (active.id === 'ollama') return active.default_model || this.state.settings.default_model || 'gemma4:e4b-it-qat';
+          return `${active.id}/${active.default_model}`;
+        }
+        return this.state.settings.default_model || 'gemma4:e4b-it-qat';
+      },
+
+      getCustomAndMcpToolList() {
+        const ext = this.state.extensions || { mcp_servers: [], custom_tools: [] };
+        const custom = (ext.custom_tools || [])
+          .filter(t => t.enabled !== false)
+          .map(t => ({ key: t.name, label: `${t.name} (${t.kind?.type === 'http_endpoint' ? 'HTTP' : 'bwrap'})` }));
+        const mcp = [];
+        for (const srv of (ext.mcp_servers || [])) {
+          if (srv.enabled === false) continue;
+          for (const dt of (srv.discovered_tools || [])) {
+            mcp.push({
+              key: dt.namespaced_name,
+              label: `${dt.name} [${srv.name}]`
+            });
+          }
+        }
+        return { custom, mcp };
+      },
+
+      computeEnabledToolsList(chat) {
+        const tools = chat.tools || {};
+        const coreKeys = ['read_file', 'write_file', 'list_files', 'run_in_sandbox', 'git_diff'];
+        const active = coreKeys.filter(k => tools[k] !== false);
+        const { custom, mcp } = this.getCustomAndMcpToolList();
+        for (const t of custom.concat(mcp)) {
+          if (tools[t.key] !== false) active.push(t.key);
+        }
+        return active;
+      },
+
+      buildModelOptionsHtml(selectedVal) {
+        const fallback = this.activeChatDefaultModel();
+        const effective = selectedVal || fallback;
+        const groups = [];
+        const accts = this.state.accounts || [];
+        for (const a of accts) {
+          const models = (a.models && a.models.length) ? a.models : [a.default_model].filter(Boolean);
+          if (!a.connected && a.provider !== 'ollama') continue;
+          const opts = models.map(m => {
+            const val = a.id === 'ollama' ? m : `${a.id}/${m}`;
+            const sel = effective === val ? 'selected' : '';
+            return `<option value="${this.escapeAttr(val)}" ${sel}>${this.escape(a.label)}: ${this.escape(m)}</option>`;
+          }).join('');
+          if (opts) groups.push(`<optgroup label="${this.escapeAttr(a.label)}">${opts}</optgroup>`);
+        }
+        const clis = (this.state.cliAccounts || []).filter(c => c.installed && ['claude', 'codex', 'gemini'].includes(c.id));
+        if (clis.length) {
+          const cliOpts = clis.map(c => {
+            const val = `cli:${c.id}`;
+            const sel = effective === val ? 'selected' : '';
+            const st = c.authenticated ? 'conectada' : 'requiere login';
+            return `<option value="${this.escapeAttr(val)}" ${sel}>CLI: ${this.escape(c.binary)} (${st})</option>`;
+          }).join('');
+          groups.push(`<optgroup label="Cuentas CLI Oficiales">${cliOpts}</optgroup>`);
+        }
+        if (!groups.length) {
+          return `<option value="${this.escapeAttr(effective)}" selected>${this.escape(effective)}</option>`;
+        }
+        return groups.join('');
+      },
+
       renderTraceStepsHtml(steps) {
         if (!steps || !steps.length) return '';
-        const iconFor = (st) => ({ done: '✓', running: '⏳', warn: '⚠', error: '✕' }[st] || '•');
+        const iconFor = (st) => ({ done: '✓', running: '●', warn: '⚠', error: '✕' }[st] || '•');
         return `
           <div class="trace-list">
             ${steps.map(st => `
-              <div class="trace-item">
+              <div class="step-row trace-item">
                 <span class="trace-badge ${this.escapeAttr(st.status || 'done')}">${iconFor(st.status)}</span>
                 <div>
                   <strong>${this.escape(st.title)}</strong>
@@ -3283,21 +3580,26 @@
 
       renderLiveTraceInner(trace) {
         if (!trace) return '';
-        const thoughts = (trace.thinking || []).slice(-3).map(t => `<div class="thought-box">${this.escape(t)}</div>`).join('');
+        const thoughtText = (trace.thinking || []).slice(-4).join('\n\n');
+        const nSteps = (trace.steps || []).length;
         return `
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
-            <strong>🧠 ${this.escape(trace.phase || 'Procesando…')}</strong>
-            <span class="badge accent">${trace.elapsedSecs || 0}s</span>
-          </div>
-          ${thoughts}
-          ${this.renderTraceStepsHtml(trace.steps)}
+          <details class="think-block live" open>
+            <summary class="think-summary">
+              <span class="think-dot"></span>
+              <span>Pensando · ${this.escape(trace.phase || 'Procesando…')} · ${trace.elapsedSecs || 0}s${nSteps ? ` · ${nSteps} pasos` : ''}</span>
+            </summary>
+            <div class="think-rail">
+              ${thoughtText ? `<pre class="think-text">${this.escape(thoughtText)}</pre>` : ''}
+              ${this.renderTraceStepsHtml(trace.steps)}
+            </div>
+          </details>
         `;
       },
 
       renderMessageAttachmentsHtml(atts) {
         if (!atts || !atts.length) return '';
         return `
-          <div class="att-chips" style="margin-bottom:7px">
+          <div class="att-chips" style="margin-bottom:6px">
             ${atts.map(a => {
               if (a.kind === 'image' && a.previewUrl) {
                 return `<img class="msg-img-preview" src="${this.escapeAttr(a.previewUrl)}" alt="${this.escapeAttr(a.name)}" />`;
@@ -3322,38 +3624,63 @@
           { key: 'write_file', label: 'write_file (Escribir archivos)' },
           { key: 'run_in_sandbox', label: 'run_in_sandbox (Ejecutar bwrap)' }
         ];
-        const activeToolsCount = toolCatalog.filter(t => chat.tools?.[t.key]).length;
+        const { custom: customTools, mcp: mcpTools } = this.getCustomAndMcpToolList();
+        const totalToolsCount = toolCatalog.length + customTools.length + mcpTools.length;
+        const activeToolsCount = this.computeEnabledToolsList(chat).length;
+        const currentModel = chat.model || this.activeChatDefaultModel();
+
         const msgs = chat.messages.map((m, idx) => {
-          const roleLabel = { user: 'Tú', assistant: 'Agente Corvus', system: 'Sistema', tool: 'Herramienta' }[m.role] || m.role;
+          const roleLabel = { user: 'Tú', assistant: 'Corvus', system: 'Sistema', tool: 'Tool' }[m.role] || m.role;
+          const badgeChar = { user: 'T', assistant: 'C', system: '!', tool: '⚙' }[m.role] || '•';
           let traceHtml = '';
           if (m.trace && ((m.trace.thinking && m.trace.thinking.length) || (m.trace.steps && m.trace.steps.length))) {
-            const thoughtBlocks = (m.trace.thinking || []).map(t => `<div class="thought-box">${this.escape(t)}</div>`).join('');
-            const modeTxt = { single: 'Agente Único', multi_collab: 'Multiagente Plan→Exec→QA', multi_fanout: 'Fan-Out Paralelo' }[m.trace.agentMode] || m.trace.agentMode;
+            const thoughtText = (m.trace.thinking || []).join('\n\n');
+            const modeTxt = { single: 'Agente', multi_collab: 'Multiagente Plan→Impl→QA', multi_fanout: 'Fan-Out' }[m.trace.agentMode] || m.trace.agentMode;
+            const nSteps = (m.trace.steps || []).length;
+            const durTxt = m.trace.elapsedSecs ? ` · ${m.trace.elapsedSecs}s` : '';
             traceHtml = `
-              <details class="thought-panel">
-                <summary>🧠 Proceso de pensamiento y ejecución (${this.escape(modeTxt)} · ${(m.trace.steps || []).length} pasos)</summary>
-                ${thoughtBlocks}
-                ${this.renderTraceStepsHtml(m.trace.steps)}
+              <details class="think-block">
+                <summary class="think-summary">
+                  <span class="think-dot"></span>
+                  <span>Proceso de pensamiento (${this.escape(modeTxt)} · ${nSteps} pasos${durTxt})</span>
+                </summary>
+                <div class="think-rail">
+                  ${thoughtText ? `<pre class="think-text">${this.escape(thoughtText)}</pre>` : ''}
+                  ${this.renderTraceStepsHtml(m.trace.steps)}
+                </div>
               </details>
             `;
           }
+          const modelPill = m.model ? `<span class="badge">${this.escape(m.model)}</span>` : '';
           return `
-            <div class="msg-card ${m.role}">
-              <div class="msg-meta">
-                <strong>${this.escape(roleLabel)} · ${this.escape(m.time)}</strong>
+            <article class="chat-turn ${m.role}">
+              <div class="turn-head">
+                <span class="turn-author">
+                  <span class="role-badge">${badgeChar}</span>
+                  <strong style="color:var(--text-primary)">${this.escape(roleLabel)}</strong>
+                  <span>${this.escape(m.time)}</span>
+                  ${modelPill}
+                </span>
                 ${m.role === 'assistant' ? `<button class="btn sm ghost" data-act="speak-msg" data-id="${chatId}" data-idx="${idx}">${ICONS.speaker} Escuchar</button>` : ''}
               </div>
               ${this.renderMessageAttachmentsHtml(m.attachments)}
               ${traceHtml}
-              <div class="msg-body md-prose">${this.formatMarkdown(m.content)}</div>
-            </div>
+              <div class="turn-body md-prose">${this.formatMarkdown(m.content)}</div>
+            </article>
           `;
         }).join('');
 
         const liveHtml = chat.sending && chat.liveTrace ? `
-          <div class="thought-live" id="live-trace-${chatId}">
-            ${this.renderLiveTraceInner(chat.liveTrace)}
-          </div>
+          <article class="chat-turn assistant">
+            <div class="turn-head">
+              <span class="turn-author">
+                <span class="role-badge">C</span>
+                <strong style="color:var(--text-primary)">Corvus</strong>
+                <span class="badge accent">${this.escape(currentModel)}</span>
+              </span>
+            </div>
+            <div id="live-trace-${chatId}">${this.renderLiveTraceInner(chat.liveTrace)}</div>
+          </article>
         ` : '';
 
         const chipsHtml = (chat.attachments || []).length ? `
@@ -3371,69 +3698,108 @@
         const toolsPopover = chat.showToolsMenu ? `
           <div class="tools-popover" id="tools-popover-${chatId}">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
-              <strong style="font-size:0.78rem">Herramientas del Sandbox</strong>
+              <strong style="font-size:0.78rem">Tools & Servidores MCP</strong>
               <div style="display:flex;gap:4px">
                 <button class="btn sm" data-act="tools-preset" data-id="${chatId}" data-preset="all">Todas</button>
                 <button class="btn sm" data-act="tools-preset" data-id="${chatId}" data-preset="readonly">Lectura</button>
                 <button class="btn sm" data-act="tools-preset" data-id="${chatId}" data-preset="none">Ninguna</button>
               </div>
             </div>
+            <div class="tools-group-hdr">Núcleo Sandbox</div>
             ${toolCatalog.map(t => `
               <label class="tool-toggle-row">
                 <span>${this.escape(t.label)}</span>
-                <input type="checkbox" data-change="chat-tool-toggle" data-id="${chatId}" data-tool="${this.escapeAttr(t.key)}" ${chat.tools?.[t.key] ? 'checked' : ''} />
+                <input type="checkbox" data-change="chat-tool-toggle" data-id="${chatId}" data-tool="${this.escapeAttr(t.key)}" ${chat.tools?.[t.key] !== false ? 'checked' : ''} />
               </label>
             `).join('')}
+            ${customTools.length ? `<div class="tools-group-hdr">Tools Personalizadas</div>${customTools.map(t => `
+              <label class="tool-toggle-row">
+                <span>${this.escape(t.label)}</span>
+                <input type="checkbox" data-change="chat-tool-toggle" data-id="${chatId}" data-tool="${this.escapeAttr(t.key)}" ${chat.tools?.[t.key] !== false ? 'checked' : ''} />
+              </label>
+            `).join('')}` : ''}
+            ${mcpTools.length ? `<div class="tools-group-hdr">Herramientas MCP</div>${mcpTools.map(t => `
+              <label class="tool-toggle-row">
+                <span class="mono" style="font-size:0.73rem">${this.escape(t.label)}</span>
+                <input type="checkbox" data-change="chat-tool-toggle" data-id="${chatId}" data-tool="${this.escapeAttr(t.key)}" ${chat.tools?.[t.key] !== false ? 'checked' : ''} />
+              </label>
+            `).join('')}` : ''}
+            <div style="display:flex;justify-content:flex-end;margin-top:4px;border-top:1px solid var(--border-subtle);padding-top:6px">
+              <button class="btn sm primary" data-act="open-extensions-tab">+ Gestionar Tools & MCPs</button>
+            </div>
           </div>
         ` : '';
 
         const offlineBanner = !this.state.health ? `
-          <div class="card" style="padding:8px 12px;border-left:3px solid var(--warning);display:flex;justify-content:space-between;align-items:center;gap:8px">
-            <span style="font-size:0.82rem;color:var(--text-secondary)"><code>corvusd</code> no está conectado aún. Pulsa para iniciarlo automáticamente.</span>
+          <div class="flat-banner warn">
+            <span style="color:var(--text-secondary)"><code>corvusd</code> no está conectado aún. Pulsa para iniciarlo automáticamente.</span>
             <button class="btn sm primary" data-act="ensure-daemon">Iniciar corvusd</button>
+          </div>
+        ` : '';
+
+        const subrepos = this.state.gitSubrepos || [];
+        const nonGitBanner = !this.state.workspaceIsGit ? `
+          <div class="flat-banner warn">
+            <div style="min-width:0">
+              <strong>Carpeta actual sin repositorio Git</strong>
+              <div style="font-size:0.77rem;color:var(--text-secondary)">
+                Los agentes ejecutan cada tarea sobre Git worktrees aislados. ${subrepos.length ? 'Repositorios Git detectados dentro de esta carpeta:' : 'Abre un proyecto con .git o crea un Workspace Git.'}
+              </div>
+              ${subrepos.length ? `<div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:5px">${subrepos.map(sr => `<button class="btn sm" data-act="open-subrepo" data-path="${this.escapeAttr(this.state.workspaceRoot + '/' + sr)}">📁 Abrir ${this.escape(sr)}</button>`).join('')}</div>` : ''}
+            </div>
+            <button class="btn sm" data-act="new-workspace">Crear Workspace Git</button>
           </div>
         ` : '';
 
         vp.innerHTML = `
           <div class="chat-layout">
-            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px">
+            <div class="chat-topbar">
               <div style="display:flex;align-items:center;gap:7px">
-                <img src="/icon.svg" style="width:18px;height:18px" alt="Corvus"/>
-                <strong>${this.escape(chat.title)}</strong>
-                <span class="badge accent">${chat.sessionId ? 'Sesión ' + this.escape(chat.sessionId.slice(0, 8)) : 'Auto-sesión'}</span>
+                <img src="/icon.svg" style="width:17px;height:17px" alt="Corvus"/>
+                <strong style="font-size:0.86rem">${this.escape(chat.title)}</strong>
+                <span class="badge accent">${chat.sessionId ? 'Sesión ' + this.escape(chat.sessionId.slice(0, 8)) : 'Nueva sesión'}</span>
               </div>
               <div style="display:flex;gap:5px;flex-wrap:wrap">
-                <button class="btn sm" data-act="quick-prompt" data-id="${chatId}" data-prompt="Analiza la arquitectura de este repositorio y resume los puntos críticos.">Arquitectura</button>
-                <button class="btn sm" data-act="quick-prompt" data-id="${chatId}" data-prompt="Revisa el git diff actual y busca posibles bugs o mejoras.">Revisar diff</button>
+                <button class="btn sm ghost" data-act="quick-prompt" data-id="${chatId}" data-prompt="Analiza la arquitectura de este repositorio y resume los puntos críticos.">Arquitectura</button>
+                <button class="btn sm ghost" data-act="quick-prompt" data-id="${chatId}" data-prompt="Revisa el git diff actual y busca posibles bugs o mejoras.">Revisar diff</button>
+                <button class="btn sm ghost" data-act="open-accounts-tab" title="Conectar OpenAI, Claude, Gemini o CLI">Cuentas</button>
+                <button class="btn sm ghost" data-act="open-extensions-tab" title="Añadir Tools o MCPs">Tools & MCPs</button>
                 <button class="btn sm ghost" data-act="clear-chat" data-id="${chatId}">Limpiar</button>
               </div>
             </div>
             ${offlineBanner}
+            ${nonGitBanner}
             <div class="chat-stream" id="chat-stream-${chatId}">${msgs}${liveHtml}</div>
-            <div class="chat-composer" data-drop-chat="${chatId}">
-              ${chipsHtml}
-              <textarea class="textarea" rows="3" id="chat-input-${chatId}" data-input="chat-composer" data-id="${chatId}" placeholder="Escribe un prompt, pega o arrastra una imagen / archivo… (Ctrl+Enter)">${this.escape(chat.composer)}</textarea>
-              <input type="file" id="chat-img-input-${chatId}" accept="image/*" multiple data-change="chat-files-img" data-id="${chatId}" style="display:none" />
-              <input type="file" id="chat-doc-input-${chatId}" multiple data-change="chat-files-doc" data-id="${chatId}" style="display:none" />
-              <div class="composer-toolbar">
-                ${toolsPopover}
-                <div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center">
-                  <button class="btn sm" data-act="trigger-img-pick" data-id="${chatId}" title="Adjuntar imagen para modelo multimodal">🖼️ Imagen</button>
-                  <button class="btn sm" data-act="trigger-doc-pick" data-id="${chatId}" title="Adjuntar archivo de código o texto">📎 Archivo</button>
-                  <button class="btn sm ${chat.showToolsMenu ? 'primary' : ''}" data-act="toggle-tools-menu" data-id="${chatId}" title="Activar o desactivar tools del agente">🛠 Tools (${activeToolsCount}/${toolCatalog.length})</button>
-                  <select class="select" style="padding:3px 7px;font-size:0.77rem" data-change="chat-agent-mode" data-id="${chatId}" title="Modo de ejecución del agente">
-                    <option value="single" ${chat.agentMode==='single'?'selected':''}>🤖 Agente Único</option>
-                    <option value="multi_collab" ${chat.agentMode==='multi_collab'?'selected':''}>🤝 Multiagente (Plan→Exec→QA)</option>
-                    <option value="multi_fanout" ${chat.agentMode==='multi_fanout'?'selected':''}>⚡ Multiagente Paralelo (Fan-Out)</option>
-                  </select>
-                  <button class="btn sm ${this.voiceRecording ? 'danger' : ''}" data-act="toggle-voice">
-                    ${this.voiceRecording ? '⏹ Transcribir' : '🎙 Whisper'}
+            <div class="chat-dock">
+              <div class="chat-composer" data-drop-chat="${chatId}">
+                ${chipsHtml}
+                <textarea class="textarea" rows="3" id="chat-input-${chatId}" data-input="chat-composer" data-id="${chatId}" placeholder="Escribe un prompt, pega o arrastra una imagen / archivo… (Ctrl+Enter)">${this.escape(chat.composer)}</textarea>
+                <input type="file" id="chat-img-input-${chatId}" accept="image/*" multiple data-change="chat-files-img" data-id="${chatId}" style="display:none" />
+                <input type="file" id="chat-doc-input-${chatId}" multiple data-change="chat-files-doc" data-id="${chatId}" style="display:none" />
+                <div class="composer-toolbar">
+                  ${toolsPopover}
+                  <div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center">
+                    <button class="btn sm ghost" data-act="trigger-img-pick" data-id="${chatId}" title="Adjuntar imagen para modelo multimodal">🖼 Imagen</button>
+                    <button class="btn sm ghost" data-act="trigger-doc-pick" data-id="${chatId}" title="Adjuntar archivo de código o texto">📎 Archivo</button>
+                    <button class="btn sm ${chat.showToolsMenu ? 'primary' : ''}" data-act="toggle-tools-menu" data-id="${chatId}" title="Activar o desactivar tools y MCPs">🛠 Tools (${activeToolsCount}/${totalToolsCount})</button>
+                    <select class="select" style="padding:3px 7px;font-size:0.76rem;max-width:210px" data-change="chat-model" data-id="${chatId}" title="Proveedor y modelo para este turno">
+                      ${this.buildModelOptionsHtml(chat.model)}
+                    </select>
+                    <button class="btn sm ghost" data-act="open-accounts-tab" title="Conectar otra cuenta o clave API">+ Cuenta</button>
+                    <select class="select" style="padding:3px 7px;font-size:0.76rem;width:auto" data-change="chat-agent-mode" data-id="${chatId}" title="Modo de ejecución del agente">
+                      <option value="single" ${chat.agentMode==='single'?'selected':''}>Agente</option>
+                      <option value="multi_collab" ${chat.agentMode==='multi_collab'?'selected':''}>Plan→Impl→QA</option>
+                      <option value="multi_fanout" ${chat.agentMode==='multi_fanout'?'selected':''}>Fan-Out</option>
+                    </select>
+                    <button class="btn sm ${this.voiceRecording ? 'danger' : 'ghost'}" data-act="toggle-voice">
+                      ${this.voiceRecording ? '⏹ STT' : '🎙 Voz'}
+                    </button>
+                    <button class="btn sm ghost" data-act="speak-last">${ICONS.speaker}</button>
+                  </div>
+                  <button class="btn primary sm" id="chat-send-${chatId}" data-act="send-chat" data-id="${chatId}" ${chat.sending ? 'disabled' : ''}>
+                    ${chat.sending ? `Ejecutando… ${chat.elapsedSecs || 0}s` : 'Enviar ↵'}
                   </button>
-                  <button class="btn sm" data-act="speak-last">${ICONS.speaker} Piper</button>
                 </div>
-                <button class="btn primary sm" id="chat-send-${chatId}" data-act="send-chat" data-id="${chatId}" ${chat.sending ? 'disabled' : ''}>
-                  ${chat.sending ? `Ejecutando… ${chat.elapsedSecs || 0}s` : 'Enviar (Ctrl+Enter)'}
-                </button>
               </div>
             </div>
           </div>
@@ -4299,6 +4665,805 @@ depends_on = []</textarea>
         }
       },
 
+      parseKeyValLines(raw) {
+        const text = (raw || '').trim();
+        if (!text) return {};
+        if (text.startsWith('{')) {
+          try {
+            const parsed = JSON.parse(text);
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
+          } catch (_) {}
+        }
+        const out = {};
+        for (const line of text.split('\n')) {
+          const idx = line.indexOf('=');
+          if (idx > 0) {
+            const k = line.slice(0, idx).trim();
+            const v = line.slice(idx + 1).trim();
+            if (k) out[k] = v;
+          }
+        }
+        return out;
+      },
+
+      selectAccountIntoForm(id) {
+        const acc = (this.state.accounts || []).find(a => a.id === id);
+        if (!acc) return;
+        this.state.selectedAccountId = acc.id;
+        this.state.accountForm = {
+          id: acc.id,
+          label: acc.label,
+          provider: acc.provider,
+          auth_mode: acc.auth_mode || 'api_key',
+          base_url: acc.base_url || '',
+          default_model: acc.default_model || '',
+          modelsText: (acc.models || []).join(', '),
+          secret_token: '',
+          account_hint: acc.account_hint || '',
+          oauth_client_id: acc.oauth_client_id || '',
+          set_active: Boolean(acc.is_active)
+        };
+        this.renderPanes();
+      },
+
+      newCustomAccountForm() {
+        this.state.selectedAccountId = '';
+        this.state.accountForm = {
+          id: 'openrouter',
+          label: 'OpenRouter / Custom',
+          provider: 'openai_compatible',
+          auth_mode: 'api_key',
+          base_url: 'https://openrouter.ai/api/v1',
+          default_model: 'openai/gpt-4o',
+          modelsText: 'openai/gpt-4o, anthropic/claude-sonnet-4-5, google/gemini-2.5-pro',
+          secret_token: '',
+          account_hint: '',
+          oauth_client_id: '',
+          set_active: true
+        };
+        this.renderPanes();
+      },
+
+      async saveAccountForm() {
+        const f = this.state.accountForm;
+        try {
+          const models = String(f.modelsText || '')
+            .split(',')
+            .map(s => s.trim())
+            .filter(Boolean);
+          const tok = (f.secret_token || '').trim();
+          const saved = await this.api('/api/accounts', {
+            method: 'POST',
+            body: JSON.stringify({
+              id: (f.id || '').trim(),
+              label: (f.label || '').trim(),
+              provider: f.provider,
+              auth_mode: f.auth_mode,
+              base_url: (f.base_url || '').trim(),
+              default_model: (f.default_model || '').trim(),
+              models,
+              secret_token: tok ? tok : null,
+              account_hint: (f.account_hint || '').trim() || null,
+              oauth_client_id: (f.oauth_client_id || '').trim() || null,
+              set_active: Boolean(f.set_active)
+            })
+          });
+          this.state.accountForm.secret_token = '';
+          this.state.selectedAccountId = saved.id;
+          this.toast(`Cuenta "${saved.label}" guardada en permisos 0o600`, 'success');
+          await this.refreshState(true);
+        } catch (err) {
+          this.toast(`Error guardando cuenta: ${err.message}`, 'danger');
+        }
+      },
+
+      async activateAccount(accountId) {
+        try {
+          const acc = await this.api('/api/accounts/active', {
+            method: 'POST',
+            body: JSON.stringify({ account_id: accountId })
+          });
+          this.toast(`Cuenta activa: ${acc.label} (${acc.default_model})`, 'success');
+          await this.refreshState(true);
+        } catch (err) {
+          this.toast(`Error activando cuenta: ${err.message}`, 'danger');
+        }
+      },
+
+      async testAccount(accountId) {
+        try {
+          this.toast(`Probando conexión con "${accountId}"…`, 'info');
+          const res = await this.api('/api/accounts/test', {
+            method: 'POST',
+            body: JSON.stringify({ account_id: accountId })
+          });
+          this.state.lastAccountTest = res;
+          this.toast(res.ok ? `${accountId}: ${res.message} (${res.latency_ms} ms)` : `${accountId}: ${res.message}`, res.ok ? 'success' : 'danger', 5000);
+          await this.refreshState(true);
+        } catch (err) {
+          this.toast(`Error probando cuenta: ${err.message}`, 'danger');
+        }
+      },
+
+      async deleteAccount(accountId) {
+        const ok = await this.openConfirmModal(
+          'Desconectar / Eliminar cuenta',
+          `¿Quieres desconectar o eliminar la cuenta "${accountId}"?`,
+          'Desconectar'
+        );
+        if (!ok) return;
+        try {
+          await this.api('/api/accounts/delete', {
+            method: 'POST',
+            body: JSON.stringify({ account_id: accountId })
+          });
+          this.toast(`Cuenta "${accountId}" desconectada`, 'info');
+          await this.refreshState(true);
+        } catch (err) {
+          this.toast(`Error desconectando cuenta: ${err.message}`, 'danger');
+        }
+      },
+
+      applyOAuthPreset(preset) {
+        if (preset === 'google') {
+          this.state.oauthForm = {
+            account_id: 'gemini',
+            provider: 'gemini',
+            authorize_url: 'https://accounts.google.com/o/oauth2/v2/auth',
+            token_url: 'https://oauth2.googleapis.com/token',
+            client_id: this.state.oauthForm.client_id || '',
+            client_secret: '',
+            scope: 'https://www.googleapis.com/auth/generative-language.retriever openid email'
+          };
+        } else if (preset === 'openai') {
+          this.state.oauthForm = {
+            account_id: 'openai',
+            provider: 'openai',
+            authorize_url: 'https://auth.openai.com/oauth/authorize',
+            token_url: 'https://auth.openai.com/oauth/token',
+            client_id: this.state.oauthForm.client_id || '',
+            client_secret: '',
+            scope: 'openid profile email offline_access'
+          };
+        } else {
+          this.state.oauthForm = {
+            account_id: 'anthropic',
+            provider: 'anthropic',
+            authorize_url: 'https://console.anthropic.com/oauth/authorize',
+            token_url: 'https://console.anthropic.com/v1/oauth/token',
+            client_id: this.state.oauthForm.client_id || '',
+            client_secret: '',
+            scope: 'user:inference'
+          };
+        }
+        this.renderPanes();
+      },
+
+      async startOAuthFlow() {
+        const f = this.state.oauthForm;
+        try {
+          const res = await this.api('/api/accounts/oauth/start', {
+            method: 'POST',
+            body: JSON.stringify({
+              account_id: (f.account_id || '').trim(),
+              provider: f.provider,
+              authorize_url: (f.authorize_url || '').trim(),
+              token_url: (f.token_url || '').trim(),
+              client_id: (f.client_id || '').trim(),
+              client_secret: (f.client_secret || '').trim() || null,
+              scope: (f.scope || '').trim() || null
+            })
+          });
+          this.toast(`Navegador abierto para OAuth PKCE (callback: ${res.redirect_uri})`, 'info', 6000);
+        } catch (err) {
+          this.toast(`Error iniciando OAuth: ${err.message}`, 'danger');
+        }
+      },
+
+      async launchCliLogin(id) {
+        try {
+          const res = await this.api('/api/accounts/cli-login', {
+            method: 'POST',
+            body: JSON.stringify({ id })
+          });
+          this.toast(res.message || `Ejecuta: ${res.command}`, res.launched ? 'success' : 'info', 6000);
+        } catch (err) {
+          this.toast(`Error lanzando CLI login: ${err.message}`, 'danger');
+        }
+      },
+
+      renderAccountsView(vp) {
+        const accts = this.state.accounts || [];
+        const clis = this.state.cliAccounts || [];
+        const f = this.state.accountForm;
+        const o = this.state.oauthForm;
+        const testRes = this.state.lastAccountTest;
+
+        vp.innerHTML = `
+          <div class="card">
+            <div class="card-header">
+              <div class="card-title">${ICONS.accounts}<span>Cuentas & Modelos LLM (Tokens API, OAuth PKCE y CLI Oficiales)</span></div>
+              <div style="display:flex;gap:6px">
+                <button class="btn sm" data-act="acct-refresh">Actualizar</button>
+                <button class="btn sm primary" data-act="acct-new">+ Proveedor Compatible</button>
+              </div>
+            </div>
+            <p style="font-size:0.82rem;color:var(--text-secondary)">
+              Conecta tus cuentas de OpenAI, Anthropic Claude, Google Gemini u OpenRouter mediante API Key / Token OAuth (almacenado en local <code>0o600</code> y nunca reenviado a la UI), o reutiliza tus sesiones de Claude Code, Codex y Gemini CLI.
+            </p>
+          </div>
+
+          <div class="accounts-grid">
+            ${accts.map(a => `
+              <div class="account-card ${a.is_active ? 'active-acct' : ''} ${this.state.selectedAccountId === a.id ? 'selected' : ''}">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+                  <strong>${this.escape(a.label)}</strong>
+                  <div style="display:flex;gap:4px">
+                    ${a.is_active ? '<span class="badge success">Activa</span>' : ''}
+                    <span class="badge ${a.connected ? 'accent' : ''}">${a.connected ? 'Conectada' : 'Sin clave'}</span>
+                  </div>
+                </div>
+                <div class="mono" style="font-size:0.75rem;color:var(--text-muted)">
+                  ${this.escape(a.provider)} · modelo base: <strong>${this.escape(a.default_model)}</strong>
+                </div>
+                ${a.masked_credential ? `<div class="mono" style="font-size:0.73rem;color:var(--text-secondary)">Credencial: <code>${this.escape(a.masked_credential)}</code></div>` : ''}
+                <div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:auto">
+                  <button class="btn sm" data-act="acct-select" data-id="${this.escapeAttr(a.id)}">Configurar</button>
+                  <button class="btn sm primary" data-act="acct-activate" data-id="${this.escapeAttr(a.id)}">Usar</button>
+                  <button class="btn sm" data-act="acct-test" data-id="${this.escapeAttr(a.id)}">Probar</button>
+                  ${a.id !== 'ollama' ? `<button class="btn sm ghost" data-act="acct-delete" data-id="${this.escapeAttr(a.id)}">Limpiar</button>` : ''}
+                </div>
+              </div>
+            `).join('')}
+          </div>
+
+          ${testRes ? `
+            <div class="card" style="border-left:3px solid ${testRes.ok ? 'var(--success)' : 'var(--danger)'}">
+              <strong>Resultado prueba (${this.escape(testRes.account_id)}):</strong>
+              <span style="margin-left:6px">${this.escape(testRes.message)}</span>
+              ${(testRes.models || []).length ? `<div class="mono" style="font-size:0.74rem;color:var(--text-muted);margin-top:4px">Modelos detectados: ${this.escape(testRes.models.slice(0, 10).join(', '))}</div>` : ''}
+            </div>
+          ` : ''}
+
+          <div class="grid-2">
+            <div class="card">
+              <div class="card-title" style="margin-bottom:8px">Configurar Cuenta / API Key / OAuth Token</div>
+              <div style="display:flex;flex-direction:column;gap:8px">
+                <div class="grid-2">
+                  <label>ID cuenta
+                    <input class="input mono" data-input="acct-id" value="${this.escapeAttr(f.id)}" placeholder="openai / anthropic / gemini / custom" />
+                  </label>
+                  <label>Etiqueta visible
+                    <input class="input" data-input="acct-label" value="${this.escapeAttr(f.label)}" />
+                  </label>
+                </div>
+                <div class="grid-2">
+                  <label>Proveedor
+                    <select class="select" data-change="acct-provider">
+                      <option value="ollama" ${f.provider==='ollama'?'selected':''}>Ollama Local</option>
+                      <option value="openai" ${f.provider==='openai'?'selected':''}>OpenAI</option>
+                      <option value="anthropic" ${f.provider==='anthropic'?'selected':''}>Anthropic Claude</option>
+                      <option value="gemini" ${f.provider==='gemini'?'selected':''}>Google Gemini</option>
+                      <option value="openai_compatible" ${f.provider==='openai_compatible'?'selected':''}>OpenRouter / Compatible</option>
+                    </select>
+                  </label>
+                  <label>Modo Auth
+                    <select class="select" data-change="acct-authmode">
+                      <option value="api_key" ${f.auth_mode==='api_key'?'selected':''}>API Key</option>
+                      <option value="oauth_token" ${f.auth_mode==='oauth_token'?'selected':''}>OAuth Bearer Token</option>
+                      <option value="none" ${f.auth_mode==='none'?'selected':''}>Sin token (Ollama)</option>
+                    </select>
+                  </label>
+                </div>
+                <label>Endpoint Base URL
+                  <input class="input mono" data-input="acct-baseurl" value="${this.escapeAttr(f.base_url)}" />
+                </label>
+                <div class="grid-2">
+                  <label>Modelo por defecto
+                    <input class="input mono" data-input="acct-model" value="${this.escapeAttr(f.default_model)}" />
+                  </label>
+                  <label>Lista de modelos (separados por coma)
+                    <input class="input mono" data-input="acct-models" value="${this.escapeAttr(f.modelsText)}" />
+                  </label>
+                </div>
+                <label>Nuevo Token / API Key (déjalo vacío para conservar el guardado)
+                  <input type="password" class="input mono" data-input="acct-token" value="${this.escapeAttr(f.secret_token)}" placeholder="sk-… / AIza… / OAuth access_token" />
+                </label>
+                <label style="flex-direction:row;align-items:center;gap:6px;font-size:0.82rem">
+                  <input type="checkbox" data-change="acct-setactive" ${f.set_active ? 'checked' : ''} /> Activar para nuevos chats
+                </label>
+                <div style="display:flex;gap:6px">
+                  <button class="btn primary sm" data-act="acct-save">Guardar Cuenta</button>
+                  <button class="btn sm" data-act="acct-test" data-id="${this.escapeAttr(f.id)}">Probar Conexión</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <div class="card-title">Conectar con Cuenta (OAuth PKCE Navegador)</div>
+                <div style="display:flex;gap:4px">
+                  <button class="btn sm" data-act="acct-oauth-preset" data-preset="google">Google</button>
+                  <button class="btn sm" data-act="acct-oauth-preset" data-preset="openai">OpenAI</button>
+                  <button class="btn sm" data-act="acct-oauth-preset" data-preset="anthropic">Anthropic</button>
+                </div>
+              </div>
+              <div style="display:flex;flex-direction:column;gap:7px">
+                <div class="grid-2">
+                  <label>Cuenta destino
+                    <input class="input mono" data-input="oauth-acct" value="${this.escapeAttr(o.account_id)}" />
+                  </label>
+                  <label>Client ID
+                    <input class="input mono" data-input="oauth-client" value="${this.escapeAttr(o.client_id)}" placeholder="Tu OAuth Client ID" />
+                  </label>
+                </div>
+                <label>Authorize URL
+                  <input class="input mono" data-input="oauth-authurl" value="${this.escapeAttr(o.authorize_url)}" />
+                </label>
+                <label>Token URL
+                  <input class="input mono" data-input="oauth-tokenurl" value="${this.escapeAttr(o.token_url)}" />
+                </label>
+                <div class="grid-2">
+                  <label>Scopes OAuth
+                    <input class="input mono" data-input="oauth-scope" value="${this.escapeAttr(o.scope)}" />
+                  </label>
+                  <label>Client Secret (opcional si es app pública)
+                    <input type="password" class="input mono" data-input="oauth-secret" value="${this.escapeAttr(o.client_secret)}" />
+                  </label>
+                </div>
+                <button class="btn primary sm" data-act="acct-oauth-start">Abrir Navegador & Conectar (PKCE)</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div class="card-title">Cuentas CLI Oficiales Detectadas (Claude Code / Codex / Gemini CLI / gcloud ADC)</div>
+              <button class="btn sm" data-act="acct-refresh">Re-detectar</button>
+            </div>
+            <div class="accounts-grid" style="margin-bottom:0">
+              ${clis.map(c => `
+                <div class="account-card">
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+                    <strong>${this.escape(c.label)}</strong>
+                    <span class="badge ${c.authenticated ? 'success' : (c.installed ? 'warning' : '')}">
+                      ${c.authenticated ? 'Autenticada' : (c.installed ? 'Instalada' : 'No instalada')}
+                    </span>
+                  </div>
+                  <div class="mono" style="font-size:0.75rem;color:var(--text-secondary)">${this.escape(c.detail)}</div>
+                  <div class="mono" style="font-size:0.72rem;color:var(--text-muted)">Login: <code>${this.escape(c.login_command)}</code></div>
+                  <div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:auto">
+                    ${c.installed ? `<button class="btn sm" data-act="acct-cli-login" data-id="${this.escapeAttr(c.id)}">Iniciar sesión CLI</button>` : ''}
+                    ${c.installed && ['claude','codex','gemini'].includes(c.id) ? `<button class="btn sm primary" data-act="acct-cli-use" data-id="${this.escapeAttr(c.id)}">Usar en Chat</button>` : ''}
+                  </div>
+                </div>
+              `).join('')}
+            </div>
+          </div>
+        `;
+      },
+
+      applyMcpPreset(preset) {
+        const presets = {
+          filesystem: { id: 'filesystem', name: 'Filesystem MCP', transportType: 'stdio', command: 'npx', argsText: `-y @modelcontextprotocol/server-filesystem ${this.state.workspaceRoot || '.'}`, envText: '', url: '', headersText: '' },
+          github: { id: 'github', name: 'GitHub MCP', transportType: 'stdio', command: 'npx', argsText: '-y @modelcontextprotocol/server-github', envText: 'GITHUB_PERSONAL_ACCESS_TOKEN=', url: '', headersText: '' },
+          fetch: { id: 'fetch', name: 'Fetch Web MCP', transportType: 'stdio', command: 'uvx', argsText: 'mcp-server-fetch', envText: '', url: '', headersText: '' },
+          memory: { id: 'memory', name: 'Memory MCP', transportType: 'stdio', command: 'npx', argsText: '-y @modelcontextprotocol/server-memory', envText: '', url: '', headersText: '' },
+          seqthinking: { id: 'sequential_thinking', name: 'Sequential Thinking MCP', transportType: 'stdio', command: 'npx', argsText: '-y @modelcontextprotocol/server-sequential-thinking', envText: '', url: '', headersText: '' }
+        };
+        const p = presets[preset];
+        if (!p) return;
+        this.state.extMcpForm = { ...p, enabled: true };
+        this.renderPanes();
+      },
+
+      editMcpServer(id) {
+        const srv = (this.state.extensions?.mcp_servers || []).find(s => s.id === id);
+        if (!srv) return;
+        const isHttp = srv.transport?.type === 'http';
+        this.state.extMcpForm = {
+          id: srv.id,
+          name: srv.name,
+          transportType: isHttp ? 'http' : 'stdio',
+          command: isHttp ? '' : (srv.transport?.command || ''),
+          argsText: isHttp ? '' : ((srv.transport?.args || []).join(' ')),
+          envText: isHttp ? '' : Object.entries(srv.transport?.env || {}).map(([k, v]) => `${k}=${v}`).join('\n'),
+          url: isHttp ? (srv.transport?.url || '') : '',
+          headersText: isHttp ? Object.entries(srv.transport?.headers || {}).map(([k, v]) => `${k}=${v}`).join('\n') : '',
+          enabled: srv.enabled !== false
+        };
+        this.renderPanes();
+      },
+
+      async saveMcpForm() {
+        const f = this.state.extMcpForm;
+        try {
+          const transport = f.transportType === 'http'
+            ? {
+                type: 'http',
+                url: (f.url || '').trim(),
+                headers: this.parseKeyValLines(f.headersText)
+              }
+            : {
+                type: 'stdio',
+                command: (f.command || '').trim(),
+                args: (f.argsText || '').trim() ? (f.argsText || '').trim().split(/\s+/) : [],
+                env: this.parseKeyValLines(f.envText)
+              };
+          const saved = await this.api('/api/extensions/mcp', {
+            method: 'POST',
+            body: JSON.stringify({
+              id: (f.id || f.name || '').trim(),
+              name: (f.name || f.id || '').trim(),
+              enabled: Boolean(f.enabled),
+              transport
+            })
+          });
+          this.toast(`Servidor MCP "${saved.name}" guardado. Pulsa Probar para descubrir tools.`, 'success');
+          await this.refreshState(true);
+        } catch (err) {
+          this.toast(`Error guardando servidor MCP: ${err.message}`, 'danger');
+        }
+      },
+
+      async probeMcpServer(id) {
+        try {
+          this.toast(`Consultando tools/list en "${id}"…`, 'info');
+          const res = await this.api('/api/extensions/mcp/probe', {
+            method: 'POST',
+            body: JSON.stringify({ id })
+          });
+          const count = (res.discovered_tools || []).length;
+          if (res.last_error) {
+            this.toast(`Error MCP "${res.name}": ${res.last_error}`, 'warning', 5500);
+          } else {
+            this.toast(`MCP "${res.name}" conectado: ${count} herramienta(s) descubierta(s)`, 'success');
+          }
+          await this.refreshState(true);
+        } catch (err) {
+          this.toast(`Error probando MCP: ${err.message}`, 'danger');
+        }
+      },
+
+      async toggleMcpServer(id) {
+        const srv = (this.state.extensions?.mcp_servers || []).find(s => s.id === id);
+        if (!srv) return;
+        try {
+          await this.api('/api/extensions/mcp', {
+            method: 'POST',
+            body: JSON.stringify({ ...srv, enabled: !srv.enabled })
+          });
+          await this.refreshState(true);
+        } catch (err) {
+          this.toast(`Error cambiando estado MCP: ${err.message}`, 'danger');
+        }
+      },
+
+      async deleteMcpServer(id) {
+        const ok = await this.openConfirmModal('Eliminar servidor MCP', `¿Eliminar el servidor MCP "${id}"?`, 'Eliminar');
+        if (!ok) return;
+        try {
+          await this.api('/api/extensions/mcp/delete', {
+            method: 'POST',
+            body: JSON.stringify({ id })
+          });
+          this.toast(`Servidor MCP "${id}" eliminado`, 'info');
+          await this.refreshState(true);
+        } catch (err) {
+          this.toast(`Error eliminando MCP: ${err.message}`, 'danger');
+        }
+      },
+
+      async importMcpJson() {
+        try {
+          const res = await this.api('/api/extensions/mcp/import', {
+            method: 'POST',
+            body: JSON.stringify({ raw_json: this.state.extImportJson || '' })
+          });
+          this.toast(`Importado(s) ${res.count || 0} servidor(es) MCP correctamente`, 'success');
+          await this.refreshState(true);
+        } catch (err) {
+          this.toast(`Error importando JSON MCP: ${err.message}`, 'danger');
+        }
+      },
+
+      applyCustomToolPreset(preset) {
+        if (preset === 'http') {
+          this.state.extToolForm = {
+            id: 'fetch_status',
+            name: 'fetch_status',
+            description: 'Consulta el estado JSON de un endpoint HTTP',
+            kindType: 'http_endpoint',
+            command: '',
+            argsText: '',
+            method: 'GET',
+            url_template: 'http://127.0.0.1:8080/health?q={{query}}',
+            headersText: '',
+            schemaText: '{\n  "type": "object",\n  "properties": { "query": { "type": "string" } },\n  "required": []\n}',
+            enabled: true
+          };
+        } else {
+          this.state.extToolForm = {
+            id: 'check_tests',
+            name: 'check_tests',
+            description: 'Ejecuta verificación en el workspace dentro del sandbox bwrap',
+            kindType: 'sandbox_command',
+            command: '/usr/bin/cargo',
+            argsText: 'test --quiet',
+            method: 'GET',
+            url_template: '',
+            headersText: '',
+            schemaText: '{\n  "type": "object",\n  "properties": {},\n  "required": []\n}',
+            enabled: true
+          };
+        }
+        this.renderPanes();
+      },
+
+      editCustomTool(id) {
+        const t = (this.state.extensions?.custom_tools || []).find(x => x.id === id || x.name === id);
+        if (!t) return;
+        const isHttp = t.kind?.type === 'http_endpoint';
+        this.state.extToolForm = {
+          id: t.id,
+          name: t.name,
+          description: t.description,
+          kindType: isHttp ? 'http_endpoint' : 'sandbox_command',
+          command: isHttp ? '' : (t.kind?.command || ''),
+          argsText: isHttp ? '' : ((t.kind?.args_template || []).join('\n')),
+          method: isHttp ? (t.kind?.method || 'GET') : 'GET',
+          url_template: isHttp ? (t.kind?.url_template || '') : '',
+          headersText: isHttp ? Object.entries(t.kind?.headers || {}).map(([k, v]) => `${k}=${v}`).join('\n') : '',
+          schemaText: JSON.stringify(t.parameters_schema || { type: 'object', properties: {} }, null, 2),
+          enabled: t.enabled !== false
+        };
+        this.renderPanes();
+      },
+
+      async saveCustomToolForm() {
+        const f = this.state.extToolForm;
+        try {
+          let schema = { type: 'object', properties: {} };
+          if ((f.schemaText || '').trim()) {
+            schema = JSON.parse(f.schemaText);
+          }
+          const rawArgs = (f.argsText || '').trim();
+          const args_template = rawArgs.includes('\n')
+            ? rawArgs.split('\n').map(s => s.trim()).filter(Boolean)
+            : (rawArgs ? rawArgs.split(/\s+/) : []);
+          const kind = f.kindType === 'http_endpoint'
+            ? {
+                type: 'http_endpoint',
+                method: (f.method || 'GET').trim().toUpperCase(),
+                url_template: (f.url_template || '').trim(),
+                headers: this.parseKeyValLines(f.headersText)
+              }
+            : {
+                type: 'sandbox_command',
+                command: (f.command || '').trim(),
+                args_template
+              };
+          const saved = await this.api('/api/extensions/tool', {
+            method: 'POST',
+            body: JSON.stringify({
+              id: (f.id || f.name || '').trim(),
+              name: (f.name || '').trim(),
+              description: (f.description || '').trim(),
+              enabled: Boolean(f.enabled),
+              kind,
+              parameters_schema: schema
+            })
+          });
+          this.toast(`Tool personalizada "${saved.name}" guardada`, 'success');
+          await this.refreshState(true);
+        } catch (err) {
+          this.toast(`Error guardando tool personalizada: ${err.message}`, 'danger');
+        }
+      },
+
+      async toggleCustomTool(id) {
+        const t = (this.state.extensions?.custom_tools || []).find(x => x.id === id);
+        if (!t) return;
+        try {
+          await this.api('/api/extensions/tool', {
+            method: 'POST',
+            body: JSON.stringify({ ...t, enabled: !t.enabled })
+          });
+          await this.refreshState(true);
+        } catch (err) {
+          this.toast(`Error actualizando tool: ${err.message}`, 'danger');
+        }
+      },
+
+      async deleteCustomTool(id) {
+        const ok = await this.openConfirmModal('Eliminar herramienta', `¿Eliminar la tool personalizada "${id}"?`, 'Eliminar');
+        if (!ok) return;
+        try {
+          await this.api('/api/extensions/tool/delete', {
+            method: 'POST',
+            body: JSON.stringify({ id })
+          });
+          this.toast(`Tool "${id}" eliminada`, 'info');
+          await this.refreshState(true);
+        } catch (err) {
+          this.toast(`Error eliminando tool: ${err.message}`, 'danger');
+        }
+      },
+
+      renderExtensionsView(vp) {
+        const ext = this.state.extensions || { mcp_servers: [], custom_tools: [] };
+        const servers = ext.mcp_servers || [];
+        const tools = ext.custom_tools || [];
+        const mf = this.state.extMcpForm;
+        const tf = this.state.extToolForm;
+
+        vp.innerHTML = `
+          <div class="card">
+            <div class="card-header">
+              <div class="card-title">${ICONS.extensions}<span>Tools Personalizadas & Servidores MCP</span></div>
+              <div style="display:flex;gap:5px;flex-wrap:wrap">
+                <button class="btn sm" data-act="ext-mcp-preset" data-preset="filesystem">+ Preset Filesystem</button>
+                <button class="btn sm" data-act="ext-mcp-preset" data-preset="github">+ Preset GitHub</button>
+                <button class="btn sm" data-act="ext-mcp-preset" data-preset="fetch">+ Preset Fetch</button>
+                <button class="btn sm" data-act="ext-mcp-preset" data-preset="memory">+ Preset Memory</button>
+                <button class="btn sm" data-act="ext-mcp-preset" data-preset="seqthinking">+ Sequential Thinking</button>
+              </div>
+            </div>
+            <p style="font-size:0.82rem;color:var(--text-secondary)">
+              Añade servidores MCP (<code>Stdio</code> o <code>HTTP/SSE</code>) o define herramientas propias en sandbox (<code>bwrap</code> sin shell) y endpoints HTTP. Todas quedan disponibles automáticamente en el selector 🛠 Tools del Chat.
+            </p>
+          </div>
+
+          <div class="grid-2">
+            <div class="card">
+              <div class="card-title" style="margin-bottom:8px">Servidores MCP Registrados (${servers.length})</div>
+              <div style="display:flex;flex-direction:column;gap:8px;margin-bottom:10px">
+                ${servers.length ? servers.map(s => `
+                  <div class="ext-card">
+                    <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+                      <strong>${this.escape(s.name)}</strong>
+                      <div style="display:flex;gap:4px">
+                        <span class="badge ${s.enabled ? 'success' : ''}">${s.enabled ? 'Activo' : 'Pausado'}</span>
+                        <span class="badge accent">${this.escape(s.transport?.type || 'stdio')}</span>
+                      </div>
+                    </div>
+                    <div class="mono" style="font-size:0.74rem;color:var(--text-muted)">
+                      ${s.transport?.type === 'http'
+                        ? this.escape(s.transport.url || '')
+                        : this.escape([s.transport?.command || '', ...(s.transport?.args || [])].join(' '))}
+                    </div>
+                    ${s.last_error ? `<div class="mono" style="font-size:0.72rem;color:var(--danger)">${this.escape(s.last_error)}</div>` : ''}
+                    ${(s.discovered_tools || []).length ? `<div style="display:flex;gap:4px;flex-wrap:wrap">${s.discovered_tools.map(dt => `<span class="badge">${this.escape(dt.name)}</span>`).join('')}</div>` : '<div style="font-size:0.75rem;color:var(--text-muted)">Sin tools descubiertas aún (pulsa Probar).</div>'}
+                    <div style="display:flex;gap:5px;flex-wrap:wrap">
+                      <button class="btn sm primary" data-act="ext-mcp-probe" data-id="${this.escapeAttr(s.id)}">Probar (tools/list)</button>
+                      <button class="btn sm" data-act="ext-mcp-edit" data-id="${this.escapeAttr(s.id)}">Editar</button>
+                      <button class="btn sm" data-act="ext-mcp-toggle" data-id="${this.escapeAttr(s.id)}">${s.enabled ? 'Pausar' : 'Activar'}</button>
+                      <button class="btn sm danger" data-act="ext-mcp-delete" data-id="${this.escapeAttr(s.id)}">Eliminar</button>
+                    </div>
+                  </div>
+                `).join('') : '<div style="color:var(--text-muted);font-size:0.82rem">No hay servidores MCP todavía. Usa un preset arriba, el formulario o pega un JSON <code>mcpServers</code>.</div>'}
+              </div>
+
+              <div class="card-title" style="margin-bottom:6px">Añadir / Editar Servidor MCP</div>
+              <div style="display:flex;flex-direction:column;gap:7px">
+                <div class="grid-2">
+                  <label>ID
+                    <input class="input mono" data-input="ext-mcp-id" value="${this.escapeAttr(mf.id)}" />
+                  </label>
+                  <label>Nombre
+                    <input class="input" data-input="ext-mcp-name" value="${this.escapeAttr(mf.name)}" />
+                  </label>
+                </div>
+                <label>Transporte
+                  <select class="select" data-change="ext-mcp-transport">
+                    <option value="stdio" ${mf.transportType==='stdio'?'selected':''}>Stdio (proceso local npx / uvx / binario)</option>
+                    <option value="http" ${mf.transportType==='http'?'selected':''}>HTTP / SSE remoto</option>
+                  </select>
+                </label>
+                ${mf.transportType === 'http' ? `
+                  <label>URL Endpoint MCP
+                    <input class="input mono" data-input="ext-mcp-url" value="${this.escapeAttr(mf.url)}" placeholder="https://…" />
+                  </label>
+                  <label>Cabeceras (CLAVE=VALOR por línea)
+                    <textarea class="textarea mono" rows="2" data-input="ext-mcp-headers">${this.escape(mf.headersText)}</textarea>
+                  </label>
+                ` : `
+                  <label>Comando
+                    <input class="input mono" data-input="ext-mcp-cmd" value="${this.escapeAttr(mf.command)}" placeholder="npx / uvx / python3" />
+                  </label>
+                  <label>Argumentos (separados por espacio)
+                    <input class="input mono" data-input="ext-mcp-args" value="${this.escapeAttr(mf.argsText)}" />
+                  </label>
+                  <label>Variables de entorno (CLAVE=VALOR por línea)
+                    <textarea class="textarea mono" rows="2" data-input="ext-mcp-env">${this.escape(mf.envText)}</textarea>
+                  </label>
+                `}
+                <button class="btn primary sm" data-act="ext-mcp-save">Guardar Servidor MCP</button>
+              </div>
+
+              <div style="margin-top:12px;border-top:1px solid var(--border-subtle);padding-top:10px">
+                <div class="card-title" style="margin-bottom:6px">Importar JSON estilo Claude Desktop / Cursor (mcpServers)</div>
+                <textarea class="textarea mono" rows="4" data-input="ext-mcp-import">${this.escape(this.state.extImportJson)}</textarea>
+                <button class="btn sm" style="margin-top:6px" data-act="ext-mcp-import">Importar JSON mcpServers</button>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <div class="card-title">Tools Personalizadas (${tools.length})</div>
+                <div style="display:flex;gap:4px">
+                  <button class="btn sm" data-act="ext-tool-preset" data-preset="sandbox">Preset Sandbox</button>
+                  <button class="btn sm" data-act="ext-tool-preset" data-preset="http">Preset HTTP</button>
+                </div>
+              </div>
+              <div style="display:flex;flex-direction:column;gap:8px;margin-bottom:10px">
+                ${tools.length ? tools.map(t => `
+                  <div class="ext-card">
+                    <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+                      <strong class="mono">${this.escape(t.name)}</strong>
+                      <div style="display:flex;gap:4px">
+                        <span class="badge ${t.enabled ? 'success' : ''}">${t.enabled ? 'Activa' : 'Pausada'}</span>
+                        <span class="badge accent">${t.kind?.type === 'http_endpoint' ? 'HTTP' : 'Sandbox bwrap'}</span>
+                      </div>
+                    </div>
+                    <div style="font-size:0.78rem;color:var(--text-secondary)">${this.escape(t.description)}</div>
+                    <div style="display:flex;gap:5px;flex-wrap:wrap">
+                      <button class="btn sm" data-act="ext-tool-edit" data-id="${this.escapeAttr(t.id)}">Editar</button>
+                      <button class="btn sm" data-act="ext-tool-toggle" data-id="${this.escapeAttr(t.id)}">${t.enabled ? 'Pausar' : 'Activar'}</button>
+                      <button class="btn sm danger" data-act="ext-tool-delete" data-id="${this.escapeAttr(t.id)}">Eliminar</button>
+                    </div>
+                  </div>
+                `).join('') : '<div style="color:var(--text-muted);font-size:0.82rem">Sin herramientas personalizadas aún.</div>'}
+              </div>
+
+              <div class="card-title" style="margin-bottom:6px">Crear / Editar Herramienta Personalizada</div>
+              <div style="display:flex;flex-direction:column;gap:7px">
+                <div class="grid-2">
+                  <label>Nombre para el LLM (sin espacios)
+                    <input class="input mono" data-input="ext-tool-name" value="${this.escapeAttr(tf.name)}" />
+                  </label>
+                  <label>Tipo de ejecución
+                    <select class="select" data-change="ext-tool-kind">
+                      <option value="sandbox_command" ${tf.kindType==='sandbox_command'?'selected':''}>Comando en Sandbox bwrap</option>
+                      <option value="http_endpoint" ${tf.kindType==='http_endpoint'?'selected':''}>Endpoint HTTP / Webhook</option>
+                    </select>
+                  </label>
+                </div>
+                <label>Descripción para el agente
+                  <input class="input" data-input="ext-tool-desc" value="${this.escapeAttr(tf.description)}" />
+                </label>
+                ${tf.kindType === 'http_endpoint' ? `
+                  <div class="grid-2">
+                    <label>Método HTTP
+                      <select class="select" data-change="ext-tool-method">
+                        ${['GET','POST','PUT','PATCH','DELETE'].map(m => `<option value="${m}" ${tf.method===m?'selected':''}>${m}</option>`).join('')}
+                      </select>
+                    </label>
+                    <label>URL plantilla (usa {{param}})
+                      <input class="input mono" data-input="ext-tool-url" value="${this.escapeAttr(tf.url_template)}" />
+                    </label>
+                  </div>
+                  <label>Cabeceras HTTP (CLAVE=VALOR por línea)
+                    <textarea class="textarea mono" rows="2" data-input="ext-tool-headers">${this.escape(tf.headersText)}</textarea>
+                  </label>
+                ` : `
+                  <label>Binario ejecutable
+                    <input class="input mono" data-input="ext-tool-cmd" value="${this.escapeAttr(tf.command)}" placeholder="/usr/bin/cargo" />
+                  </label>
+                  <label>Argumentos (1 por línea o separados por espacio; soporta {{param}})
+                    <textarea class="textarea mono" rows="2" data-input="ext-tool-args">${this.escape(tf.argsText)}</textarea>
+                  </label>
+                `}
+                <label>JSON Schema de parámetros
+                  <textarea class="textarea mono" rows="4" data-input="ext-tool-schema">${this.escape(tf.schemaText)}</textarea>
+                </label>
+                <button class="btn primary sm" data-act="ext-tool-save">Guardar Tool Personalizada</button>
+              </div>
+            </div>
+          </div>
+        `;
+      },
+
       renderSettingsView(vp) {
         const a = this.state.settings.appearance;
         const v = this.state.settings.voice;
@@ -4333,6 +5498,10 @@ depends_on = []</textarea>
                   <input class="input mono" data-input="default-model" value="${this.escapeAttr(this.state.settings.default_model || '')}" placeholder="gemma4:e4b-it-qat" />
                 </label>
                 <button class="btn sm" data-act="install-desktop">Instalar App de Escritorio / Lanzador Linux</button>
+                <div style="display:flex;gap:6px;flex-wrap:wrap">
+                  <button class="btn sm" data-act="open-accounts-tab">Gestionar Cuentas & Modelos</button>
+                  <button class="btn sm" data-act="open-extensions-tab">Gestionar Tools & MCPs</button>
+                </div>
               </div>
             </div>
 
@@ -4672,6 +5841,8 @@ Arrastrar tab  Suelta cualquier pestaña en el otro panel para combinar vistas</
             <button class="btn" data-act="palette-action" data-sub="new-chat">+ Nuevo Chat IA (Alt+T)</button>
             <button class="btn" data-act="palette-action" data-sub="new-editor">+ Nuevo Editor (Alt+N)</button>
             <button class="btn" data-act="palette-action" data-sub="new-workspace">Generar Nuevo Workspace Zero-Trust</button>
+            <button class="btn" data-act="palette-action" data-sub="open-singleton" data-kind="Accounts" data-title="Cuentas & Modelos">Cuentas & Modelos (OpenAI, Claude, Gemini, OAuth, CLI)</button>
+            <button class="btn" data-act="palette-action" data-sub="open-singleton" data-kind="Extensions" data-title="Tools & MCPs">Tools Personalizadas y Servidores MCP</button>
             <button class="btn" data-act="palette-action" data-sub="install-desktop">Instalar Acceso Directo / App de Escritorio</button>
           </div>
         `);
@@ -4748,13 +5919,48 @@ Arrastrar tab  Suelta cualquier pestaña en el otro panel para combinar vistas</
             if (c && c.tools) {
               const p = d.preset;
               const ro = { read_file: true, list_files: true, git_diff: true, write_file: false, run_in_sandbox: false };
-              for (const k of Object.keys(c.tools)) {
+              const { custom, mcp } = this.getCustomAndMcpToolList();
+              const allKeys = ['read_file', 'write_file', 'list_files', 'run_in_sandbox', 'git_diff']
+                .concat(custom.map(t => t.key), mcp.map(t => t.key));
+              for (const k of allKeys) {
                 c.tools[k] = p === 'all' ? true : (p === 'readonly' ? Boolean(ro[k]) : false);
               }
               this.renderPanes();
             }
             break;
           }
+          case 'open-subrepo': if (d.path) this.openWorkspaceProject(d.path); break;
+          case 'open-accounts-tab': this.openSingleton('Accounts', 'Cuentas & Modelos'); break;
+          case 'open-extensions-tab': this.openSingleton('Extensions', 'Tools & MCPs'); break;
+          case 'acct-select': this.selectAccountIntoForm(d.id); break;
+          case 'acct-new': this.newCustomAccountForm(); break;
+          case 'acct-save': this.saveAccountForm(); break;
+          case 'acct-activate': this.activateAccount(d.id); break;
+          case 'acct-test': this.testAccount(d.id); break;
+          case 'acct-delete': this.deleteAccount(d.id); break;
+          case 'acct-oauth-preset': this.applyOAuthPreset(d.preset); break;
+          case 'acct-oauth-start': this.startOAuthFlow(); break;
+          case 'acct-cli-login': this.launchCliLogin(d.id); break;
+          case 'acct-cli-use': {
+            const prefId = this.findPreferredChatId();
+            if (this.chats[prefId]) this.chats[prefId].model = `cli:${d.id}`;
+            this.toast(`Modelo cambiado a cli:${d.id} en el Chat activo`, 'success');
+            this.renderPanes();
+            break;
+          }
+          case 'acct-refresh': this.refreshState(true); break;
+          case 'ext-mcp-preset': this.applyMcpPreset(d.preset); break;
+          case 'ext-mcp-edit': this.editMcpServer(d.id); break;
+          case 'ext-mcp-save': this.saveMcpForm(); break;
+          case 'ext-mcp-probe': this.probeMcpServer(d.id); break;
+          case 'ext-mcp-toggle': this.toggleMcpServer(d.id); break;
+          case 'ext-mcp-delete': this.deleteMcpServer(d.id); break;
+          case 'ext-mcp-import': this.importMcpJson(); break;
+          case 'ext-tool-preset': this.applyCustomToolPreset(d.preset); break;
+          case 'ext-tool-edit': this.editCustomTool(d.id); break;
+          case 'ext-tool-save': this.saveCustomToolForm(); break;
+          case 'ext-tool-toggle': this.toggleCustomTool(d.id); break;
+          case 'ext-tool-delete': this.deleteCustomTool(d.id); break;
           case 'open-native-picker': this.openNativePicker(d.dir === 'true'); break;
           case 'confirm-path-modal': this.confirmPathModal(d.dir === 'true'); break;
           case 'confirm-new-session': this.confirmNewSession(); break;
@@ -4894,7 +6100,33 @@ Arrastrar tab  Suelta cualquier pestaña en el otro panel para combinar vistas</
             this.state.settings.voice.piper_model = el.value;
           } else if (kind === 'voice-wcmd') {
             this.state.settings.voice.whisper_custom_cmd = el.value;
-          }
+          } else if (kind === 'acct-id') { this.state.accountForm.id = el.value; }
+          else if (kind === 'acct-label') { this.state.accountForm.label = el.value; }
+          else if (kind === 'acct-baseurl') { this.state.accountForm.base_url = el.value; }
+          else if (kind === 'acct-model') { this.state.accountForm.default_model = el.value; }
+          else if (kind === 'acct-models') { this.state.accountForm.modelsText = el.value; }
+          else if (kind === 'acct-token') { this.state.accountForm.secret_token = el.value; }
+          else if (kind === 'oauth-acct') { this.state.oauthForm.account_id = el.value; }
+          else if (kind === 'oauth-client') { this.state.oauthForm.client_id = el.value; }
+          else if (kind === 'oauth-authurl') { this.state.oauthForm.authorize_url = el.value; }
+          else if (kind === 'oauth-tokenurl') { this.state.oauthForm.token_url = el.value; }
+          else if (kind === 'oauth-scope') { this.state.oauthForm.scope = el.value; }
+          else if (kind === 'oauth-secret') { this.state.oauthForm.client_secret = el.value; }
+          else if (kind === 'ext-mcp-id') { this.state.extMcpForm.id = el.value; }
+          else if (kind === 'ext-mcp-name') { this.state.extMcpForm.name = el.value; }
+          else if (kind === 'ext-mcp-cmd') { this.state.extMcpForm.command = el.value; }
+          else if (kind === 'ext-mcp-args') { this.state.extMcpForm.argsText = el.value; }
+          else if (kind === 'ext-mcp-env') { this.state.extMcpForm.envText = el.value; }
+          else if (kind === 'ext-mcp-url') { this.state.extMcpForm.url = el.value; }
+          else if (kind === 'ext-mcp-headers') { this.state.extMcpForm.headersText = el.value; }
+          else if (kind === 'ext-mcp-import') { this.state.extImportJson = el.value; }
+          else if (kind === 'ext-tool-name') { this.state.extToolForm.name = el.value; this.state.extToolForm.id = el.value; }
+          else if (kind === 'ext-tool-desc') { this.state.extToolForm.description = el.value; }
+          else if (kind === 'ext-tool-cmd') { this.state.extToolForm.command = el.value; }
+          else if (kind === 'ext-tool-args') { this.state.extToolForm.argsText = el.value; }
+          else if (kind === 'ext-tool-url') { this.state.extToolForm.url_template = el.value; }
+          else if (kind === 'ext-tool-headers') { this.state.extToolForm.headersText = el.value; }
+          else if (kind === 'ext-tool-schema') { this.state.extToolForm.schemaText = el.value; }
         });
 
         document.addEventListener('change', (e) => {
@@ -4908,6 +6140,31 @@ Arrastrar tab  Suelta cualquier pestaña en el otro panel para combinar vistas</
           else if (kind === 'voice-backend') this.state.settings.voice.whisper_backend = el.value;
           else if (kind === 'voice-autosend') this.state.settings.voice.auto_send_after_stt = el.checked;
           else if (kind === 'voice-autospeak') this.state.settings.voice.auto_speak_responses = el.checked;
+          else if (kind === 'acct-provider') {
+            this.state.accountForm.provider = el.value;
+            const defaults = {
+              ollama: ['http://127.0.0.1:11434', 'gemma4:e4b-it-qat', 'none'],
+              openai: ['https://api.openai.com/v1', 'gpt-4o', 'api_key'],
+              anthropic: ['https://api.anthropic.com', 'claude-sonnet-4-5', 'api_key'],
+              gemini: ['https://generativelanguage.googleapis.com', 'gemini-2.5-pro', 'api_key'],
+              openai_compatible: ['https://openrouter.ai/api/v1', 'openai/gpt-4o', 'api_key']
+            }[el.value];
+            if (defaults) {
+              this.state.accountForm.base_url = defaults[0];
+              this.state.accountForm.default_model = defaults[1];
+              this.state.accountForm.auth_mode = defaults[2];
+            }
+            this.renderPanes();
+          }
+          else if (kind === 'acct-authmode') { this.state.accountForm.auth_mode = el.value; }
+          else if (kind === 'acct-setactive') { this.state.accountForm.set_active = el.checked; }
+          else if (kind === 'ext-mcp-transport') { this.state.extMcpForm.transportType = el.value; this.renderPanes(); }
+          else if (kind === 'ext-tool-kind') { this.state.extToolForm.kindType = el.value; this.renderPanes(); }
+          else if (kind === 'ext-tool-method') { this.state.extToolForm.method = el.value; }
+          else if (kind === 'chat-model') {
+            const c = this.chats[Number(el.dataset.id)];
+            if (c) c.model = el.value;
+          }
           else if (kind === 'chat-agent-mode') {
             const c = this.chats[Number(el.dataset.id)];
             if (c) c.agentMode = el.value;

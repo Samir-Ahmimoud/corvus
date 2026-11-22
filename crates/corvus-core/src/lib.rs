@@ -18,6 +18,11 @@ pub use traits::{
     TypedDecisionQuery,
 };
 pub use types::{
+    AccountTestResult, AuthMode, CliAccountStatus, CustomToolConfig, CustomToolKind,
+    ExtensionsSnapshot, McpDiscoveredTool, McpServerConfig, McpTransport, ProviderAccountInput,
+    ProviderAccountSummary, ProviderKind,
+};
+pub use types::{
     AgentEvent, AgentEventEnvelope, ByoaPreset, ByoaPresetInfo, ByoaRunResult, CapabilityProfile,
     CdpTargetInfo, CheckpointId, CheckpointInfo, CircuitBreakerConfig, DagPipelineSpec,
     DagRunReport, DagStepKind, DagStepResult, DagStepSpec, DagStepStatus, DesignNodeSnapshot,
@@ -288,5 +293,43 @@ prompt = "Revisa {{prev.build.output}}"
         let ev_decoded: AgentEventEnvelope =
             serde_json::from_str(&serde_json::to_string(&event).unwrap()).unwrap();
         assert_eq!(event, ev_decoded);
+    }
+
+    #[test]
+    fn provider_kind_and_auth_mode_wire_names_and_aliases() {
+        assert_eq!(
+            serde_json::to_string(&ProviderKind::OpenAi).unwrap(),
+            "\"openai\""
+        );
+        assert_eq!(
+            serde_json::to_string(&ProviderKind::OpenAiCompatible).unwrap(),
+            "\"openai_compatible\""
+        );
+        assert_eq!(
+            serde_json::to_string(&AuthMode::OAuthToken).unwrap(),
+            "\"oauth_token\""
+        );
+        assert_eq!(
+            serde_json::to_string(&AuthMode::ApiKey).unwrap(),
+            "\"api_key\""
+        );
+        assert_eq!(serde_json::to_string(&AuthMode::None).unwrap(), "\"none\"");
+        assert_eq!(
+            serde_json::to_string(&AuthMode::CliAccount).unwrap(),
+            "\"cli_account\""
+        );
+
+        assert_eq!(
+            serde_json::from_str::<ProviderKind>("\"open_ai\"").unwrap(),
+            ProviderKind::OpenAi
+        );
+        assert_eq!(
+            serde_json::from_str::<ProviderKind>("\"open_ai_compatible\"").unwrap(),
+            ProviderKind::OpenAiCompatible
+        );
+        assert_eq!(
+            serde_json::from_str::<AuthMode>("\"o_auth_token\"").unwrap(),
+            AuthMode::OAuthToken
+        );
     }
 }

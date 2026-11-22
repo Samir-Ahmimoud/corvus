@@ -36,6 +36,7 @@ rusqlite.workspace = true
 clap.workspace = true
 async-trait.workspace = true
 libc.workspace = true
+reqwest.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

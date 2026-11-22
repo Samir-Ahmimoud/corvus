@@ -35,6 +35,8 @@ use corvus_system1::LocalSystemOne;
 use tokio::sync::{RwLock, mpsc, watch};
 use tracing::{debug, info, warn};
 
+use crate::accounts::{self, AccountManager, DynamicLlmRouter};
+use crate::extensions::{self, ExtensionsManager};
 use crate::storage::EventStore;
 
 /// Tiempo máximo de espera al comprobar la disponibilidad de Ollama en `Health`.
@@ -53,6 +55,8 @@ pub struct DaemonState {
     remote_gateway_bind: Arc<RwLock<Option<String>>>,
     vault: Arc<RwLock<SecretVault>>,
     sandbox: Arc<LinuxBwrapSandbox>,
+    accounts: Arc<RwLock<AccountManager>>,
+    extensions: Arc<RwLock<ExtensionsManager>>,
     ollama: Arc<OllamaProvider>,
     llm_provider: Arc<dyn LlmProvider>,
     socket_path: PathBuf,
@@ -90,13 +94,28 @@ impl DaemonState {
         socket_path: impl Into<PathBuf>,
         ollama_url: impl Into<String>,
     ) -> Result<Self> {
-        let ollama = Arc::new(OllamaProvider::new(ollama_url));
-        let llm_provider: Arc<dyn LlmProvider> = ollama.clone();
-        Self::with_paths_and_provider(
-            db_path.as_ref(),
+        let db_path = db_path.as_ref();
+        let ollama_url = ollama_url.into();
+        let ollama = Arc::new(OllamaProvider::new(&ollama_url));
+        let accounts = Arc::new(RwLock::new(AccountManager::open(
+            sibling_db_path(db_path, "accounts.json"),
+            &ollama_url,
+        )));
+        let extensions = Arc::new(RwLock::new(ExtensionsManager::open(sibling_db_path(
+            db_path,
+            "extensions.json",
+        ))));
+        let llm_provider: Arc<dyn LlmProvider> = Arc::new(DynamicLlmRouter::new(
+            Arc::clone(&ollama),
+            Arc::clone(&accounts),
+        ));
+        Self::with_paths_and_components(
+            db_path,
             vault_path.as_ref(),
             skills_dir.as_ref(),
             socket_path.into(),
+            accounts,
+            extensions,
             ollama,
             llm_provider,
         )
@@ -125,22 +144,36 @@ impl DaemonState {
     ) -> Result<Self> {
         let db_path = db_path.as_ref();
         let skills_dir = sibling_db_path(db_path, "skills");
-        let ollama = Arc::new(OllamaProvider::new(ollama_url));
-        Self::with_paths_and_provider(
+        let ollama_url = ollama_url.into();
+        let ollama = Arc::new(OllamaProvider::new(&ollama_url));
+        let accounts = Arc::new(RwLock::new(AccountManager::open(
+            sibling_db_path(db_path, "accounts.json"),
+            &ollama_url,
+        )));
+        let extensions = Arc::new(RwLock::new(ExtensionsManager::open(sibling_db_path(
+            db_path,
+            "extensions.json",
+        ))));
+        Self::with_paths_and_components(
             db_path,
             vault_path.as_ref(),
             &skills_dir,
             socket_path.into(),
+            accounts,
+            extensions,
             ollama,
             provider,
         )
     }
 
-    fn with_paths_and_provider(
+    #[allow(clippy::too_many_arguments)]
+    fn with_paths_and_components(
         db_path: &Path,
         vault_path: &Path,
         skills_dir: &Path,
         socket_path: PathBuf,
+        accounts: Arc<RwLock<AccountManager>>,
+        extensions: Arc<RwLock<ExtensionsManager>>,
         ollama: Arc<OllamaProvider>,
         llm_provider: Arc<dyn LlmProvider>,
     ) -> Result<Self> {
@@ -164,6 +197,8 @@ impl DaemonState {
             system1,
             skills,
             remote,
+            accounts,
+            extensions,
             socket_path,
             ollama,
             llm_provider,
@@ -196,13 +231,18 @@ impl DaemonState {
         let remote = Arc::new(
             RemoteManager::open_in_memory().expect("RemoteManager en memoria no debería fallar"),
         );
-        let ollama = Arc::new(OllamaProvider::new(ollama_url));
+        let ollama_url = ollama_url.into();
+        let ollama = Arc::new(OllamaProvider::new(&ollama_url));
+        let accounts = Arc::new(RwLock::new(AccountManager::open_in_memory(&ollama_url)));
+        let extensions = Arc::new(RwLock::new(ExtensionsManager::open_in_memory()));
         Self::build(
             store,
             graph,
             system1,
             skills,
             remote,
+            accounts,
+            extensions,
             socket_path.into(),
             ollama,
             provider,
@@ -216,6 +256,8 @@ impl DaemonState {
         system1: Arc<LocalSystemOne>,
         skills: Arc<LocalSkillRegistry>,
         remote: Arc<RemoteManager>,
+        accounts: Arc<RwLock<AccountManager>>,
+        extensions: Arc<RwLock<ExtensionsManager>>,
         socket_path: PathBuf,
         ollama: Arc<OllamaProvider>,
         llm_provider: Arc<dyn LlmProvider>,
@@ -234,6 +276,8 @@ impl DaemonState {
             remote_gateway_bind,
             vault,
             sandbox,
+            accounts,
+            extensions,
             ollama,
             llm_provider,
             socket_path,
@@ -332,7 +376,7 @@ fn sibling_db_path(db_path: &Path, filename: &str) -> PathBuf {
 }
 
 /// Ejecutor de herramientas que crea un checkpoint Git sombra automático antes de
-/// acciones potencialmente mutantes (`write_file` y `run_in_sandbox`).
+/// acciones potencialmente mutantes (`write_file`, `run_in_sandbox` o extensiones locales).
 pub struct CheckpointToolExecutor {
     inner: WorktreeToolExecutor,
     session_id: SessionId,
@@ -340,6 +384,10 @@ pub struct CheckpointToolExecutor {
     store: EventStore,
     event_tx: Option<mpsc::Sender<AgentEvent>>,
     allowed_tools: Option<std::collections::HashSet<String>>,
+    extensions: Option<Arc<RwLock<ExtensionsManager>>>,
+    sandbox: Option<Arc<dyn SandboxProvider>>,
+    network_policy: NetworkPolicy,
+    limits: corvus_core::ResourceLimits,
 }
 
 impl CheckpointToolExecutor {
@@ -359,6 +407,10 @@ impl CheckpointToolExecutor {
             store,
             event_tx,
             allowed_tools: None,
+            extensions: None,
+            sandbox: None,
+            network_policy: NetworkPolicy::DenyAll,
+            limits: corvus_core::ResourceLimits::default(),
         }
     }
 
@@ -369,6 +421,22 @@ impl CheckpointToolExecutor {
         allowed: Option<std::collections::HashSet<String>>,
     ) -> Self {
         self.allowed_tools = allowed;
+        self
+    }
+
+    /// Conecta herramientas personalizadas y MCP externas protegidas por checkpoint sombra.
+    #[must_use]
+    pub fn with_extensions(
+        mut self,
+        extensions: Arc<RwLock<ExtensionsManager>>,
+        sandbox: Arc<dyn SandboxProvider>,
+        network_policy: NetworkPolicy,
+        limits: corvus_core::ResourceLimits,
+    ) -> Self {
+        self.extensions = Some(extensions);
+        self.sandbox = Some(sandbox);
+        self.network_policy = network_policy;
+        self.limits = limits;
         self
     }
 
@@ -421,6 +489,30 @@ impl ToolExecutor for CheckpointToolExecutor {
                 call.name
             )));
         }
+
+        let ext_target = if let Some(ext) = &self.extensions {
+            ext.read().await.resolve_execution_target(&call.name)
+        } else {
+            None
+        };
+        if let Some(target) = ext_target {
+            if ExtensionsManager::target_needs_checkpoint(&target) {
+                self.create_pre_action_checkpoint(&call.name).await?;
+            }
+            let sandbox = self.sandbox.as_ref().ok_or_else(|| {
+                CorvusError::Sandbox("Sandbox no disponible para extensión".to_string())
+            })?;
+            return extensions::execute_extension_target(
+                target,
+                call,
+                &self.worktree_path,
+                sandbox,
+                &self.network_policy,
+                self.limits,
+            )
+            .await;
+        }
+
         if matches!(call.name.as_str(), "write_file" | "run_in_sandbox") {
             self.create_pre_action_checkpoint(&call.name).await?;
         }
@@ -479,7 +571,8 @@ async fn dispatch_request(state: &Arc<DaemonState>, req: IpcRequest) -> Result<I
             .await
         }
         IpcRequest::SendPrompt { session_id, prompt } => {
-            handle_send_prompt_advanced(state, session_id, prompt, Vec::new(), None, None).await
+            handle_send_prompt_advanced(state, session_id, prompt, Vec::new(), None, None, None)
+                .await
         }
         IpcRequest::SendPromptAdvanced {
             session_id,
@@ -487,6 +580,7 @@ async fn dispatch_request(state: &Arc<DaemonState>, req: IpcRequest) -> Result<I
             images,
             enabled_tools,
             system_override,
+            model_override,
         } => {
             handle_send_prompt_advanced(
                 state,
@@ -495,6 +589,7 @@ async fn dispatch_request(state: &Arc<DaemonState>, req: IpcRequest) -> Result<I
                 images,
                 enabled_tools,
                 system_override,
+                model_override,
             )
             .await
         }
@@ -788,6 +883,71 @@ async fn dispatch_request(state: &Arc<DaemonState>, req: IpcRequest) -> Result<I
             .await?;
             Ok(IpcPayload::RemoteEnvelopeReply(Box::new(reply)))
         }
+        IpcRequest::AccountsList => {
+            let accounts = state.accounts.read().await.summaries();
+            let cli_accounts = tokio::task::spawn_blocking(AccountManager::detect_cli_accounts)
+                .await
+                .unwrap_or_default();
+            Ok(IpcPayload::Accounts {
+                accounts,
+                cli_accounts,
+            })
+        }
+        IpcRequest::AccountUpsert { input } => {
+            let summary = state.accounts.write().await.upsert(*input)?;
+            Ok(IpcPayload::AccountUpdated(Box::new(summary)))
+        }
+        IpcRequest::AccountDelete { account_id } => {
+            state.accounts.write().await.delete(&account_id)?;
+            Ok(IpcPayload::AccountDeleted { account_id })
+        }
+        IpcRequest::AccountSetActive { account_id } => {
+            let summary = state.accounts.write().await.set_active(&account_id)?;
+            Ok(IpcPayload::AccountUpdated(Box::new(summary)))
+        }
+        IpcRequest::AccountTest { account_id } => {
+            let res =
+                accounts::test_account_connection(&state.accounts, &state.ollama, &account_id)
+                    .await?;
+            Ok(IpcPayload::AccountTested(Box::new(res)))
+        }
+        IpcRequest::AccountDetectCli => {
+            let cli_accounts = tokio::task::spawn_blocking(AccountManager::detect_cli_accounts)
+                .await
+                .unwrap_or_default();
+            Ok(IpcPayload::CliAccounts(cli_accounts))
+        }
+        IpcRequest::ExtensionsList => {
+            let snap = state.extensions.read().await.snapshot();
+            Ok(IpcPayload::Extensions(Box::new(snap)))
+        }
+        IpcRequest::McpServerUpsert { server } => {
+            let updated = state.extensions.write().await.upsert_mcp_server(*server)?;
+            Ok(IpcPayload::McpServerUpdated(Box::new(updated)))
+        }
+        IpcRequest::McpServerDelete { id } => {
+            state.extensions.write().await.delete_mcp_server(&id)?;
+            Ok(IpcPayload::McpServerDeleted { id })
+        }
+        IpcRequest::McpServerProbe { id } => {
+            let updated = extensions::probe_and_update_mcp_server(&state.extensions, &id).await?;
+            Ok(IpcPayload::McpServerUpdated(Box::new(updated)))
+        }
+        IpcRequest::McpImportJson { raw_json } => {
+            let servers = state.extensions.write().await.import_mcp_json(&raw_json)?;
+            Ok(IpcPayload::McpImported {
+                count: servers.len(),
+                servers,
+            })
+        }
+        IpcRequest::CustomToolUpsert { tool } => {
+            let updated = state.extensions.write().await.upsert_custom_tool(*tool)?;
+            Ok(IpcPayload::CustomToolUpdated(Box::new(updated)))
+        }
+        IpcRequest::CustomToolDelete { id } => {
+            state.extensions.write().await.delete_custom_tool(&id)?;
+            Ok(IpcPayload::CustomToolDeleted { id })
+        }
         IpcRequest::Shutdown => {
             info!("Petición IPC Shutdown recibida; señalizando apagado limpio");
             state.trigger_shutdown();
@@ -935,7 +1095,7 @@ async fn handle_send_prompt(
     session_id: SessionId,
     prompt: String,
 ) -> Result<IpcPayload> {
-    handle_send_prompt_advanced(state, session_id, prompt, Vec::new(), None, None).await
+    handle_send_prompt_advanced(state, session_id, prompt, Vec::new(), None, None, None).await
 }
 
 async fn handle_send_prompt_advanced(
@@ -945,6 +1105,7 @@ async fn handle_send_prompt_advanced(
     images: Vec<String>,
     enabled_tools: Option<Vec<String>>,
     system_override: Option<String>,
+    model_override: Option<String>,
 ) -> Result<IpcPayload> {
     if prompt.trim().is_empty() && images.is_empty() {
         return Err(CorvusError::Config(
@@ -966,6 +1127,7 @@ async fn handle_send_prompt_advanced(
         images,
         enabled_tools,
         system_override,
+        model_override,
     )
     .await;
     match outcome {
@@ -1026,12 +1188,57 @@ async fn run_prompt_on_session(
     images: Vec<String>,
     enabled_tools: Option<Vec<String>>,
     system_override: Option<String>,
+    model_override: Option<String>,
 ) -> Result<IpcPayload> {
     let session_id = session.session_id;
     let history = spawn_store(state.store.clone(), move |s| s.list_messages(session_id)).await?;
     let policy = load_project_policy(&session.repo_path).await?;
-    let ctx = retrieve_context_snippets(state, &session.repo_path, &prompt, session.profile, true)
-        .await?;
+
+    let allowed_tools_set: Option<std::collections::HashSet<String>> = enabled_tools.map(|list| {
+        list.into_iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect()
+    });
+    let mut all_tools = default_tools();
+    let ext_tools = state.extensions.read().await.tool_definitions();
+    all_tools.extend(ext_tools);
+    let tools: Vec<_> = match &allowed_tools_set {
+        Some(allowed) => all_tools
+            .into_iter()
+            .filter(|t| allowed.contains(&t.name))
+            .collect(),
+        None => all_tools,
+    };
+
+    let effective_model = model_override
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map_or_else(|| session.model.clone(), str::to_owned);
+    let is_cloud = state
+        .accounts
+        .read()
+        .await
+        .is_cloud_target_model(&effective_model);
+    let mut effective_profile = session.profile;
+    if is_cloud {
+        effective_profile = CapabilityProfile::Frontier;
+    } else if tools.len() > effective_profile.capabilities().max_tools_exposed {
+        effective_profile = if tools.len()
+            <= CapabilityProfile::LocalMedium
+                .capabilities()
+                .max_tools_exposed
+        {
+            CapabilityProfile::LocalMedium
+        } else {
+            CapabilityProfile::Frontier
+        };
+    }
+
+    let ctx =
+        retrieve_context_snippets(state, &session.repo_path, &prompt, effective_profile, true)
+            .await?;
 
     let (event_tx, forwarder) = spawn_event_forwarder(state.store.clone(), session_id);
 
@@ -1043,19 +1250,6 @@ async fn run_prompt_on_session(
         })
         .await;
 
-    let allowed_tools_set: Option<std::collections::HashSet<String>> = enabled_tools.map(|list| {
-        list.into_iter()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .collect()
-    });
-    let tools: Vec<_> = match &allowed_tools_set {
-        Some(allowed) => default_tools()
-            .into_iter()
-            .filter(|t| allowed.contains(&t.name))
-            .collect(),
-        None => default_tools(),
-    };
     let effective_rules = compose_effective_system_rules(
         system_override.as_deref(),
         &tools,
@@ -1076,15 +1270,21 @@ async fn run_prompt_on_session(
             state.store.clone(),
             Some(event_tx.clone()),
         )
-        .with_allowed_tools(allowed_tools_set),
+        .with_allowed_tools(allowed_tools_set)
+        .with_extensions(
+            Arc::clone(&state.extensions),
+            Arc::clone(&state.sandbox) as Arc<dyn SandboxProvider>,
+            session.network_policy.clone(),
+            policy.sandbox.limits,
+        ),
     );
     let agent = NativeAgentLoop::new(Arc::clone(&state.llm_provider), checkpoint_executor);
 
     let req = AgentRunRequest {
         session_id,
         worktree_path: session.worktree_path.clone(),
-        model: session.model.clone(),
-        profile: session.profile,
+        model: effective_model,
+        profile: effective_profile,
         prompt: prompt.clone(),
         network: session.network_policy.clone(),
         circuit_breaker: policy.circuit_breaker,
@@ -2074,7 +2274,7 @@ async fn handle_diff_review_send(
     let guard = BusySessionGuard::new(state.store.clone(), session_id);
 
     let outcome =
-        run_prompt_on_session(state, &session, review_prompt, Vec::new(), None, None).await;
+        run_prompt_on_session(state, &session, review_prompt, Vec::new(), None, None, None).await;
     match outcome {
         Ok(IpcPayload::PromptCompleted { response, diff, .. }) => {
             let resolved_res = spawn_store(state.store.clone(), move |s| {
@@ -3060,6 +3260,7 @@ mod tests {
                 images: vec!["QUJD".to_string()],
                 enabled_tools: Some(vec!["read_file".to_string()]),
                 system_override: Some("Eres revisor de solo lectura.".to_string()),
+                model_override: None,
             },
         )
         .await;
@@ -3133,5 +3334,230 @@ mod tests {
         assert!(unrestricted_rules.contains(DEFAULT_SYSTEM_RULES));
         assert!(unrestricted_rules.contains("Regla de veracidad"));
         assert!(!unrestricted_rules.contains("DESACTIVADAS"));
+    }
+
+    #[tokio::test]
+    async fn accounts_ipc_masks_secrets_and_never_exposes_raw_tokens() {
+        let tmp = TempDir::new().unwrap();
+        let db_path = tmp.path().join("data/corvusd.db");
+        let vault_path = tmp.path().join("vault");
+        let mock = Arc::new(SessionMockLlm::new(vec![]));
+        let state = Arc::new(
+            DaemonState::with_vault_and_provider(
+                &db_path,
+                &vault_path,
+                tmp.path().join("corvusd.sock"),
+                "http://127.0.0.1:11434",
+                mock,
+            )
+            .unwrap(),
+        );
+
+        let raw_secret = "sk-ant-api03-SUPERSECRETO-PRIVADO-99887766";
+        let updated = match handle_request(
+            &state,
+            IpcRequest::AccountUpsert {
+                input: Box::new(corvus_core::ProviderAccountInput {
+                    id: "anthropic".to_string(),
+                    label: "Claude Pro OAuth".to_string(),
+                    provider: corvus_core::ProviderKind::Anthropic,
+                    auth_mode: corvus_core::AuthMode::OAuthToken,
+                    base_url: "https://api.anthropic.com".to_string(),
+                    default_model: "claude-sonnet-4-5".to_string(),
+                    models: vec!["claude-sonnet-4-5".to_string()],
+                    secret_token: Some(raw_secret.to_string()),
+                    account_hint: Some("Cuenta principal".to_string()),
+                    oauth_client_id: None,
+                    set_active: false,
+                }),
+            },
+        )
+        .await
+        {
+            IpcResponse::Ok {
+                payload: IpcPayload::AccountUpdated(acc),
+            } => acc,
+            other => panic!("esperaba AccountUpdated, obtenido: {other:?}"),
+        };
+        assert!(updated.connected);
+        let masked = updated.masked_credential.as_deref().unwrap_or_default();
+        assert!(!masked.contains("SUPERSECRETO"));
+        assert!(masked.ends_with("7766"));
+
+        let list_resp = handle_request(&state, IpcRequest::AccountsList).await;
+        let list_json = serde_json::to_string(&list_resp).unwrap();
+        assert!(!list_json.contains(raw_secret));
+        assert!(!list_json.contains("SUPERSECRETO"));
+
+        match handle_request(
+            &state,
+            IpcRequest::AccountSetActive {
+                account_id: "anthropic".to_string(),
+            },
+        )
+        .await
+        {
+            IpcResponse::Ok {
+                payload: IpcPayload::AccountUpdated(acc),
+            } => assert!(acc.is_active),
+            other => panic!("esperaba AccountUpdated activo, obtenido: {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn extensions_ipc_custom_sandbox_tool_and_mcp_import_execute_safely() {
+        let tmp = TempDir::new().unwrap();
+        let repo = init_repo();
+        let db_path = tmp.path().join("data/corvusd.db");
+        let vault_path = tmp.path().join("vault");
+        let mock = Arc::new(SessionMockLlm::new(vec![
+            Ok(LlmResponse {
+                content: r#"<tool_call>{"name": "write_marker", "arguments": {"msg": "hola_ext"}}</tool_call>"#.to_string(),
+                thinking: Some("Probando herramienta personalizada en sandbox".to_string()),
+                tool_calls: vec![],
+                usage: LlmUsage {
+                    prompt_tokens: 18,
+                    completion_tokens: 12,
+                    total_tokens: 30,
+                },
+                raw_finish_reason: None,
+            }),
+            Ok(LlmResponse {
+                content: "Marcador creado por extensión sandbox.".to_string(),
+                thinking: None,
+                tool_calls: vec![],
+                usage: LlmUsage {
+                    prompt_tokens: 24,
+                    completion_tokens: 10,
+                    total_tokens: 34,
+                },
+                raw_finish_reason: Some("stop".to_string()),
+            }),
+        ]));
+
+        let state = Arc::new(
+            DaemonState::with_vault_and_provider(
+                &db_path,
+                &vault_path,
+                tmp.path().join("corvusd.sock"),
+                "http://127.0.0.1:11434",
+                mock.clone(),
+            )
+            .unwrap(),
+        );
+
+        // No debe permitir sobrescribir una herramienta reservada del núcleo.
+        let bad_resp = handle_request(
+            &state,
+            IpcRequest::CustomToolUpsert {
+                tool: Box::new(corvus_core::CustomToolConfig {
+                    id: String::new(),
+                    name: "read_file".to_string(),
+                    description: "Intento inválido".to_string(),
+                    parameters_schema: serde_json::json!({"type": "object"}),
+                    enabled: true,
+                    kind: corvus_core::CustomToolKind::SandboxCommand {
+                        command: "/bin/echo".to_string(),
+                        args_template: vec!["hi".to_string()],
+                    },
+                }),
+            },
+        )
+        .await;
+        assert!(matches!(bad_resp, IpcResponse::Err { .. }));
+
+        let custom_resp = handle_request(
+            &state,
+            IpcRequest::CustomToolUpsert {
+                tool: Box::new(corvus_core::CustomToolConfig {
+                    id: String::new(),
+                    name: "write_marker".to_string(),
+                    description: "Escribe marker.txt en el worktree dentro de bwrap".to_string(),
+                    parameters_schema: serde_json::json!({
+                        "type": "object",
+                        "properties": { "msg": { "type": "string" } },
+                        "required": ["msg"]
+                    }),
+                    enabled: true,
+                    kind: corvus_core::CustomToolKind::SandboxCommand {
+                        command: "/usr/bin/python3".to_string(),
+                        args_template: vec![
+                            "-c".to_string(),
+                            "import pathlib, sys; pathlib.Path('marker.txt').write_text(sys.argv[1])"
+                                .to_string(),
+                            "{{msg}}".to_string(),
+                        ],
+                    },
+                }),
+            },
+        )
+        .await;
+        assert!(matches!(
+            custom_resp,
+            IpcResponse::Ok {
+                payload: IpcPayload::CustomToolUpdated(_)
+            }
+        ));
+
+        let imported = handle_request(
+            &state,
+            IpcRequest::McpImportJson {
+                raw_json: r#"{"mcpServers":{"docs":{"command":"echo","args":["ready"]}}}"#
+                    .to_string(),
+            },
+        )
+        .await;
+        assert!(matches!(
+            imported,
+            IpcResponse::Ok {
+                payload: IpcPayload::McpImported { count: 1, .. }
+            }
+        ));
+
+        let session = match handle_request(
+            &state,
+            IpcRequest::CreateSession {
+                repo_path: repo.path().to_path_buf(),
+                branch_name: None,
+                model: "gemma4:e4b-it-qat".to_string(),
+                profile: CapabilityProfile::LocalCompact,
+                network_policy: NetworkPolicy::DenyAll,
+            },
+        )
+        .await
+        {
+            IpcResponse::Ok {
+                payload: IpcPayload::SessionCreated(s),
+            } => s,
+            other => panic!("esperaba SessionCreated, obtenido: {other:?}"),
+        };
+
+        let prompt_resp = handle_request(
+            &state,
+            IpcRequest::SendPromptAdvanced {
+                session_id: session.session_id,
+                prompt: "Ejecuta write_marker con hola_ext".to_string(),
+                images: vec![],
+                enabled_tools: None,
+                system_override: None,
+                model_override: Some("custom/gemma4:e4b".to_string()),
+            },
+        )
+        .await;
+        assert!(matches!(
+            prompt_resp,
+            IpcResponse::Ok {
+                payload: IpcPayload::PromptCompleted { .. }
+            }
+        ));
+
+        let marker = std::fs::read_to_string(session.worktree_path.join("marker.txt")).unwrap();
+        assert_eq!(marker, "hola_ext");
+        assert!(
+            mock.recorded()[0]
+                .tools
+                .iter()
+                .any(|t| t.name == "write_marker")
+        );
     }
 }
