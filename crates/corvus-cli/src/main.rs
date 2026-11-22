@@ -13,13 +13,14 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use corvus_core::{
-    AgentEvent, ByoaPreset, CapabilityProfile, CheckpointId, FanOutCandidateSpec, FanOutSpec,
-    FileChangeStatus, GraphView, InboxProposalStatus, MemoryLayer, MemoryScope, NetworkPolicy,
-    SessionId, SkillRecord, SkillStatus, SystemOneMetrics, default_socket_path,
+    AgentEvent, ByoaPreset, CapabilityProfile, CheckpointId, ExternalIssue, ExternalProvider,
+    FanOutCandidateSpec, FanOutSpec, FileChangeStatus, GraphView, InboxProposalStatus, MemoryLayer,
+    MemoryScope, NetworkPolicy, PairedDeviceInfo, SessionId, SkillRecord, SkillStatus,
+    SystemOneMetrics, default_socket_path,
 };
 use tracing_subscriber::EnvFilter;
 
-use crate::client::{IpcClient, MemoryAddInput, SkillInstallOutcome};
+use crate::client::{IpcClient, MemoryAddInput, PromptOutcome, SkillInstallOutcome};
 
 const DEFAULT_MODEL: &str = "gemma4:e4b-it-qat";
 const DEFAULT_OLLAMA_URL: &str = "http://127.0.0.1:11434";
@@ -129,6 +130,31 @@ enum Commands {
         command: McpCommand,
     },
 
+    /// Inspecciona interfaces web vía Chrome DevTools Protocol (Design Mode).
+    Design {
+        #[command(subcommand)]
+        command: DesignCommand,
+    },
+
+    /// Conecta con proveedores externos de incidencias (GitHub/Linear) sin exponer secretos.
+    Connector {
+        #[command(subcommand)]
+        command: ConnectorCommand,
+    },
+
+    /// Gestiona el emparejamiento, dispositivos y alertas del acceso remoto E2EE.
+    Remote {
+        #[command(subcommand)]
+        command: RemoteCommand,
+    },
+
+    /// Lanza la interfaz gráfica de escritorio `corvus-desktop`.
+    Desktop {
+        /// Modelo LLM por defecto al crear sesiones nuevas desde la app de escritorio.
+        #[arg(long, default_value = DEFAULT_MODEL, value_name = "MODEL")]
+        model: String,
+    },
+
     /// Inicia la interfaz interactiva en terminal (TUI).
     Tui {
         /// Modelo LLM por defecto al crear sesiones nuevas desde la TUI.
@@ -150,6 +176,9 @@ enum DaemonCommand {
         /// Ruta personalizada del repositorio de skills Zero-Trust de `corvusd`.
         #[arg(long, value_name = "PATH")]
         skills_dir: Option<PathBuf>,
+        /// Dirección TCP opcional para habilitar el gateway remoto E2EE de `corvusd`.
+        #[arg(long, value_name = "ADDR")]
+        remote_bind: Option<String>,
     },
     /// Consulta el estado de salud de `corvusd`.
     Status,
@@ -530,6 +559,129 @@ enum McpCommand {
     Stdio,
 }
 
+#[derive(Debug, Subcommand)]
+enum DesignCommand {
+    /// Descubre objetivos Chrome DevTools Protocol (CDP) en un navegador local.
+    Targets {
+        /// URL HTTP del endpoint CDP de depuración.
+        #[arg(long, default_value = "http://127.0.0.1:9222", value_name = "URL")]
+        cdp_url: String,
+    },
+    /// Captura un elemento DOM y sus estilos computados vía CDP, opcionalmente inyectándolo en una sesión.
+    Inspect {
+        /// URL WebSocket del objetivo CDP (`webSocketDebuggerUrl`).
+        #[arg(long, value_name = "WS_URL")]
+        ws_url: String,
+        /// Selector CSS del elemento a inspeccionar.
+        #[arg(long, value_name = "CSS")]
+        selector: String,
+        /// Sesión opcional a la que enviar el contexto visual capturado.
+        #[arg(long, value_name = "SESSION")]
+        session: Option<SessionId>,
+        /// Instrucción adicional opcional para el agente sobre el elemento inspeccionado.
+        #[arg(long, value_name = "TEXT")]
+        instruction: Option<String>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum ConnectorCommand {
+    /// Lista incidencias de un proveedor externo sin exponer credenciales al agente.
+    List {
+        /// Proveedor externo (`github` o `linear`).
+        #[arg(long, value_name = "PROVIDER")]
+        provider: ExternalProvider,
+        /// Repositorio (`owner/repo`) o equipo destino.
+        #[arg(long, value_name = "TARGET")]
+        target: String,
+        /// Nombre del secreto en la bóveda de `corvusd`.
+        #[arg(long, value_name = "SECRET")]
+        secret: String,
+        /// URL base alternativa de la API externa.
+        #[arg(long, value_name = "URL")]
+        api_base: Option<String>,
+        /// Número máximo de incidencias a listar.
+        #[arg(long, value_name = "N")]
+        limit: Option<usize>,
+    },
+    /// Obtiene el detalle de una incidencia externa y opcionalmente lo envía a una sesión.
+    Fetch {
+        /// Proveedor externo (`github` o `linear`).
+        #[arg(long, value_name = "PROVIDER")]
+        provider: ExternalProvider,
+        /// Repositorio (`owner/repo`) o equipo destino.
+        #[arg(long, value_name = "TARGET")]
+        target: String,
+        /// Identificador o número de la incidencia.
+        #[arg(long, value_name = "ID")]
+        issue: String,
+        /// Nombre del secreto en la bóveda de `corvusd`.
+        #[arg(long, value_name = "SECRET")]
+        secret: String,
+        /// URL base alternativa de la API externa.
+        #[arg(long, value_name = "URL")]
+        api_base: Option<String>,
+        /// Sesión opcional a la que enviar la incidencia formateada como prompt.
+        #[arg(long, value_name = "SESSION")]
+        session: Option<SessionId>,
+    },
+    /// Publica un comentario en una incidencia externa mediante el proxy egress secretless.
+    Comment {
+        /// Proveedor externo (`github` o `linear`).
+        #[arg(long, value_name = "PROVIDER")]
+        provider: ExternalProvider,
+        /// Repositorio (`owner/repo`) o equipo destino.
+        #[arg(long, value_name = "TARGET")]
+        target: String,
+        /// Identificador o número de la incidencia.
+        #[arg(long, value_name = "ID")]
+        issue: String,
+        /// Texto del comentario a publicar.
+        #[arg(long, value_name = "TEXT")]
+        body: String,
+        /// Nombre del secreto en la bóveda de `corvusd`.
+        #[arg(long, value_name = "SECRET")]
+        secret: String,
+        /// URL base alternativa de la API externa.
+        #[arg(long, value_name = "URL")]
+        api_base: Option<String>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum RemoteCommand {
+    /// Consulta el estado del subsistema remoto E2EE y su gateway TCP.
+    Status,
+    /// Genera un ticket temporal de emparejamiento E2EE.
+    PairStart {
+        /// Tiempo de expiración en segundos del código de emparejamiento.
+        #[arg(long, value_name = "SECS")]
+        ttl_secs: Option<u64>,
+    },
+    /// Completa el emparejamiento registrando un dispositivo remoto por código y clave pública.
+    PairComplete {
+        /// Código temporal generado por `pair-start`.
+        #[arg(long, value_name = "CODE")]
+        code: String,
+        /// Nombre legible del dispositivo remoto.
+        #[arg(long, value_name = "NAME")]
+        name: String,
+        /// Clave pública X25519 del dispositivo en Base64.
+        #[arg(long, value_name = "PUBKEY")]
+        pubkey: String,
+    },
+    /// Lista todos los dispositivos remotos emparejados.
+    Devices,
+    /// Revoca el acceso remoto E2EE de un dispositivo emparejado.
+    Revoke {
+        /// Identificador del dispositivo a revocar.
+        #[arg(value_name = "DEVICE_ID")]
+        device_id: String,
+    },
+    /// Lista las alertas sanitizadas para dispositivos remotos.
+    Alerts,
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
@@ -574,6 +726,10 @@ async fn run_cli(cli: Cli) -> Result<()> {
         Commands::Dag { command } => handle_dag_command(command, &client).await,
         Commands::Diff { command } => handle_diff_command(command, &client).await,
         Commands::Mcp { command } => handle_mcp_command(command, &client).await,
+        Commands::Design { command } => handle_design_command(command, &client).await,
+        Commands::Connector { command } => handle_connector_command(command, &client).await,
+        Commands::Remote { command } => handle_remote_command(command, &client).await,
+        Commands::Desktop { model } => handle_desktop_command(&socket_path, model),
         Commands::Tui { model } => tui::run_tui(client, model).await,
     }
 }
@@ -589,6 +745,7 @@ async fn handle_daemon_command(
             db,
             vault,
             skills_dir,
+            remote_bind,
         } => {
             if matches!(
                 tokio::time::timeout(Duration::from_millis(250), client.ping()).await,
@@ -614,6 +771,9 @@ async fn handle_daemon_command(
             }
             if let Some(skills_path) = skills_dir {
                 cmd.arg("--skills-dir").arg(skills_path);
+            }
+            if let Some(addr) = remote_bind {
+                cmd.arg("--remote-bind").arg(addr);
             }
             if let Some(url) = explicit_ollama_url {
                 cmd.arg("--ollama-url").arg(url);
@@ -717,19 +877,7 @@ async fn handle_session_command(command: SessionCommand, client: &IpcClient) -> 
         }
         SessionCommand::Prompt { session_id, prompt } => {
             let outcome = client.send_prompt(session_id, prompt).await?;
-            println!("{}", outcome.response);
-            println!();
-            println!(
-                "--- Resumen del turno (sesión {}, {} iteraciones, {} tokens, diff +{} -{}) ---",
-                outcome.session_id,
-                outcome.iterations,
-                outcome.total_tokens,
-                outcome.diff.total_additions,
-                outcome.diff.total_deletions
-            );
-            if let Some(breaker) = outcome.tripped_breaker {
-                println!("AVISO Circuit Breaker activado: {breaker}");
-            }
+            print_prompt_outcome(&outcome);
             Ok(())
         }
         SessionCommand::Diff { session_id } => {
@@ -1471,6 +1619,298 @@ where
     Ok(())
 }
 
+async fn handle_design_command(command: DesignCommand, client: &IpcClient) -> Result<()> {
+    match command {
+        DesignCommand::Targets { cdp_url } => {
+            let targets = client.design_targets(cdp_url).await?;
+            if targets.is_empty() {
+                println!("No se encontraron objetivos CDP disponibles.");
+                return Ok(());
+            }
+            for target in targets {
+                println!(
+                    "[{}] {} | {} | id={}",
+                    target.target_type, target.title, target.url, target.id
+                );
+                if let Some(ws) = target.websocket_debugger_url {
+                    println!("  ws_url: {ws}");
+                }
+            }
+            Ok(())
+        }
+        DesignCommand::Inspect {
+            ws_url,
+            selector,
+            session,
+            instruction,
+        } => {
+            let (snapshot, prompt_response) = client
+                .design_inspect(ws_url, selector, session, instruction)
+                .await?;
+            println!(
+                "Snapshot DOM <{}> ({}) en {} [{}]",
+                snapshot.tag_name, snapshot.selector, snapshot.page_url, snapshot.page_title
+            );
+            println!(
+                "  Capturado: {}",
+                snapshot.captured_at.format("%Y-%m-%d %H:%M:%S UTC")
+            );
+            if let Some(bbox) = snapshot.bounding_box {
+                println!(
+                    "  BBox:      x={}, y={}, {}x{}",
+                    bbox.x, bbox.y, bbox.width, bbox.height
+                );
+            }
+            if !snapshot.computed_styles.is_empty() {
+                println!("  Estilos computados:");
+                for (prop, val) in &snapshot.computed_styles {
+                    println!("    - {prop}: {val}");
+                }
+            }
+            println!("  HTML:\n{}", snapshot.outer_html);
+            if let Some(response) = prompt_response {
+                println!();
+                println!("--- Respuesta de sesión ---");
+                println!("{response}");
+            }
+            Ok(())
+        }
+    }
+}
+
+async fn handle_connector_command(command: ConnectorCommand, client: &IpcClient) -> Result<()> {
+    match command {
+        ConnectorCommand::List {
+            provider,
+            target,
+            secret,
+            api_base,
+            limit,
+        } => {
+            let issues = client
+                .connector_list_issues(provider, target, secret, api_base, limit)
+                .await?;
+            if issues.is_empty() {
+                println!("No se encontraron incidencias.");
+                return Ok(());
+            }
+            for issue in &issues {
+                let labels = if issue.labels.is_empty() {
+                    String::new()
+                } else {
+                    format!(" | labels=[{}]", issue.labels.join(", "))
+                };
+                println!(
+                    "[{}] {} ({}) | {} | {}{labels}",
+                    issue.provider, issue.number_or_key, issue.state, issue.title, issue.url
+                );
+            }
+            Ok(())
+        }
+        ConnectorCommand::Fetch {
+            provider,
+            target,
+            issue,
+            secret,
+            api_base,
+            session,
+        } => {
+            let fetched = client
+                .connector_fetch_issue(provider, target, issue, secret, api_base)
+                .await?;
+            print_external_issue(&fetched);
+            if let Some(sid) = session {
+                let prompt = format_issue_prompt(&fetched);
+                let outcome = client.send_prompt(sid, prompt).await?;
+                println!();
+                print_prompt_outcome(&outcome);
+            }
+            Ok(())
+        }
+        ConnectorCommand::Comment {
+            provider,
+            target,
+            issue,
+            body,
+            secret,
+            api_base,
+        } => {
+            let result = client
+                .connector_comment(provider, target, issue, body, secret, api_base)
+                .await?;
+            println!(
+                "Comentario {} publicado en {} {}.",
+                result.comment_id, result.provider, result.issue_ref
+            );
+            if let Some(url) = result.url {
+                println!("  URL: {url}");
+            }
+            Ok(())
+        }
+    }
+}
+
+async fn handle_remote_command(command: RemoteCommand, client: &IpcClient) -> Result<()> {
+    match command {
+        RemoteCommand::Status => {
+            let status = client.remote_status().await?;
+            println!("Estado remoto E2EE:");
+            println!(
+                "  Gateway TCP:      {}",
+                status.gateway_bind.as_deref().unwrap_or("deshabilitado")
+            );
+            println!("  Fingerprint SHA:  {}", status.fingerprint_sha256);
+            println!("  Clave pública:    {}", status.server_pubkey_b64);
+            println!("  Emparejados:      {}", status.paired_devices);
+            println!("  Activos:          {}", status.active_devices);
+            println!("  Alertas pend.:    {}", status.pending_alerts);
+            Ok(())
+        }
+        RemoteCommand::PairStart { ttl_secs } => {
+            let ticket = client.remote_start_pairing(ttl_secs).await?;
+            println!("Ticket de emparejamiento E2EE generado:");
+            println!("  Código:           {}", ticket.pairing_code);
+            println!("  Fingerprint SHA:  {}", ticket.fingerprint_sha256);
+            println!("  Clave servidor:   {}", ticket.server_pubkey_b64);
+            println!("  URI:              {}", ticket.pairing_uri);
+            println!(
+                "  Expira:           {}",
+                ticket.expires_at.format("%Y-%m-%d %H:%M:%S UTC")
+            );
+            Ok(())
+        }
+        RemoteCommand::PairComplete { code, name, pubkey } => {
+            let device = client.remote_complete_pairing(code, name, pubkey).await?;
+            println!("Dispositivo remoto emparejado:");
+            print_paired_device(&device);
+            Ok(())
+        }
+        RemoteCommand::Devices => {
+            let devices = client.remote_list_devices().await?;
+            if devices.is_empty() {
+                println!("No hay dispositivos remotos emparejados.");
+                return Ok(());
+            }
+            for device in &devices {
+                print_paired_device(device);
+            }
+            Ok(())
+        }
+        RemoteCommand::Revoke { device_id } => {
+            let revoked_id = client.remote_revoke_device(device_id).await?;
+            println!("Dispositivo remoto `{revoked_id}` revocado.");
+            Ok(())
+        }
+        RemoteCommand::Alerts => {
+            let alerts = client.remote_list_alerts().await?;
+            if alerts.is_empty() {
+                println!("No hay alertas remotas registradas.");
+                return Ok(());
+            }
+            for alert in alerts {
+                let prop = alert
+                    .proposal_id
+                    .as_deref()
+                    .map(|p| format!(" | propuesta={p}"))
+                    .unwrap_or_default();
+                println!(
+                    "[{}] {} | {} | {}{prop}",
+                    alert.severity.to_string().to_uppercase(),
+                    alert.id,
+                    alert.title,
+                    alert.created_at.format("%Y-%m-%d %H:%M:%S UTC")
+                );
+                println!("  {}", alert.summary);
+            }
+            Ok(())
+        }
+    }
+}
+
+fn handle_desktop_command(socket_path: &Path, model: String) -> Result<()> {
+    let bin = resolve_corvus_desktop_binary();
+    let status = Command::new(&bin)
+        .arg("--socket")
+        .arg(socket_path)
+        .arg("--model")
+        .arg(&model)
+        .status()
+        .with_context(|| {
+            format!(
+                "No se pudo iniciar `corvus-desktop` ({}). Asegúrate de que esté compilado junto a `corvus` o en PATH.",
+                bin.display()
+            )
+        })?;
+
+    if !status.success() {
+        bail!("`corvus-desktop` terminó con estado de error {status}");
+    }
+    Ok(())
+}
+
+fn print_prompt_outcome(outcome: &PromptOutcome) {
+    println!("{}", outcome.response);
+    println!();
+    println!(
+        "--- Resumen del turno (sesión {}, {} iteraciones, {} tokens, diff +{} -{}) ---",
+        outcome.session_id,
+        outcome.iterations,
+        outcome.total_tokens,
+        outcome.diff.total_additions,
+        outcome.diff.total_deletions
+    );
+    if let Some(breaker) = &outcome.tripped_breaker {
+        println!("AVISO Circuit Breaker activado: {breaker}");
+    }
+}
+
+fn print_external_issue(issue: &ExternalIssue) {
+    println!(
+        "[{}] {} ({}) | estado={} | {}",
+        issue.provider, issue.number_or_key, issue.id, issue.state, issue.title
+    );
+    println!("  URL:       {}", issue.url);
+    if let Some(author) = &issue.author {
+        println!("  Autor:     {author}");
+    }
+    if !issue.labels.is_empty() {
+        println!("  Etiquetas: {}", issue.labels.join(", "));
+    }
+    if !issue.body.trim().is_empty() {
+        println!("  Cuerpo:\n{}", issue.body);
+    }
+}
+
+fn format_issue_prompt(issue: &ExternalIssue) -> String {
+    let labels = if issue.labels.is_empty() {
+        "ninguna".to_string()
+    } else {
+        issue.labels.join(", ")
+    };
+    format!(
+        "Analiza la siguiente incidencia externa ({} {}):\nTítulo: {}\nEstado: {}\nEtiquetas: {}\nURL: {}\n\nDescripción:\n{}",
+        issue.provider,
+        issue.number_or_key,
+        issue.title,
+        issue.state,
+        labels,
+        issue.url,
+        issue.body
+    )
+}
+
+fn print_paired_device(device: &PairedDeviceInfo) {
+    let state = if device.revoked { "REVOCADO" } else { "ACTIVO" };
+    println!(
+        "[{state}] {} ({}) | last_seq={} | emparejado={}",
+        device.name,
+        device.device_id,
+        device.last_seq,
+        device.paired_at.format("%Y-%m-%d %H:%M:%S UTC")
+    );
+    println!("  pubkey: {}", device.public_key_b64);
+}
+
 fn print_memory_node(node: &corvus_core::MemoryNodeSummary) {
     let scope = match node.scope {
         MemoryScope::Global => "global".to_string(),
@@ -1527,16 +1967,24 @@ fn read_secret_from_stdin(name: &str, value_stdin: bool) -> Result<String> {
     Ok(trimmed)
 }
 
-fn resolve_corvusd_binary() -> PathBuf {
+fn resolve_sibling_binary(binary_name: &str) -> PathBuf {
     if let Ok(exe) = std::env::current_exe()
         && let Some(parent) = exe.parent()
     {
-        let sibling = parent.join("corvusd");
+        let sibling = parent.join(binary_name);
         if sibling.is_file() {
             return sibling;
         }
     }
-    PathBuf::from("corvusd")
+    PathBuf::from(binary_name)
+}
+
+fn resolve_corvusd_binary() -> PathBuf {
+    resolve_sibling_binary("corvusd")
+}
+
+fn resolve_corvus_desktop_binary() -> PathBuf {
+    resolve_sibling_binary("corvus-desktop")
 }
 
 fn bool_si_no(value: bool) -> &'static str {
@@ -1689,6 +2137,25 @@ fn describe_event(event: &AgentEvent) -> String {
         AgentEvent::DiffAnnotated { file_path, line } => {
             format!("DiffAnnotated {file_path}:{line}")
         }
+        AgentEvent::DesignContextCaptured { selector, page_url } => {
+            format!("DesignContextCaptured selector={selector} url={page_url}")
+        }
+        AgentEvent::ExternalIssueImported {
+            provider,
+            issue_ref,
+        } => {
+            format!("ExternalIssueImported provider={provider} issue={issue_ref}")
+        }
+        AgentEvent::RemoteInboxDecided {
+            device_id,
+            proposal_id,
+            approved,
+        } => {
+            let decision = if *approved { "approved" } else { "rejected" };
+            format!(
+                "RemoteInboxDecided device={device_id} proposal={proposal_id} decision={decision}"
+            )
+        }
     }
 }
 
@@ -1716,6 +2183,8 @@ mod tests {
             "/tmp/corvus-vault",
             "--skills-dir",
             "/tmp/corvus-skills",
+            "--remote-bind",
+            "127.0.0.1:8787",
         ])
         .unwrap();
 
@@ -1728,11 +2197,13 @@ mod tests {
                         db,
                         vault,
                         skills_dir,
+                        remote_bind,
                     },
             } => {
                 assert_eq!(db, Some(PathBuf::from("/tmp/corvusd.db")));
                 assert_eq!(vault, Some(PathBuf::from("/tmp/corvus-vault")));
                 assert_eq!(skills_dir, Some(PathBuf::from("/tmp/corvus-skills")));
+                assert_eq!(remote_bind.as_deref(), Some("127.0.0.1:8787"));
             }
             other => panic!("comando inesperado: {other:?}"),
         }
@@ -1745,6 +2216,7 @@ mod tests {
                     db: None,
                     vault: None,
                     skills_dir: None,
+                    remote_bind: None,
                 }
             }
         ));
@@ -2765,5 +3237,293 @@ mod tests {
             output,
             "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"ok\":true}}\n"
         );
+    }
+
+    #[test]
+    fn cli_parses_hito4_design_connector_remote_and_desktop_subcommands() {
+        let sid = SessionId::new();
+        let sid_str = sid.to_string();
+
+        let targets_default = Cli::try_parse_from(["corvus", "design", "targets"]).unwrap();
+        assert!(matches!(
+            targets_default.command,
+            Commands::Design {
+                command: DesignCommand::Targets { cdp_url }
+            } if cdp_url == "http://127.0.0.1:9222"
+        ));
+
+        let targets_custom = Cli::try_parse_from([
+            "corvus",
+            "design",
+            "targets",
+            "--cdp-url",
+            "http://127.0.0.1:9333",
+        ])
+        .unwrap();
+        assert!(matches!(
+            targets_custom.command,
+            Commands::Design {
+                command: DesignCommand::Targets { cdp_url }
+            } if cdp_url == "http://127.0.0.1:9333"
+        ));
+
+        let inspect = Cli::try_parse_from([
+            "corvus",
+            "design",
+            "inspect",
+            "--ws-url",
+            "ws://127.0.0.1:9222/devtools/page/1",
+            "--selector",
+            "button.primary",
+            "--session",
+            &sid_str,
+            "--instruction",
+            "mejora contraste",
+        ])
+        .unwrap();
+        match inspect.command {
+            Commands::Design {
+                command:
+                    DesignCommand::Inspect {
+                        ws_url,
+                        selector,
+                        session,
+                        instruction,
+                    },
+            } => {
+                assert_eq!(ws_url, "ws://127.0.0.1:9222/devtools/page/1");
+                assert_eq!(selector, "button.primary");
+                assert_eq!(session, Some(sid));
+                assert_eq!(instruction.as_deref(), Some("mejora contraste"));
+            }
+            other => panic!("comando inesperado: {other:?}"),
+        }
+
+        let conn_list = Cli::try_parse_from([
+            "corvus",
+            "connector",
+            "list",
+            "--provider",
+            "github",
+            "--target",
+            "org/repo",
+            "--secret",
+            "GITHUB_TOKEN",
+            "--api-base",
+            "https://api.github.example.com",
+            "--limit",
+            "10",
+        ])
+        .unwrap();
+        match conn_list.command {
+            Commands::Connector {
+                command:
+                    ConnectorCommand::List {
+                        provider,
+                        target,
+                        secret,
+                        api_base,
+                        limit,
+                    },
+            } => {
+                assert_eq!(provider, ExternalProvider::GitHub);
+                assert_eq!(target, "org/repo");
+                assert_eq!(secret, "GITHUB_TOKEN");
+                assert_eq!(api_base.as_deref(), Some("https://api.github.example.com"));
+                assert_eq!(limit, Some(10));
+            }
+            other => panic!("comando inesperado: {other:?}"),
+        }
+
+        let conn_fetch = Cli::try_parse_from([
+            "corvus",
+            "connector",
+            "fetch",
+            "--provider",
+            "linear",
+            "--target",
+            "ENG",
+            "--issue",
+            "ENG-42",
+            "--secret",
+            "LINEAR_KEY",
+            "--session",
+            &sid_str,
+        ])
+        .unwrap();
+        match conn_fetch.command {
+            Commands::Connector {
+                command:
+                    ConnectorCommand::Fetch {
+                        provider,
+                        target,
+                        issue,
+                        secret,
+                        api_base,
+                        session,
+                    },
+            } => {
+                assert_eq!(provider, ExternalProvider::Linear);
+                assert_eq!(target, "ENG");
+                assert_eq!(issue, "ENG-42");
+                assert_eq!(secret, "LINEAR_KEY");
+                assert_eq!(api_base, None);
+                assert_eq!(session, Some(sid));
+            }
+            other => panic!("comando inesperado: {other:?}"),
+        }
+
+        let conn_comment = Cli::try_parse_from([
+            "corvus",
+            "connector",
+            "comment",
+            "--provider",
+            "github",
+            "--target",
+            "org/repo",
+            "--issue",
+            "42",
+            "--body",
+            "Parche listo",
+            "--secret",
+            "GITHUB_TOKEN",
+        ])
+        .unwrap();
+        match conn_comment.command {
+            Commands::Connector {
+                command:
+                    ConnectorCommand::Comment {
+                        provider,
+                        target,
+                        issue,
+                        body,
+                        secret,
+                        api_base,
+                    },
+            } => {
+                assert_eq!(provider, ExternalProvider::GitHub);
+                assert_eq!(target, "org/repo");
+                assert_eq!(issue, "42");
+                assert_eq!(body, "Parche listo");
+                assert_eq!(secret, "GITHUB_TOKEN");
+                assert_eq!(api_base, None);
+            }
+            other => panic!("comando inesperado: {other:?}"),
+        }
+
+        let remote_status = Cli::try_parse_from(["corvus", "remote", "status"]).unwrap();
+        assert!(matches!(
+            remote_status.command,
+            Commands::Remote {
+                command: RemoteCommand::Status
+            }
+        ));
+
+        let pair_start =
+            Cli::try_parse_from(["corvus", "remote", "pair-start", "--ttl-secs", "180"]).unwrap();
+        assert!(matches!(
+            pair_start.command,
+            Commands::Remote {
+                command: RemoteCommand::PairStart {
+                    ttl_secs: Some(180)
+                }
+            }
+        ));
+
+        let pair_complete = Cli::try_parse_from([
+            "corvus",
+            "remote",
+            "pair-complete",
+            "--code",
+            "PAIR-1234",
+            "--name",
+            "Pixel-9",
+            "--pubkey",
+            "cHVia2V5LWI2NA==",
+        ])
+        .unwrap();
+        match pair_complete.command {
+            Commands::Remote {
+                command: RemoteCommand::PairComplete { code, name, pubkey },
+            } => {
+                assert_eq!(code, "PAIR-1234");
+                assert_eq!(name, "Pixel-9");
+                assert_eq!(pubkey, "cHVia2V5LWI2NA==");
+            }
+            other => panic!("comando inesperado: {other:?}"),
+        }
+
+        let devices = Cli::try_parse_from(["corvus", "remote", "devices"]).unwrap();
+        assert!(matches!(
+            devices.command,
+            Commands::Remote {
+                command: RemoteCommand::Devices
+            }
+        ));
+
+        let revoke = Cli::try_parse_from(["corvus", "remote", "revoke", "dev-007"]).unwrap();
+        assert!(matches!(
+            revoke.command,
+            Commands::Remote {
+                command: RemoteCommand::Revoke { device_id }
+            } if device_id == "dev-007"
+        ));
+
+        let alerts = Cli::try_parse_from(["corvus", "remote", "alerts"]).unwrap();
+        assert!(matches!(
+            alerts.command,
+            Commands::Remote {
+                command: RemoteCommand::Alerts
+            }
+        ));
+
+        let desktop_default = Cli::try_parse_from(["corvus", "desktop"]).unwrap();
+        assert!(matches!(
+            desktop_default.command,
+            Commands::Desktop { model } if model == DEFAULT_MODEL
+        ));
+
+        let desktop_custom =
+            Cli::try_parse_from(["corvus", "desktop", "--model", "qwen2.5-coder:14b"]).unwrap();
+        assert!(matches!(
+            desktop_custom.command,
+            Commands::Desktop { model } if model == "qwen2.5-coder:14b"
+        ));
+    }
+
+    #[test]
+    fn describe_event_formats_hito4_variants() {
+        let design = describe_event(&AgentEvent::DesignContextCaptured {
+            selector: ".hero-btn".to_string(),
+            page_url: "http://127.0.0.1:3000".to_string(),
+        });
+        assert!(design.contains("DesignContextCaptured"));
+        assert!(design.contains("selector=.hero-btn"));
+        assert!(design.contains("url=http://127.0.0.1:3000"));
+
+        let issue = describe_event(&AgentEvent::ExternalIssueImported {
+            provider: ExternalProvider::Linear,
+            issue_ref: "ENG-42".to_string(),
+        });
+        assert!(issue.contains("ExternalIssueImported"));
+        assert!(issue.contains("provider=linear"));
+        assert!(issue.contains("issue=ENG-42"));
+
+        let remote = describe_event(&AgentEvent::RemoteInboxDecided {
+            device_id: "dev-1".to_string(),
+            proposal_id: "prop-9".to_string(),
+            approved: true,
+        });
+        assert!(remote.contains("RemoteInboxDecided"));
+        assert!(remote.contains("device=dev-1"));
+        assert!(remote.contains("proposal=prop-9"));
+        assert!(remote.contains("decision=approved"));
+
+        let remote_rej = describe_event(&AgentEvent::RemoteInboxDecided {
+            device_id: "dev-2".to_string(),
+            proposal_id: "prop-10".to_string(),
+            approved: false,
+        });
+        assert!(remote_rej.contains("decision=rejected"));
     }
 }

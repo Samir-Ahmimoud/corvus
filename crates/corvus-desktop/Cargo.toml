@@ -1,0 +1,27 @@
+[package]
+name = "corvus-desktop"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[[bin]]
+name = "corvus-desktop"
+path = "src/main.rs"
+
+[dependencies]
+corvus-core = { workspace = true }
+eframe = { workspace = true }
+egui = { workspace = true }
+tokio = { workspace = true }
+serde_json = { workspace = true }
+clap = { workspace = true }
+anyhow = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+chrono = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

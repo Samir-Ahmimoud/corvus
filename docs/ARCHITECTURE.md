@@ -6,11 +6,11 @@ Este documento describe la arquitectura del workspace Rust **`corvus`** (Edition
 
 ## 1. Mapa del Workspace y Crates
 
-El proyecto está organizado en 10 crates privados (`publish = false`, D-19) dentro de [Cargo.toml](../Cargo.toml):
+El proyecto está organizado en 13 crates privados (`publish = false`, D-19) dentro de [Cargo.toml](../Cargo.toml):
 
 | Crate / Binario | Tipo | Ruta | Responsabilidad arquitectónica | Dependencias clave declaradas |
 | :--- | :--- | :--- | :--- | :--- |
-| **`corvus-core`** | Librería | [`crates/corvus-core/`](../crates/corvus-core/Cargo.toml) | Fuente única de verdad: errores, tipos de dominio, políticas, protocolo IPC (`default_skills_dir`, `default_vault_path`) y `traits` portables | `serde`, `serde_json`, `toml`, `thiserror`, `uuid`, `chrono`, `async-trait`, `libc` |
+| **`corvus-core`** | Librería | [`crates/corvus-core/`](../crates/corvus-core/Cargo.toml) | Fuente única de verdad: errores, tipos de dominio (Hitos 1–4: CDP, Conectores, E2EE), políticas, protocolo IPC (`default_skills_dir`, `default_vault_path`) y `traits` portables | `serde`, `serde_json`, `toml`, `thiserror`, `uuid`, `chrono`, `async-trait`, `libc` |
 | **`corvus-git`** | Librería | [`crates/corvus-git/`](../crates/corvus-git/Cargo.toml) | Creación y limpieza de Git *worktrees* aislados (`WorktreeInfo`), *checkpoints* sombra (`CheckpointInfo`), cálculo de *diffs* (`DiffSummary`) y *rollback* sin ensuciar `git log` | `corvus-core`, `tokio`, `thiserror`, `tracing`, `uuid`, `chrono` |
 | **`corvus-sandbox`** | Librería | [`crates/corvus-sandbox/`](../crates/corvus-sandbox/Cargo.toml) | Implementación Linux-first de `SandboxProvider` (`bwrap`/namespaces + `build_bwrap_argv` reutilizable), proxy HTTP *allowlist* y bóveda *Secretless* (`zeroize`) | `corvus-core`, `tokio`, `serde`, `serde_json`, `zeroize`, `async-trait`, `libc`, `thiserror` |
 | **`corvus-llm`** | Librería | [`crates/corvus-llm/`](../crates/corvus-llm/Cargo.toml) | Compilador de Contexto por `CapabilityProfile`, adaptador de `LlmProvider` para Ollama (`gemma4:e4b-it-qat`, etc.) y runtime nativo de agente en Rust | `corvus-core`, `tokio`, `reqwest`, `serde`, `serde_json`, `async-trait`, `thiserror` |
@@ -18,8 +18,11 @@ El proyecto está organizado en 10 crates privados (`publish = false`, D-19) den
 | **`corvus-system1`** | Librería | [`crates/corvus-system1/`](../crates/corvus-system1/Cargo.toml) | Plano `DecisionPlane` 100% local y offline entrenable (Feature Hashing FNV-1a + SGD + Brier Score) para enrutamiento de memoria, triaje de Inbox y seguridad | `corvus-core`, `rusqlite`, `serde`, `serde_json`, `chrono`, `uuid`, `thiserror`, `async-trait` |
 | **`corvus-skills`** | Librería | [`crates/corvus-skills/`](../crates/corvus-skills/Cargo.toml) | Registro Zero-Trust (`LocalSkillRegistry`), formato `skill.toml`+`SKILL.md`, descarga con pinning SHA-256, escáner anti-*prompt-injection*, generador desde grafo y runtime WASM `wasmtime` con *fuel metering* | `corvus-core`, `corvus-graph`, `corvus-system1`, `wasmtime`, `rusqlite`, `sha2`, `reqwest`, `toml`, `serde`, `tempfile`, `tokio` |
 | **`corvus-orchestrator`** | Librería | [`crates/corvus-orchestrator/`](../crates/corvus-orchestrator/Cargo.toml) | Adaptadores BYOA vía PTY + `bwrap` (`ByoaAgentBackend`), servidor MCP JSON-RPC 2.0 (`McpServer`), carreras paralelas Fan-Out (`FanOutRunner`), pipelines DAG TOML (`DagEngine`) y revisión agrupada (`format_review_prompt`) | `corvus-core`, `corvus-git`, `corvus-sandbox`, `corvus-llm`, `corvus-graph`, `corvus-system1`, `corvus-skills`, `portable-pty`, `petgraph`, `tokio`, `toml`, `serde_json` |
-| **`corvus-daemon`** (`corvusd`) | Binario | [`crates/corvus-daemon/`](../crates/corvus-daemon/Cargo.toml) | Daemon persistente: servidor Unix Domain Socket (`SO_PEERCRED`), persistencia SQLite (`corvusd.db`, `graph.db`, `system1.db`, `skills.db`), bóveda Obsidian, MCP/BYOA, Fan-Out, DAGs y anotaciones de diff | `corvus-core`, `corvus-git`, `corvus-sandbox`, `corvus-llm`, `corvus-graph`, `corvus-system1`, `corvus-skills`, `corvus-orchestrator`, `tokio`, `rusqlite`, `toml`, `anyhow`, `libc`, `clap` |
-| **`corvus-cli`** (`corvus`) | Binario | [`crates/corvus-cli/`](../crates/corvus-cli/Cargo.toml) | Cliente CLI (`skill`, `byoa`, `fanout`, `dag`, `diff`, `mcp stdio`, `memory`, `inbox`, `system1`) + TUI `ratatui` de 4 pestañas (`Diff`+anotaciones, `Checkpoints`, `Inbox`, `Skills`) | `corvus-core`, `tokio`, `clap`, `ratatui`, `crossterm`, `serde_json`, `anyhow`, `reqwest` |
+| **`corvus-integrations`** | Librería | [`crates/corvus-integrations/`](../crates/corvus-integrations/Cargo.toml) | Design Mode CDP (`CdpClient`, política *loopback-first* sobre HTTP `/json/list` y WebSocket) y conectores externos gobernados (`GitHubConnector`, `LinearConnector`) vía `SecretVault` + `EgressProxy` | `corvus-core`, `corvus-sandbox`, `tokio`, `tokio-tungstenite`, `futures-util`, `reqwest`, `serde_json`, `chrono`, `tracing` |
+| **`corvus-remote`** | Librería | [`crates/corvus-remote/`](../crates/corvus-remote/Cargo.toml) | Acceso remoto y alertas móviles cifradas E2EE (`X25519` + `HKDF-SHA256` + `ChaCha20-Poly1305` con AAD), almacén `RemoteManager` en SQLite WAL (`0o600`, anti-replay `seq > last_seq`) y `RemoteGateway` (`POST /v1/e2ee/command`) | `corvus-core`, `x25519-dalek`, `chacha20poly1305`, `rusqlite`, `sha2`, `zeroize`, `tokio`, `uuid`, `chrono`, `async-trait` |
+| **`corvus-desktop`** | Binario | [`crates/corvus-desktop/`](../crates/corvus-desktop/Cargo.toml) | App de escritorio nativa 100% Rust (`eframe 0.37` / `egui 0.37` con `glow`, sin Node/Electron) conectada a `corvusd` por IPC Unix con 7 pestañas (Sesiones, Diff, Inbox `A`/`X`, Skills, Fan-Out/DAG, Context Graph y CDP/Conectores/E2EE) | `corvus-core`, `eframe`, `egui`, `tokio`, `serde_json`, `clap`, `anyhow`, `chrono`, `tracing` |
+| **`corvus-daemon`** (`corvusd`) | Binario | [`crates/corvus-daemon/`](../crates/corvus-daemon/Cargo.toml) | Daemon persistente: Unix Domain Socket (`SO_PEERCRED`), SQLite (`corvusd.db`, `graph.db`, `system1.db`, `skills.db`, `remote.db`), bóveda Obsidian, MCP/BYOA, Fan-Out, DAGs, CDP, Conectores *secretless*, alertas automáticas de Inbox y gateway E2EE *opt-in* (`--remote-bind`) | `corvus-core`, `corvus-git`, `corvus-sandbox`, `corvus-llm`, `corvus-graph`, `corvus-system1`, `corvus-skills`, `corvus-orchestrator`, `corvus-integrations`, `corvus-remote`, `tokio`, `rusqlite`, `toml`, `anyhow`, `libc`, `clap` |
+| **`corvus-cli`** (`corvus`) | Binario | [`crates/corvus-cli/`](../crates/corvus-cli/Cargo.toml) | Cliente CLI (`skill`, `byoa`, `fanout`, `dag`, `diff`, `mcp stdio`, `memory`, `inbox`, `system1`, `design`, `connector`, `remote`, `desktop`) + TUI `ratatui` | `corvus-core`, `tokio`, `clap`, `ratatui`, `crossterm`, `serde_json`, `anyhow`, `reqwest` |
 
 ### Estructura interna de `corvus-core`
 
@@ -36,8 +39,12 @@ El núcleo [`crates/corvus-core/src/lib.rs`](../crates/corvus-core/src/lib.rs) o
 
 ```mermaid
 flowchart TD
-    User["Usuario en Terminal"] --> CLI["corvus (crates/corvus-cli - CLI clap y TUI ratatui)"]
+    User["Usuario"] --> CLI["corvus (crates/corvus-cli - CLI clap y TUI ratatui)"]
+    User --> Desktop["corvus-desktop (crates/corvus-desktop - App nativa eframe/egui + glow)"]
+    Mobile["Dispositivo Movil E2EE"] -->|"POST /v1/e2ee/command (ChaCha20-Poly1305)"| RemoteGw["RemoteGateway opt-in (--remote-bind)"]
     CLI -->|"JSON-lines por Unix Domain Socket (SO_PEERCRED)"| Daemon["corvusd (crates/corvus-daemon - Orquestador y Event Log)"]
+    Desktop -->|"DesktopBridge Tokio por Unix Socket (SO_PEERCRED)"| Daemon
+    RemoteGw --> Daemon
 
     Daemon --> Core["corvus-core (Contratos, tipos, errores e IPC)"]
     Daemon --> Db["SQLite embebido (rusqlite - corvusd.db)"]
@@ -46,8 +53,10 @@ flowchart TD
     Daemon --> Sandbox["corvus-sandbox (SandboxProvider bwrap y Proxy)"]
     Daemon --> Graph["corvus-graph (Context Graph FTS5 y petgraph PPR)"]
     Daemon --> Sys1["corvus-system1 (DecisionPlane local entrenable offline)"]
-    Daemon --> Skills["corvus-skills (SHA-256, escáner, cuarentena y wasmtime)"]
+    Daemon --> Skills["corvus-skills (SHA-256, escaner, cuarentena y wasmtime)"]
     Daemon --> Orch["corvus-orchestrator (FanOut, DAG TOML, BYOA PTY y MCP)"]
+    Daemon --> Integ["corvus-integrations (CDP WebSocket y Conectores GitHub/Linear)"]
+    Daemon --> Remote["corvus-remote (X25519, HKDF, AEAD y SQLite 0o600)"]
 
     Graph -->|"2 capas sanitizadas y Markdown bidireccional"| VaultObsidian["Boveda Obsidian (global y projects)"]
     Git -->|"opera en host fuera del sandbox"| Repo["Repositorio Git padre y .corvus-worktrees"]
@@ -55,7 +64,9 @@ flowchart TD
     Sandbox -->|"bwrap sin .git padre y con ResourceLimits"| Worktree["Worktree de sesion aislado"]
     Sandbox --> Vault["Boveda Secretless (zeroize en RAM)"]
     Sandbox -->|"NetworkPolicy Allowlist"| Proxy["Proxy HTTP Allowlist (inyecta secretos)"]
-    Proxy -->|"Solo hosts permitidos"| ExtNet["Hosts externos autorizados"]
+    Integ -->|"placeholders CORVUS_SECRET_*"| Proxy
+    Integ -->|"Loopback HTTP/WS CDP"| Browser["Preview local / DevTools CDP"]
+    Proxy -->|"Solo hosts permitidos"| ExtNet["GitHub / Linear / Hosts externos"]
     Orch -->|"portable-pty + build_bwrap_argv"| BYOA["Agentes CLI externos (Claude, Codex, Gemini, OpenCode)"]
     CLI -->|"corvus mcp stdio sobre JSON-RPC 2.0"| Daemon
 ```
@@ -242,3 +253,21 @@ Para cumplir la hoja de ruta por *vertical slices* (D-17) sin tener que rediseñ
 3. **Pipelines DAG en TOML (`DagEngine`) y Anotaciones de Diff (`DiffAnnotation`)**:
    - [`crates/corvus-orchestrator/src/dag.rs`](../crates/corvus-orchestrator/src/dag.rs) valida dependencias en `DagPipelineSpec` con `petgraph::algo::toposort` (rechazando ciclos e IDs faltantes antes de ejecutar), crea shadow Git checkpoints `dag-<step_id>` antes de cada paso, soporta interpolación `{{prev.<step_id>.output}}` entre pasos `agent`, `sandbox_command` y `skill`, y propaga `Skipped` si falla un paso padre.
    - [`crates/corvus-daemon/src/storage.rs`](../crates/corvus-daemon/src/storage.rs) persiste anotaciones en línea (`diff_annotations`) y [`crates/corvus-orchestrator/src/annotations.rs`](../crates/corvus-orchestrator/src/annotations.rs) compila el feedback agrupado por archivo y línea (`format_review_prompt`) para reenviarlo en lote al agente desde CLI (`corvus diff review`) o TUI (`[c]`/`[v]`).
+
+---
+
+## 8. Arquitectura Hito 4: App Desktop Rust (`eframe`/`egui`), Design Mode CDP, Conectores Secretless y Remoto E2EE
+
+1. **App Desktop 100% Rust (`crates/corvus-desktop`)**:
+   - [`crates/corvus-desktop/src/main.rs`](../crates/corvus-desktop/src/main.rs), [`ipc.rs`](../crates/corvus-desktop/src/ipc.rs), [`state.rs`](../crates/corvus-desktop/src/state.rs) y [`views.rs`](../crates/corvus-desktop/src/views.rs) implementan `CorvusDesktopApp` sobre `eframe 0.37` / `egui 0.37` con backend `glow` (X11/Wayland, cero Node/Electron y sin dependencias de `pkg-config`).
+   - `DesktopBridge` ejecuta un hilo dedicado con runtime Tokio que despacha comandos concurrentes (`tokio::join!` / `tokio::try_join!`) sobre el Unix Domain Socket de `corvusd` y solicita repintado vía `egui::Context::request_repaint()`.
+   - La interfaz organiza 7 pestañas (`Sessions`, `Diff`, `Inbox` con atajos `A`/`X`, `Skills`, `Orchestration` Fan-Out/DAG, `Memory` Context Graph y `Hito4Tools` CDP/Conectores/E2EE) y está cubierta por tests *headless* mediante `egui::Context::run_ui`.
+
+2. **Design Mode sobre CDP y Conectores Externos *Secretless* (`crates/corvus-integrations`)**:
+   - [`crates/corvus-integrations/src/cdp.rs`](../crates/corvus-integrations/src/cdp.rs) (`CdpClient`): valida URLs con política *loopback-first* (`127.0.0.1`, `localhost`, `::1`), descubre objetivos en `/json/list`, abre WebSocket CDP (`tokio-tungstenite`), filtra eventos asíncronos sin `id` y captura HTML/estilos computados/`DOM.getBoxModel` formateados con `format_design_prompt` hacia la sesión activa (`AgentEvent::DesignContextCaptured`).
+   - [`crates/corvus-integrations/src/connectors.rs`](../crates/corvus-integrations/src/connectors.rs) (`GitHubConnector`, `LinearConnector`): verifican autorización de host y existencia previa en `SecretVault`, inyectan únicamente el *placeholder* `CORVUS_SECRET_*` en la cabecera `Authorization: Bearer` pasando por `EgressProxy`, sanean cualquier fuga antes de responder y convierten listados, incidencias y comentarios en DTOs tipados (`ExternalIssue`, `ExternalCommentResult`).
+
+3. **Acceso Remoto y Alertas Móviles Cifradas E2EE (`crates/corvus-remote`)**:
+   - [`crates/corvus-remote/src/crypto.rs`](../crates/corvus-remote/src/crypto.rs): par de claves `X25519` (`IdentityKeypair` con `ZeroizeOnDrop`), derivación `HKDF-SHA256` (`corvus-remote-e2ee-v1`) y cifrado autenticado `ChaCha20-Poly1305` con AAD `corvus-e2ee-v1:{device_id}:{seq}`.
+   - [`crates/corvus-remote/src/store.rs`](../crates/corvus-remote/src/store.rs) (`RemoteManager`): SQLite WAL con permisos `0o600` (`remote.db`), tickets de emparejamiento CSPRNG de un solo uso con TTL y `TransactionBehavior::Immediate`, contador monótono anti-replay (`seq > last_seq`), revocación inmediata de dispositivos y alertas sanitizadas emitidas de forma automática al crear propuestas en Inbox.
+   - [`crates/corvus-remote/src/gateway.rs`](../crates/corvus-remote/src/gateway.rs) (`RemoteGateway`): servidor HTTP *opt-in* (`corvusd --remote-bind <ADDR>`) que expone únicamente `POST /v1/e2ee/command`, delegando acciones de Inbox a `DaemonRemoteHandler` y dejando registro `AgentEvent::RemoteInboxDecided` en el `EventStore`.

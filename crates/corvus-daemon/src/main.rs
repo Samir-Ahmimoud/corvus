@@ -42,6 +42,10 @@ struct Cli {
     /// URL base de la instancia local o remota de Ollama.
     #[arg(long, value_name = "URL", default_value = DEFAULT_OLLAMA_URL)]
     ollama_url: String,
+
+    /// Dirección opcional `host:port` donde exponer el gateway HTTP remoto E2EE (desactivado por defecto).
+    #[arg(long, value_name = "ADDR")]
+    remote_bind: Option<String>,
 }
 
 #[tokio::main]
@@ -56,6 +60,7 @@ async fn main() -> anyhow::Result<()> {
         vault = %cli.vault.display(),
         skills_dir = %cli.skills_dir.display(),
         ollama_url = %cli.ollama_url,
+        remote_bind = ?cli.remote_bind,
         "Iniciando daemon corvusd"
     );
 
@@ -66,6 +71,27 @@ async fn main() -> anyhow::Result<()> {
         &cli.socket,
         &cli.ollama_url,
     )?);
+
+    let remote_gateway = if let Some(bind_addr) = cli.remote_bind.as_deref() {
+        let gateway = corvus_remote::RemoteGateway::start(
+            bind_addr,
+            Arc::clone(state.remote()),
+            Arc::new(session::DaemonRemoteHandler(Arc::clone(&state))),
+        )
+        .await?;
+        let effective_addr = gateway.addr().to_string();
+        state
+            .set_remote_gateway_bind(Some(effective_addr.clone()))
+            .await;
+        info!(
+            remote_gateway = %effective_addr,
+            "Gateway HTTP remoto E2EE activo"
+        );
+        Some(gateway)
+    } else {
+        None
+    };
+
     let server = UnixIpcServer::bind(Arc::clone(&state)).await?;
 
     let state_for_signal = Arc::clone(&state);
@@ -76,6 +102,10 @@ async fn main() -> anyhow::Result<()> {
 
     let serve_result = server.run().await;
     signal_task.abort();
+
+    if let Some(gw) = remote_gateway {
+        gw.shutdown().await;
+    }
 
     serve_result?;
     Ok(())
@@ -132,6 +162,7 @@ mod tests {
         assert_eq!(default_cli.vault, default_vault_path());
         assert_eq!(default_cli.skills_dir, default_skills_dir());
         assert_eq!(default_cli.ollama_url, DEFAULT_OLLAMA_URL);
+        assert!(default_cli.remote_bind.is_none());
 
         let custom_cli = Cli::try_parse_from([
             "corvusd",
@@ -145,6 +176,8 @@ mod tests {
             "/tmp/custom-skills",
             "--ollama-url",
             "http://127.0.0.1:22434",
+            "--remote-bind",
+            "127.0.0.1:8443",
         ])
         .unwrap();
         assert_eq!(custom_cli.socket, PathBuf::from("/tmp/custom.sock"));
@@ -152,5 +185,6 @@ mod tests {
         assert_eq!(custom_cli.vault, PathBuf::from("/tmp/custom-vault"));
         assert_eq!(custom_cli.skills_dir, PathBuf::from("/tmp/custom-skills"));
         assert_eq!(custom_cli.ollama_url, "http://127.0.0.1:22434");
+        assert_eq!(custom_cli.remote_bind.as_deref(), Some("127.0.0.1:8443"));
     }
 }

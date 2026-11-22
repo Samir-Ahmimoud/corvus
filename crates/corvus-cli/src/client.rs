@@ -5,12 +5,14 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow};
 use corvus_core::{
-    AgentEventEnvelope, ByoaPreset, ByoaPresetInfo, ByoaRunResult, CapabilityProfile, CheckpointId,
-    CheckpointInfo, DagRunReport, DiffAnnotation, DiffSummary, FanOutReport, FanOutSpec,
-    GraphStats, GraphView, HealthStatus, InboxProposal, InboxProposalStatus, IpcPayload,
-    IpcRequest, IpcResponse, MemoryLayer, MemoryNodeSummary, NetworkPolicy, SecretMetadata,
-    SessionId, SessionSummary, SkillExecOutput, SkillRecord, SkillStatus, SystemOneMetrics,
-    VaultSyncReport, default_socket_path,
+    AgentEventEnvelope, ByoaPreset, ByoaPresetInfo, ByoaRunResult, CapabilityProfile,
+    CdpTargetInfo, CheckpointId, CheckpointInfo, DagRunReport, DesignNodeSnapshot, DiffAnnotation,
+    DiffSummary, EncryptedEnvelope, ExternalCommentResult, ExternalIssue, ExternalProvider,
+    FanOutReport, FanOutSpec, GraphStats, GraphView, HealthStatus, InboxProposal,
+    InboxProposalStatus, IpcPayload, IpcRequest, IpcResponse, MemoryLayer, MemoryNodeSummary,
+    NetworkPolicy, PairedDeviceInfo, RemoteAlert, RemotePairingTicket, RemoteStatus,
+    SecretMetadata, SessionId, SessionSummary, SkillExecOutput, SkillRecord, SkillStatus,
+    SystemOneMetrics, VaultSyncReport, default_socket_path,
 };
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
@@ -696,6 +698,187 @@ impl IpcClient {
         match self.send(&IpcRequest::McpRequest { raw_json }).await? {
             IpcPayload::McpResponse { raw_json } => Ok(raw_json),
             other => Err(unexpected_payload("McpRequest", other)),
+        }
+    }
+
+    /// Descubre pestañas y objetivos Chrome DevTools Protocol (CDP) en una URL HTTP.
+    pub async fn design_targets(&self, cdp_http_url: String) -> Result<Vec<CdpTargetInfo>> {
+        match self
+            .send(&IpcRequest::DesignTargets { cdp_http_url })
+            .await?
+        {
+            IpcPayload::DesignTargets(targets) => Ok(targets),
+            other => Err(unexpected_payload("DesignTargets", other)),
+        }
+    }
+
+    /// Captura un nodo DOM y sus estilos computados vía CDP, enviándolo opcionalmente a una sesión.
+    pub async fn design_inspect(
+        &self,
+        cdp_ws_url: String,
+        selector: String,
+        session_id: Option<SessionId>,
+        instruction: Option<String>,
+    ) -> Result<(DesignNodeSnapshot, Option<String>)> {
+        let req = IpcRequest::DesignInspect {
+            cdp_ws_url,
+            selector,
+            session_id,
+            instruction,
+        };
+        match self.send(&req).await? {
+            IpcPayload::DesignInspected {
+                snapshot,
+                prompt_response,
+            } => Ok((*snapshot, prompt_response)),
+            other => Err(unexpected_payload("DesignInspect", other)),
+        }
+    }
+
+    /// Lista incidencias de un proveedor externo (`github` o `linear`) usando secretos de la bóveda.
+    pub async fn connector_list_issues(
+        &self,
+        provider: ExternalProvider,
+        target: String,
+        secret_name: String,
+        api_base_url: Option<String>,
+        limit: Option<usize>,
+    ) -> Result<Vec<ExternalIssue>> {
+        let req = IpcRequest::ConnectorListIssues {
+            provider,
+            target,
+            secret_name,
+            api_base_url,
+            limit,
+        };
+        match self.send(&req).await? {
+            IpcPayload::ExternalIssues(issues) => Ok(issues),
+            other => Err(unexpected_payload("ConnectorListIssues", other)),
+        }
+    }
+
+    /// Obtiene el detalle normalizado de una incidencia externa sin exponer credenciales.
+    pub async fn connector_fetch_issue(
+        &self,
+        provider: ExternalProvider,
+        target: String,
+        issue_id: String,
+        secret_name: String,
+        api_base_url: Option<String>,
+    ) -> Result<ExternalIssue> {
+        let req = IpcRequest::ConnectorFetchIssue {
+            provider,
+            target,
+            issue_id,
+            secret_name,
+            api_base_url,
+        };
+        match self.send(&req).await? {
+            IpcPayload::ExternalIssue(issue) => Ok(*issue),
+            other => Err(unexpected_payload("ConnectorFetchIssue", other)),
+        }
+    }
+
+    /// Publica un comentario en una incidencia externa mediante el proxy egress secretless.
+    pub async fn connector_comment(
+        &self,
+        provider: ExternalProvider,
+        target: String,
+        issue_id: String,
+        body: String,
+        secret_name: String,
+        api_base_url: Option<String>,
+    ) -> Result<ExternalCommentResult> {
+        let req = IpcRequest::ConnectorComment {
+            provider,
+            target,
+            issue_id,
+            body,
+            secret_name,
+            api_base_url,
+        };
+        match self.send(&req).await? {
+            IpcPayload::ExternalCommented(result) => Ok(*result),
+            other => Err(unexpected_payload("ConnectorComment", other)),
+        }
+    }
+
+    /// Consulta el estado del subsistema remoto E2EE y su gateway TCP opcional.
+    pub async fn remote_status(&self) -> Result<RemoteStatus> {
+        match self.send(&IpcRequest::RemoteStatus).await? {
+            IpcPayload::RemoteStatus(status) => Ok(*status),
+            other => Err(unexpected_payload("RemoteStatus", other)),
+        }
+    }
+
+    /// Genera un ticket temporal de emparejamiento E2EE para vincular un dispositivo móvil.
+    pub async fn remote_start_pairing(&self, ttl_secs: Option<u64>) -> Result<RemotePairingTicket> {
+        match self
+            .send(&IpcRequest::RemoteStartPairing { ttl_secs })
+            .await?
+        {
+            IpcPayload::RemotePairingStarted(ticket) => Ok(*ticket),
+            other => Err(unexpected_payload("RemoteStartPairing", other)),
+        }
+    }
+
+    /// Completa el emparejamiento de un dispositivo móvil verificando el código y clave pública.
+    pub async fn remote_complete_pairing(
+        &self,
+        pairing_code: String,
+        device_name: String,
+        device_pubkey_b64: String,
+    ) -> Result<PairedDeviceInfo> {
+        let req = IpcRequest::RemoteCompletePairing {
+            pairing_code,
+            device_name,
+            device_pubkey_b64,
+        };
+        match self.send(&req).await? {
+            IpcPayload::RemoteDevicePaired(device) => Ok(*device),
+            other => Err(unexpected_payload("RemoteCompletePairing", other)),
+        }
+    }
+
+    /// Lista los dispositivos remotos emparejados en `corvusd`.
+    pub async fn remote_list_devices(&self) -> Result<Vec<PairedDeviceInfo>> {
+        match self.send(&IpcRequest::RemoteListDevices).await? {
+            IpcPayload::RemoteDevices(devices) => Ok(devices),
+            other => Err(unexpected_payload("RemoteListDevices", other)),
+        }
+    }
+
+    /// Revoca el acceso de un dispositivo remoto emparejado.
+    pub async fn remote_revoke_device(&self, device_id: String) -> Result<String> {
+        match self
+            .send(&IpcRequest::RemoteRevokeDevice { device_id })
+            .await?
+        {
+            IpcPayload::RemoteDeviceRevoked { device_id } => Ok(device_id),
+            other => Err(unexpected_payload("RemoteRevokeDevice", other)),
+        }
+    }
+
+    /// Lista las alertas sanitizadas emitidas hacia dispositivos remotos emparejados.
+    pub async fn remote_list_alerts(&self) -> Result<Vec<RemoteAlert>> {
+        match self.send(&IpcRequest::RemoteListAlerts).await? {
+            IpcPayload::RemoteAlerts(alerts) => Ok(alerts),
+            other => Err(unexpected_payload("RemoteListAlerts", other)),
+        }
+    }
+
+    /// Envía un sobre cifrado E2EE a `corvusd` para su descifrado, ejecución y respuesta cifrada.
+    #[allow(dead_code)]
+    pub async fn remote_process_envelope(
+        &self,
+        envelope: EncryptedEnvelope,
+    ) -> Result<EncryptedEnvelope> {
+        let req = IpcRequest::RemoteProcessEnvelope {
+            envelope: Box::new(envelope),
+        };
+        match self.send(&req).await? {
+            IpcPayload::RemoteEnvelopeReply(reply) => Ok(*reply),
+            other => Err(unexpected_payload("RemoteProcessEnvelope", other)),
         }
     }
 
@@ -1439,5 +1622,271 @@ mod tests {
             .await
             .expect("mcp_notification");
         assert_eq!(mcp_notif, None);
+    }
+
+    #[tokio::test]
+    async fn hito4_design_connectors_and_remote_roundtrip_works() {
+        use corvus_core::{DomBoxModel, RemoteAlertSeverity};
+
+        let tmp = TempDir::new().unwrap();
+        let sock = tmp.path().join("hito4.sock");
+        let session_id = SessionId::new();
+
+        let _server = spawn_mock_server(sock.clone(), move |req| async move {
+            let now = Utc::now();
+            let sample_issue = ExternalIssue {
+                provider: ExternalProvider::GitHub,
+                id: "42".to_string(),
+                number_or_key: "#42".to_string(),
+                title: "Corregir diseño del botón".to_string(),
+                body: "El contraste es insuficiente".to_string(),
+                state: "open".to_string(),
+                url: "https://github.com/org/repo/issues/42".to_string(),
+                labels: vec!["ui".to_string(), "a11y".to_string()],
+                author: Some("alice".to_string()),
+            };
+
+            match req {
+                IpcRequest::DesignTargets { cdp_http_url } => {
+                    IpcResponse::ok(IpcPayload::DesignTargets(vec![CdpTargetInfo {
+                        id: "tab-1".to_string(),
+                        title: "App Local".to_string(),
+                        url: cdp_http_url,
+                        target_type: "page".to_string(),
+                        websocket_debugger_url: Some(
+                            "ws://127.0.0.1:9222/devtools/page/tab-1".to_string(),
+                        ),
+                    }]))
+                }
+                IpcRequest::DesignInspect {
+                    selector,
+                    session_id,
+                    instruction,
+                    ..
+                } => IpcResponse::ok(IpcPayload::DesignInspected {
+                    snapshot: Box::new(DesignNodeSnapshot {
+                        page_url: "http://127.0.0.1:3000".to_string(),
+                        page_title: "App Local".to_string(),
+                        selector,
+                        tag_name: "button".to_string(),
+                        outer_html: "<button class=\"primary\">Enviar</button>".to_string(),
+                        computed_styles: vec![(
+                            "color".to_string(),
+                            "rgb(255, 255, 255)".to_string(),
+                        )],
+                        bounding_box: Some(DomBoxModel {
+                            x: 10,
+                            y: 20,
+                            width: 120,
+                            height: 40,
+                        }),
+                        captured_at: now,
+                    }),
+                    prompt_response: session_id
+                        .map(|sid| format!("sesion={sid}; {}", instruction.unwrap_or_default())),
+                }),
+                IpcRequest::ConnectorListIssues { limit, .. } => {
+                    let mut issues = vec![sample_issue];
+                    if let Some(max) = limit {
+                        issues.truncate(max);
+                    }
+                    IpcResponse::ok(IpcPayload::ExternalIssues(issues))
+                }
+                IpcRequest::ConnectorFetchIssue { issue_id, .. } => {
+                    let mut issue = sample_issue;
+                    issue.id = issue_id;
+                    IpcResponse::ok(IpcPayload::ExternalIssue(Box::new(issue)))
+                }
+                IpcRequest::ConnectorComment {
+                    provider, issue_id, ..
+                } => IpcResponse::ok(IpcPayload::ExternalCommented(Box::new(
+                    ExternalCommentResult {
+                        provider,
+                        issue_ref: issue_id,
+                        comment_id: "c-900".to_string(),
+                        url: Some(
+                            "https://github.com/org/repo/issues/42#issuecomment-900".to_string(),
+                        ),
+                    },
+                ))),
+                IpcRequest::RemoteStatus => {
+                    IpcResponse::ok(IpcPayload::RemoteStatus(Box::new(RemoteStatus {
+                        server_pubkey_b64: "c2VydmVyLXB1YmtleQ==".to_string(),
+                        fingerprint_sha256: "sha256:abcd1234".to_string(),
+                        gateway_bind: Some("127.0.0.1:8787".to_string()),
+                        paired_devices: 2,
+                        active_devices: 1,
+                        pending_alerts: 1,
+                    })))
+                }
+                IpcRequest::RemoteStartPairing { .. } => IpcResponse::ok(
+                    IpcPayload::RemotePairingStarted(Box::new(RemotePairingTicket {
+                        pairing_code: "PAIR-7788".to_string(),
+                        server_pubkey_b64: "c2VydmVyLXB1YmtleQ==".to_string(),
+                        fingerprint_sha256: "sha256:abcd1234".to_string(),
+                        pairing_uri: "corvus://pair?code=PAIR-7788".to_string(),
+                        expires_at: now,
+                    })),
+                ),
+                IpcRequest::RemoteCompletePairing {
+                    device_name,
+                    device_pubkey_b64,
+                    ..
+                } => IpcResponse::ok(IpcPayload::RemoteDevicePaired(Box::new(PairedDeviceInfo {
+                    device_id: "dev-1".to_string(),
+                    name: device_name,
+                    public_key_b64: device_pubkey_b64,
+                    paired_at: now,
+                    last_seq: 0,
+                    revoked: false,
+                }))),
+                IpcRequest::RemoteListDevices => {
+                    IpcResponse::ok(IpcPayload::RemoteDevices(vec![PairedDeviceInfo {
+                        device_id: "dev-1".to_string(),
+                        name: "Pixel".to_string(),
+                        public_key_b64: "ZGV2LXB1YmtleQ==".to_string(),
+                        paired_at: now,
+                        last_seq: 3,
+                        revoked: false,
+                    }]))
+                }
+                IpcRequest::RemoteRevokeDevice { device_id } => {
+                    IpcResponse::ok(IpcPayload::RemoteDeviceRevoked { device_id })
+                }
+                IpcRequest::RemoteListAlerts => {
+                    IpcResponse::ok(IpcPayload::RemoteAlerts(vec![RemoteAlert {
+                        id: "alert-1".to_string(),
+                        severity: RemoteAlertSeverity::Warning,
+                        title: "Propuesta pendiente".to_string(),
+                        summary: "Nueva regla candidata".to_string(),
+                        proposal_id: Some("prop-5".to_string()),
+                        created_at: now,
+                    }]))
+                }
+                IpcRequest::RemoteProcessEnvelope { envelope } => {
+                    let mut reply = *envelope;
+                    reply.seq += 1;
+                    reply.ciphertext_b64 = "cmVwbHk=".to_string();
+                    IpcResponse::ok(IpcPayload::RemoteEnvelopeReply(Box::new(reply)))
+                }
+                other => IpcResponse::err("UNHANDLED", format!("{other:?}")),
+            }
+        })
+        .await;
+
+        let client = IpcClient::new(sock);
+
+        let targets = client
+            .design_targets("http://127.0.0.1:9222".to_string())
+            .await
+            .expect("design_targets");
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0].id, "tab-1");
+
+        let (snapshot, prompt_reply) = client
+            .design_inspect(
+                "ws://127.0.0.1:9222/devtools/page/tab-1".to_string(),
+                "button.primary".to_string(),
+                Some(session_id),
+                Some("mejora contraste".to_string()),
+            )
+            .await
+            .expect("design_inspect");
+        assert_eq!(snapshot.tag_name, "button");
+        assert_eq!(snapshot.bounding_box.unwrap().width, 120);
+        assert!(prompt_reply.unwrap().contains("mejora contraste"));
+
+        let issues = client
+            .connector_list_issues(
+                ExternalProvider::GitHub,
+                "org/repo".to_string(),
+                "GITHUB_TOKEN".to_string(),
+                None,
+                Some(5),
+            )
+            .await
+            .expect("connector_list_issues");
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].number_or_key, "#42");
+
+        let fetched = client
+            .connector_fetch_issue(
+                ExternalProvider::GitHub,
+                "org/repo".to_string(),
+                "42".to_string(),
+                "GITHUB_TOKEN".to_string(),
+                None,
+            )
+            .await
+            .expect("connector_fetch_issue");
+        assert_eq!(fetched.id, "42");
+
+        let commented = client
+            .connector_comment(
+                ExternalProvider::GitHub,
+                "org/repo".to_string(),
+                "42".to_string(),
+                "Arreglado".to_string(),
+                "GITHUB_TOKEN".to_string(),
+                None,
+            )
+            .await
+            .expect("connector_comment");
+        assert_eq!(commented.comment_id, "c-900");
+
+        let remote_st = client.remote_status().await.expect("remote_status");
+        assert_eq!(remote_st.gateway_bind.as_deref(), Some("127.0.0.1:8787"));
+        assert_eq!(remote_st.active_devices, 1);
+
+        let ticket = client
+            .remote_start_pairing(Some(300))
+            .await
+            .expect("remote_start_pairing");
+        assert_eq!(ticket.pairing_code, "PAIR-7788");
+
+        let paired = client
+            .remote_complete_pairing(
+                "PAIR-7788".to_string(),
+                "Pixel".to_string(),
+                "ZGV2LXB1YmtleQ==".to_string(),
+            )
+            .await
+            .expect("remote_complete_pairing");
+        assert_eq!(paired.device_id, "dev-1");
+        assert!(!paired.revoked);
+
+        let devices = client
+            .remote_list_devices()
+            .await
+            .expect("remote_list_devices");
+        assert_eq!(devices.len(), 1);
+        assert_eq!(devices[0].last_seq, 3);
+
+        let revoked = client
+            .remote_revoke_device("dev-1".to_string())
+            .await
+            .expect("remote_revoke_device");
+        assert_eq!(revoked, "dev-1");
+
+        let alerts = client
+            .remote_list_alerts()
+            .await
+            .expect("remote_list_alerts");
+        assert_eq!(alerts.len(), 1);
+        assert_eq!(alerts[0].id, "alert-1");
+        assert_eq!(alerts[0].severity, RemoteAlertSeverity::Warning);
+
+        let reply = client
+            .remote_process_envelope(EncryptedEnvelope {
+                device_id: "dev-1".to_string(),
+                seq: 4,
+                nonce_b64: "bm9uY2U=".to_string(),
+                ciphertext_b64: "Y2lwaGVy".to_string(),
+                sender_pubkey_b64: "ZGV2LXB1YmtleQ==".to_string(),
+            })
+            .await
+            .expect("remote_process_envelope");
+        assert_eq!(reply.seq, 5);
+        assert_eq!(reply.ciphertext_b64, "cmVwbHk=");
     }
 }

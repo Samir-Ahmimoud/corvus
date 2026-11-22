@@ -385,21 +385,30 @@ mod tests {
     use super::*;
     use std::collections::VecDeque;
     use std::fs;
+    use std::net::SocketAddr;
     use std::process::Command;
     use std::sync::Mutex;
 
     use async_trait::async_trait;
     use corvus_core::{
         AgentEvent, CapabilityProfile, ChatRole, CheckpointId, CompiledLlmRequest, DagStepStatus,
-        FanOutCandidateSpec, FanOutSpec, GraphView, InboxProposalKind, InboxProposalStatus,
-        IpcPayload, LlmProvider, LlmResponse, LlmUsage, MemoryLayer, MemoryNodeSummary,
-        MemoryScope, ModelInfo, NetworkPolicy, SessionStatus, SkillExecutionMode, SkillRecord,
-        SkillScanVerdict, SkillStatus, ToolCallRequest,
+        DomBoxModel, EncryptedEnvelope, ExternalProvider, FanOutCandidateSpec, FanOutSpec,
+        GraphView, InboxProposalKind, InboxProposalStatus, IpcPayload, LlmProvider, LlmResponse,
+        LlmUsage, MemoryLayer, MemoryNodeSummary, MemoryScope, ModelInfo, NetworkPolicy,
+        RemoteAlertSeverity, RemoteCommand, RemoteReply, SessionStatus, SkillExecutionMode,
+        SkillRecord, SkillScanVerdict, SkillStatus, ToolCallRequest,
     };
     use corvus_git::WorktreeManager;
+    use corvus_remote::{IdentityKeypair, RemoteGateway, decrypt_envelope, encrypt_envelope};
     use corvus_sandbox::resolve_bwrap_binary_path;
+    use futures_util::{SinkExt, StreamExt};
     use serde_json::{Value, json};
     use tempfile::TempDir;
+    use tokio::io::AsyncReadExt;
+    use tokio::net::{TcpListener, TcpStream};
+    use tokio_tungstenite::{accept_async, tungstenite::Message};
+
+    use crate::session::DaemonRemoteHandler;
 
     struct MockLlmProvider {
         responses: Mutex<VecDeque<Result<LlmResponse>>>,
@@ -2276,6 +2285,886 @@ args = ["-c", "echo ok:{{prev.build.output}}"]
             other => panic!("esperaba McpResponse corvus_memory_query, obtenido: {other:?}"),
         }
 
+        let _ = send_ipc(&mut reader, &mut write_half, &IpcRequest::Shutdown).await;
+        server_task.await.unwrap().unwrap();
+    }
+
+    async fn read_http_request_for_test(stream: &mut TcpStream) -> (String, String) {
+        let mut buf = Vec::new();
+        let mut tmp = [0u8; 4096];
+        let header_end = loop {
+            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                break pos;
+            }
+            let n = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut tmp))
+                .await
+                .expect("timeout leyendo cabeceras HTTP")
+                .expect("error leyendo cabeceras HTTP");
+            assert!(n > 0, "EOF prematuro leyendo cabeceras HTTP");
+            buf.extend_from_slice(&tmp[..n]);
+        };
+
+        let head = String::from_utf8_lossy(&buf[..header_end]).into_owned();
+        let content_len = head
+            .lines()
+            .find_map(|line| {
+                let (name, val) = line.split_once(':')?;
+                if name.trim().eq_ignore_ascii_case("content-length") {
+                    val.trim().parse::<usize>().ok()
+                } else {
+                    None
+                }
+            })
+            .unwrap_or(0);
+
+        let body_start = header_end + 4;
+        while buf.len() < body_start + content_len {
+            let n = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut tmp))
+                .await
+                .expect("timeout leyendo cuerpo HTTP")
+                .expect("error leyendo cuerpo HTTP");
+            assert!(n > 0, "EOF prematuro leyendo cuerpo HTTP");
+            buf.extend_from_slice(&tmp[..n]);
+        }
+
+        let body = String::from_utf8_lossy(&buf[body_start..body_start + content_len]).into_owned();
+        (head, body)
+    }
+
+    async fn write_http_response_for_test(stream: &mut TcpStream, status: &str, body: &str) {
+        let resp = format!(
+            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(resp.as_bytes()).await.unwrap();
+        stream.flush().await.unwrap();
+        let _ = stream.shutdown().await;
+    }
+
+    async fn post_http_json_for_test(addr: SocketAddr, path: &str, body: &[u8]) -> (u16, String) {
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        let head = format!(
+            "POST {path} HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        stream.write_all(head.as_bytes()).await.unwrap();
+        stream.write_all(body).await.unwrap();
+        stream.flush().await.unwrap();
+
+        let mut raw = Vec::new();
+        stream.read_to_end(&mut raw).await.unwrap();
+        let text = String::from_utf8_lossy(&raw).into_owned();
+        let (headers, resp_body) = text
+            .split_once("\r\n\r\n")
+            .expect("respuesta HTTP debe contener separador de cabeceras");
+        let status_code: u16 = headers
+            .lines()
+            .next()
+            .and_then(|line| line.split_whitespace().nth(1))
+            .expect("debe incluir código HTTP")
+            .parse()
+            .expect("código HTTP numérico");
+        (status_code, resp_body.to_string())
+    }
+
+    #[tokio::test]
+    async fn ipc_design_targets_and_inspect_with_mock_cdp_and_prompt() {
+        let tmp = TempDir::new().unwrap();
+        let repo = init_git_repo();
+        let mock_llm = Arc::new(MockLlmProvider::new(vec![Ok(LlmResponse {
+            content: "Propuesta visual aplicada a #hero.".to_string(),
+            tool_calls: vec![],
+            usage: LlmUsage {
+                prompt_tokens: 60,
+                completion_tokens: 18,
+                total_tokens: 78,
+            },
+            raw_finish_reason: Some("stop".to_string()),
+        })]));
+        let (_state, server_task, mut reader, mut write_half) =
+            spawn_test_ipc_server(tmp.path(), mock_llm.clone()).await;
+
+        let http_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let http_addr = http_listener.local_addr().unwrap();
+        let ws_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let ws_addr = ws_listener.local_addr().unwrap();
+
+        let http_server = tokio::spawn(async move {
+            let (mut stream, _) = http_listener.accept().await.unwrap();
+            let (head, _) = read_http_request_for_test(&mut stream).await;
+            assert!(head.starts_with("GET /json/list HTTP/1.1"));
+            let body = json!([
+                {
+                    "id": "page-1",
+                    "title": "Landing Corvus",
+                    "url": "http://127.0.0.1:3000/",
+                    "type": "page",
+                    "webSocketDebuggerUrl": format!("ws://{ws_addr}/devtools/page/page-1")
+                }
+            ])
+            .to_string();
+            write_http_response_for_test(&mut stream, "200 OK", &body).await;
+        });
+
+        let ws_server = tokio::spawn(async move {
+            let (stream, _) = ws_listener.accept().await.unwrap();
+            let mut ws = accept_async(stream).await.unwrap();
+
+            while let Some(Ok(msg)) = ws.next().await {
+                if msg.is_close() {
+                    break;
+                }
+                if !msg.is_text() {
+                    continue;
+                }
+                let req: Value = serde_json::from_str(msg.to_text().unwrap()).unwrap();
+                let id = req["id"].as_u64().unwrap();
+                let method = req["method"].as_str().unwrap();
+
+                let result = match method {
+                    "DOM.enable" | "CSS.enable" => json!({}),
+                    "Runtime.evaluate" => json!({
+                        "result": {
+                            "type": "string",
+                            "value": "{\"url\":\"http://127.0.0.1:3000/\",\"title\":\"Landing Corvus\"}"
+                        }
+                    }),
+                    "DOM.getDocument" => json!({ "root": { "nodeId": 1 } }),
+                    "DOM.querySelector" => {
+                        assert_eq!(req["params"]["selector"], "#hero");
+                        json!({ "nodeId": 42 })
+                    }
+                    "DOM.describeNode" => json!({
+                        "node": { "nodeId": 42, "nodeName": "SECTION", "localName": "section" }
+                    }),
+                    "DOM.getOuterHTML" => json!({
+                        "outerHTML": "<section id=\"hero\" class=\"hero\"><h1>Corvus</h1></section>"
+                    }),
+                    "CSS.getComputedStyleForNode" => json!({
+                        "computedStyle": [
+                            { "name": "display", "value": "flex" },
+                            { "name": "background-color", "value": "rgb(15, 23, 42)" },
+                            { "name": "padding", "value": "32px" }
+                        ]
+                    }),
+                    "DOM.getBoxModel" => json!({
+                        "model": {
+                            "content": [10.0, 20.0, 810.0, 20.0, 810.0, 320.0, 10.0, 320.0]
+                        }
+                    }),
+                    other => panic!("comando CDP inesperado en test: {other}"),
+                };
+
+                ws.send(Message::text(
+                    json!({ "id": id, "result": result }).to_string(),
+                ))
+                .await
+                .unwrap();
+            }
+        });
+
+        let (resp, _) = send_ipc(
+            &mut reader,
+            &mut write_half,
+            &IpcRequest::DesignTargets {
+                cdp_http_url: format!("http://{http_addr}"),
+            },
+        )
+        .await;
+        let ws_url = match resp {
+            IpcResponse::Ok {
+                payload: IpcPayload::DesignTargets(targets),
+            } => {
+                assert_eq!(targets.len(), 1);
+                assert_eq!(targets[0].id, "page-1");
+                targets[0]
+                    .websocket_debugger_url
+                    .clone()
+                    .expect("debe incluir websocket_debugger_url")
+            }
+            other => panic!("esperaba DesignTargets, obtenido: {other:?}"),
+        };
+
+        // Validar rechazo si se envía --instruction sin session_id.
+        let (missing_sid_resp, _) = send_ipc(
+            &mut reader,
+            &mut write_half,
+            &IpcRequest::DesignInspect {
+                cdp_ws_url: ws_url.clone(),
+                selector: "#hero".to_string(),
+                session_id: None,
+                instruction: Some("Mejora contraste".to_string()),
+            },
+        )
+        .await;
+        assert!(matches!(
+            missing_sid_resp,
+            IpcResponse::Err { code, .. } if code == "config_error"
+        ));
+
+        let (resp, _) = send_ipc(
+            &mut reader,
+            &mut write_half,
+            &IpcRequest::CreateSession {
+                repo_path: repo.path().to_path_buf(),
+                branch_name: None,
+                model: "mock-coder:7b".to_string(),
+                profile: CapabilityProfile::LocalCompact,
+                network_policy: NetworkPolicy::DenyAll,
+            },
+        )
+        .await;
+        let session = match resp {
+            IpcResponse::Ok {
+                payload: IpcPayload::SessionCreated(s),
+            } => s,
+            other => panic!("esperaba SessionCreated, obtenido: {other:?}"),
+        };
+
+        let (resp, _) = send_ipc(
+            &mut reader,
+            &mut write_half,
+            &IpcRequest::DesignInspect {
+                cdp_ws_url: ws_url,
+                selector: "#hero".to_string(),
+                session_id: Some(session.session_id),
+                instruction: Some("Añade contraste y padding".to_string()),
+            },
+        )
+        .await;
+        match resp {
+            IpcResponse::Ok {
+                payload:
+                    IpcPayload::DesignInspected {
+                        snapshot,
+                        prompt_response,
+                    },
+            } => {
+                assert_eq!(snapshot.selector, "#hero");
+                assert_eq!(snapshot.page_url, "http://127.0.0.1:3000/");
+                assert_eq!(snapshot.tag_name, "section");
+                assert_eq!(
+                    snapshot.bounding_box,
+                    Some(DomBoxModel {
+                        x: 10,
+                        y: 20,
+                        width: 800,
+                        height: 300,
+                    })
+                );
+                assert_eq!(
+                    prompt_response.as_deref(),
+                    Some("Propuesta visual aplicada a #hero.")
+                );
+            }
+            other => panic!("esperaba DesignInspected, obtenido: {other:?}"),
+        }
+
+        let recorded = mock_llm.recorded_requests();
+        assert_eq!(recorded.len(), 1);
+        let user_prompt = recorded[0]
+            .messages
+            .iter()
+            .rfind(|m| m.role == ChatRole::User)
+            .unwrap();
+        assert!(user_prompt.content.contains("#hero"));
+        assert!(user_prompt.content.contains("Añade contraste y padding"));
+
+        let (resp, _) = send_ipc(
+            &mut reader,
+            &mut write_half,
+            &IpcRequest::GetEvents {
+                session_id: session.session_id,
+                limit: None,
+            },
+        )
+        .await;
+        match resp {
+            IpcResponse::Ok {
+                payload: IpcPayload::Events(events),
+            } => {
+                assert!(events.iter().any(|e| matches!(
+                    &e.event,
+                    AgentEvent::DesignContextCaptured { selector, page_url }
+                        if selector == "#hero" && page_url == "http://127.0.0.1:3000/"
+                )));
+            }
+            other => panic!("esperaba Events con DesignContextCaptured, obtenido: {other:?}"),
+        }
+
+        http_server.await.unwrap();
+        ws_server.await.unwrap();
+
+        let _ = send_ipc(&mut reader, &mut write_half, &IpcRequest::Shutdown).await;
+        server_task.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn ipc_connector_github_secretless_list_fetch_comment() {
+        let tmp = TempDir::new().unwrap();
+        let mock_llm = Arc::new(MockLlmProvider::new(vec![]));
+        let (_state, server_task, mut reader, mut write_half) =
+            spawn_test_ipc_server(tmp.path(), mock_llm).await;
+
+        let real_secret = "ghp_real_daemon_secret_token_98765";
+        let (vault_resp, raw_vault_set) = send_ipc(
+            &mut reader,
+            &mut write_half,
+            &IpcRequest::VaultSet {
+                name: "GITHUB_TOKEN".to_string(),
+                value: real_secret.to_string(),
+                allowed_hosts: vec!["127.0.0.1".to_string()],
+            },
+        )
+        .await;
+        assert!(!raw_vault_set.contains(real_secret));
+        let placeholder = match vault_resp {
+            IpcResponse::Ok {
+                payload: IpcPayload::VaultUpdated { metadata },
+            } => metadata.placeholder,
+            other => panic!("esperaba VaultUpdated, obtenido: {other:?}"),
+        };
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let captured = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+        let captured_clone = Arc::clone(&captured);
+
+        let github_server = tokio::spawn(async move {
+            for _ in 0..4 {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let (head, body) = read_http_request_for_test(&mut stream).await;
+                let first_line = head.lines().next().unwrap_or_default().to_string();
+                captured_clone.lock().unwrap().push((head, body.clone()));
+
+                if first_line.starts_with("GET /repos/acme/corvus/issues?") {
+                    let resp_body = json!([
+                        {
+                            "id": 2001,
+                            "number": 42,
+                            "title": "Fallo en conector secretless",
+                            "body": "Revisar cabecera Authorization",
+                            "state": "open",
+                            "html_url": "https://github.com/acme/corvus/issues/42",
+                            "labels": [{ "name": "security" }],
+                            "user": { "login": "alice" }
+                        },
+                        {
+                            "id": 2002,
+                            "number": 43,
+                            "title": "PR ignorado",
+                            "body": null,
+                            "state": "open",
+                            "html_url": "https://github.com/acme/corvus/pull/43",
+                            "pull_request": { "url": "https://api.github.com/repos/acme/corvus/pulls/43" },
+                            "labels": [],
+                            "user": { "login": "bob" }
+                        }
+                    ])
+                    .to_string();
+                    write_http_response_for_test(&mut stream, "200 OK", &resp_body).await;
+                } else if first_line.starts_with("GET /repos/acme/corvus/issues/42 ") {
+                    let resp_body = json!({
+                        "id": 2001,
+                        "number": 42,
+                        "title": "Fallo en conector secretless",
+                        "body": "Detalle de incidencia #42",
+                        "state": "open",
+                        "html_url": "https://github.com/acme/corvus/issues/42",
+                        "labels": [{ "name": "security" }],
+                        "user": { "login": "alice" }
+                    })
+                    .to_string();
+                    write_http_response_for_test(&mut stream, "200 OK", &resp_body).await;
+                } else if first_line.starts_with("POST /repos/acme/corvus/issues/42/comments ") {
+                    let req_json: Value = serde_json::from_str(&body).unwrap();
+                    assert_eq!(req_json["body"], "Fix verificado desde corvusd");
+                    let resp_body = json!({
+                        "id": 7701,
+                        "html_url": "https://github.com/acme/corvus/issues/42#issuecomment-7701"
+                    })
+                    .to_string();
+                    write_http_response_for_test(&mut stream, "201 Created", &resp_body).await;
+                } else if first_line.starts_with("GET /repos/acme/corvus/issues/404 ") {
+                    write_http_response_for_test(
+                        &mut stream,
+                        "401 Unauthorized",
+                        r#"{"message":"Bad credentials"}"#,
+                    )
+                    .await;
+                } else {
+                    write_http_response_for_test(&mut stream, "404 Not Found", "{}").await;
+                }
+            }
+        });
+
+        let base_url = format!("http://{addr}");
+
+        let (list_resp, raw_list) = send_ipc(
+            &mut reader,
+            &mut write_half,
+            &IpcRequest::ConnectorListIssues {
+                provider: ExternalProvider::GitHub,
+                target: "acme/corvus".to_string(),
+                secret_name: "GITHUB_TOKEN".to_string(),
+                api_base_url: Some(base_url.clone()),
+                limit: Some(10),
+            },
+        )
+        .await;
+        assert!(!raw_list.contains(real_secret));
+        match list_resp {
+            IpcResponse::Ok {
+                payload: IpcPayload::ExternalIssues(issues),
+            } => {
+                assert_eq!(issues.len(), 1);
+                assert_eq!(issues[0].number_or_key, "42");
+                assert_eq!(issues[0].title, "Fallo en conector secretless");
+            }
+            other => panic!("esperaba ExternalIssues, obtenido: {other:?}"),
+        }
+
+        let (fetch_resp, raw_fetch) = send_ipc(
+            &mut reader,
+            &mut write_half,
+            &IpcRequest::ConnectorFetchIssue {
+                provider: ExternalProvider::GitHub,
+                target: "acme/corvus".to_string(),
+                issue_id: "42".to_string(),
+                secret_name: "GITHUB_TOKEN".to_string(),
+                api_base_url: Some(base_url.clone()),
+            },
+        )
+        .await;
+        assert!(!raw_fetch.contains(real_secret));
+        match fetch_resp {
+            IpcResponse::Ok {
+                payload: IpcPayload::ExternalIssue(issue),
+            } => {
+                assert_eq!(issue.number_or_key, "42");
+                assert_eq!(issue.body, "Detalle de incidencia #42");
+            }
+            other => panic!("esperaba ExternalIssue, obtenido: {other:?}"),
+        }
+
+        let (comment_resp, raw_comment) = send_ipc(
+            &mut reader,
+            &mut write_half,
+            &IpcRequest::ConnectorComment {
+                provider: ExternalProvider::GitHub,
+                target: "acme/corvus".to_string(),
+                issue_id: "42".to_string(),
+                body: "Fix verificado desde corvusd".to_string(),
+                secret_name: "GITHUB_TOKEN".to_string(),
+                api_base_url: Some(base_url.clone()),
+            },
+        )
+        .await;
+        assert!(!raw_comment.contains(real_secret));
+        match comment_resp {
+            IpcResponse::Ok {
+                payload: IpcPayload::ExternalCommented(res),
+            } => {
+                assert_eq!(res.provider, ExternalProvider::GitHub);
+                assert_eq!(res.issue_ref, "acme/corvus#42");
+                assert_eq!(res.comment_id, "7701");
+            }
+            other => panic!("esperaba ExternalCommented, obtenido: {other:?}"),
+        }
+
+        // Error HTTP remoto (401) y error pre-flight por host no autorizado tampoco filtran secreto.
+        let (http_err_resp, raw_http_err) = send_ipc(
+            &mut reader,
+            &mut write_half,
+            &IpcRequest::ConnectorFetchIssue {
+                provider: ExternalProvider::GitHub,
+                target: "acme/corvus".to_string(),
+                issue_id: "404".to_string(),
+                secret_name: "GITHUB_TOKEN".to_string(),
+                api_base_url: Some(base_url),
+            },
+        )
+        .await;
+        assert!(matches!(
+            http_err_resp,
+            IpcResponse::Err { code, .. } if code == "policy_denied"
+        ));
+        assert!(!raw_http_err.contains(real_secret));
+        assert!(!raw_http_err.contains(&placeholder));
+
+        let (host_err_resp, raw_host_err) = send_ipc(
+            &mut reader,
+            &mut write_half,
+            &IpcRequest::ConnectorListIssues {
+                provider: ExternalProvider::GitHub,
+                target: "acme/corvus".to_string(),
+                secret_name: "GITHUB_TOKEN".to_string(),
+                api_base_url: Some("http://localhost:1".to_string()),
+                limit: Some(5),
+            },
+        )
+        .await;
+        assert!(matches!(
+            host_err_resp,
+            IpcResponse::Err { code, .. } if code == "policy_denied"
+        ));
+        assert!(!raw_host_err.contains(real_secret));
+        assert!(!raw_host_err.contains(&placeholder));
+
+        github_server.await.unwrap();
+
+        {
+            let captured_reqs = captured.lock().unwrap();
+            assert_eq!(captured_reqs.len(), 4);
+            let expected_auth_value = format!("Bearer {real_secret}");
+            for (head, _) in captured_reqs.iter() {
+                assert!(
+                    head.lines().any(|line| {
+                        line.split_once(':').is_some_and(|(name, val)| {
+                            name.trim().eq_ignore_ascii_case("authorization")
+                                && val.trim() == expected_auth_value
+                        })
+                    }),
+                    "el EgressProxy debe inyectar Authorization Bearer real: {head}"
+                );
+                assert!(
+                    !head.contains(&placeholder),
+                    "el placeholder nunca debe llegar al servidor externo: {head}"
+                );
+            }
+        }
+
+        let _ = send_ipc(&mut reader, &mut write_half, &IpcRequest::Shutdown).await;
+        server_task.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn ipc_remote_pairing_alerts_and_e2ee_inbox_decision() {
+        let tmp = TempDir::new().unwrap();
+        let repo = init_git_repo();
+        let mock_llm = Arc::new(MockLlmProvider::new(vec![]));
+        let (_state, server_task, mut reader, mut write_half) =
+            spawn_test_ipc_server(tmp.path(), mock_llm).await;
+
+        // 1. MemoryAdd + MemoryCorrect generan propuesta en Inbox y alerta remota automática.
+        let (resp, _) = send_ipc(
+            &mut reader,
+            &mut write_half,
+            &IpcRequest::MemoryAdd {
+                repo_path: Some(repo.path().to_path_buf()),
+                global: false,
+                view: GraphView::Semantic,
+                layer: MemoryLayer::Semantic,
+                title: "Cliente HTTP antiguo".to_string(),
+                short_summary: "Usar cliente bloqueante".to_string(),
+                body: "Patrón inicial a corregir.".to_string(),
+                tags: vec!["http".to_string()],
+            },
+        )
+        .await;
+        let added_node = match resp {
+            IpcResponse::Ok {
+                payload: IpcPayload::MemoryAdded { node },
+            } => node,
+            other => panic!("esperaba MemoryAdded, obtenido: {other:?}"),
+        };
+
+        let (resp, _) = send_ipc(
+            &mut reader,
+            &mut write_half,
+            &IpcRequest::MemoryCorrect {
+                repo_path: repo.path().to_path_buf(),
+                target_node_id: added_node.id,
+                new_title: "Cliente HTTP async".to_string(),
+                new_summary: "Usar cliente asíncrono rustls en Tokio".to_string(),
+                new_body: "Evita bloquear el executor asíncrono.".to_string(),
+                reason: "Mejor rendimiento y no bloqueo".to_string(),
+            },
+        )
+        .await;
+        assert!(matches!(
+            resp,
+            IpcResponse::Ok {
+                payload: IpcPayload::MemoryCorrected { .. }
+            }
+        ));
+
+        // 2. Verificar alerta automática en RemoteListAlerts.
+        let (resp, _) = send_ipc(&mut reader, &mut write_half, &IpcRequest::RemoteListAlerts).await;
+        let expected_proposal_id = match resp {
+            IpcResponse::Ok {
+                payload: IpcPayload::RemoteAlerts(alerts),
+            } => {
+                assert_eq!(alerts.len(), 1);
+                assert_eq!(alerts[0].severity, RemoteAlertSeverity::Info);
+                assert!(
+                    alerts[0]
+                        .title
+                        .contains("Corrección de memoria: Cliente HTTP async")
+                );
+                alerts[0]
+                    .proposal_id
+                    .clone()
+                    .expect("la alerta debe incluir proposal_id")
+            }
+            other => panic!("esperaba RemoteAlerts, obtenido: {other:?}"),
+        };
+
+        // 3. Completar emparejamiento remoto.
+        let (resp, _) = send_ipc(
+            &mut reader,
+            &mut write_half,
+            &IpcRequest::RemoteStartPairing {
+                ttl_secs: Some(300),
+            },
+        )
+        .await;
+        let ticket = match resp {
+            IpcResponse::Ok {
+                payload: IpcPayload::RemotePairingStarted(ticket),
+            } => *ticket,
+            other => panic!("esperaba RemotePairingStarted, obtenido: {other:?}"),
+        };
+
+        let mobile = IdentityKeypair::generate();
+        let (resp, _) = send_ipc(
+            &mut reader,
+            &mut write_half,
+            &IpcRequest::RemoteCompletePairing {
+                pairing_code: ticket.pairing_code,
+                device_name: "Pixel 9".to_string(),
+                device_pubkey_b64: mobile.public_key_b64(),
+            },
+        )
+        .await;
+        let device = match resp {
+            IpcResponse::Ok {
+                payload: IpcPayload::RemoteDevicePaired(dev),
+            } => *dev,
+            other => panic!("esperaba RemoteDevicePaired, obtenido: {other:?}"),
+        };
+        assert_eq!(device.name, "Pixel 9");
+        assert!(!device.revoked);
+
+        // 4. Enviar sobres cifrados E2EE: ListPendingInbox y DecideInbox(approve = true).
+        let env_list = encrypt_envelope(
+            &mobile,
+            &ticket.server_pubkey_b64,
+            &device.device_id,
+            1,
+            &serde_json::to_vec(&RemoteCommand::ListPendingInbox).unwrap(),
+        )
+        .unwrap();
+        let (resp, _) = send_ipc(
+            &mut reader,
+            &mut write_half,
+            &IpcRequest::RemoteProcessEnvelope {
+                envelope: Box::new(env_list),
+            },
+        )
+        .await;
+        let reply_env_1 = match resp {
+            IpcResponse::Ok {
+                payload: IpcPayload::RemoteEnvelopeReply(env),
+            } => *env,
+            other => panic!("esperaba RemoteEnvelopeReply(ListPendingInbox), obtenido: {other:?}"),
+        };
+        let plain_1 = decrypt_envelope(&mobile, &ticket.server_pubkey_b64, &reply_env_1).unwrap();
+        let reply_1: RemoteReply = serde_json::from_slice(&plain_1).unwrap();
+        match reply_1 {
+            RemoteReply::PendingInbox(items) => {
+                assert!(items.iter().any(|i| i.id == expected_proposal_id));
+            }
+            other => panic!("esperaba RemoteReply::PendingInbox, obtenido: {other:?}"),
+        }
+
+        let env_decide = encrypt_envelope(
+            &mobile,
+            &ticket.server_pubkey_b64,
+            &device.device_id,
+            2,
+            &serde_json::to_vec(&RemoteCommand::DecideInbox {
+                proposal_id: expected_proposal_id.clone(),
+                approve: true,
+                note: Some("Aprobado por móvil E2EE".to_string()),
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        let (resp, _) = send_ipc(
+            &mut reader,
+            &mut write_half,
+            &IpcRequest::RemoteProcessEnvelope {
+                envelope: Box::new(env_decide),
+            },
+        )
+        .await;
+        let reply_env_2 = match resp {
+            IpcResponse::Ok {
+                payload: IpcPayload::RemoteEnvelopeReply(env),
+            } => *env,
+            other => panic!("esperaba RemoteEnvelopeReply(DecideInbox), obtenido: {other:?}"),
+        };
+        let plain_2 = decrypt_envelope(&mobile, &ticket.server_pubkey_b64, &reply_env_2).unwrap();
+        let reply_2: RemoteReply = serde_json::from_slice(&plain_2).unwrap();
+        assert_eq!(
+            reply_2,
+            RemoteReply::InboxDecided {
+                proposal_id: expected_proposal_id.clone(),
+                approved: true,
+                status: "approved".to_string(),
+            }
+        );
+
+        // 5. Confirmar que la propuesta quedó aprobada en el Inbox local.
+        let (resp, _) = send_ipc(
+            &mut reader,
+            &mut write_half,
+            &IpcRequest::InboxList {
+                status: Some(InboxProposalStatus::Approved),
+            },
+        )
+        .await;
+        match resp {
+            IpcResponse::Ok {
+                payload: IpcPayload::InboxProposals(approved),
+            } => {
+                assert!(approved.iter().any(|p| p.id == expected_proposal_id));
+            }
+            other => panic!("esperaba InboxProposals aprobadas, obtenido: {other:?}"),
+        }
+
+        // 6. Revocar dispositivo y comprobar rechazo de sobres posteriores.
+        let (resp, _) = send_ipc(
+            &mut reader,
+            &mut write_half,
+            &IpcRequest::RemoteRevokeDevice {
+                device_id: device.device_id.clone(),
+            },
+        )
+        .await;
+        assert_eq!(
+            resp,
+            IpcResponse::ok(IpcPayload::RemoteDeviceRevoked {
+                device_id: device.device_id.clone(),
+            })
+        );
+
+        let env_after_revoke = encrypt_envelope(
+            &mobile,
+            &ticket.server_pubkey_b64,
+            &device.device_id,
+            3,
+            &serde_json::to_vec(&RemoteCommand::Ping).unwrap(),
+        )
+        .unwrap();
+        let (revoked_resp, _) = send_ipc(
+            &mut reader,
+            &mut write_half,
+            &IpcRequest::RemoteProcessEnvelope {
+                envelope: Box::new(env_after_revoke),
+            },
+        )
+        .await;
+        assert!(matches!(
+            revoked_resp,
+            IpcResponse::Err { code, .. } if code == "policy_denied"
+        ));
+
+        let _ = send_ipc(&mut reader, &mut write_half, &IpcRequest::Shutdown).await;
+        server_task.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn ipc_remote_gateway_http_e2ee_roundtrip() {
+        let tmp = TempDir::new().unwrap();
+        let mock_llm = Arc::new(MockLlmProvider::new(vec![]));
+        let (state, server_task, mut reader, mut write_half) =
+            spawn_test_ipc_server(tmp.path(), mock_llm).await;
+
+        let gw = RemoteGateway::start(
+            "127.0.0.1:0",
+            Arc::clone(state.remote()),
+            Arc::new(DaemonRemoteHandler(Arc::clone(&state))),
+        )
+        .await
+        .expect("debe iniciar RemoteGateway HTTP");
+        let gw_addr = gw.addr();
+        state
+            .set_remote_gateway_bind(Some(gw_addr.to_string()))
+            .await;
+
+        let (status_resp, _) =
+            send_ipc(&mut reader, &mut write_half, &IpcRequest::RemoteStatus).await;
+        match status_resp {
+            IpcResponse::Ok {
+                payload: IpcPayload::RemoteStatus(status),
+            } => {
+                assert_eq!(
+                    status.gateway_bind.as_deref(),
+                    Some(gw_addr.to_string().as_str())
+                );
+            }
+            other => panic!("esperaba RemoteStatus, obtenido: {other:?}"),
+        }
+
+        let (resp, _) = send_ipc(
+            &mut reader,
+            &mut write_half,
+            &IpcRequest::RemoteStartPairing {
+                ttl_secs: Some(300),
+            },
+        )
+        .await;
+        let ticket = match resp {
+            IpcResponse::Ok {
+                payload: IpcPayload::RemotePairingStarted(t),
+            } => *t,
+            other => panic!("esperaba RemotePairingStarted, obtenido: {other:?}"),
+        };
+
+        let mobile = IdentityKeypair::generate();
+        let (resp, _) = send_ipc(
+            &mut reader,
+            &mut write_half,
+            &IpcRequest::RemoteCompletePairing {
+                pairing_code: ticket.pairing_code,
+                device_name: "Mobile HTTP".to_string(),
+                device_pubkey_b64: mobile.public_key_b64(),
+            },
+        )
+        .await;
+        let device = match resp {
+            IpcResponse::Ok {
+                payload: IpcPayload::RemoteDevicePaired(dev),
+            } => *dev,
+            other => panic!("esperaba RemoteDevicePaired, obtenido: {other:?}"),
+        };
+
+        let ping_env = encrypt_envelope(
+            &mobile,
+            &ticket.server_pubkey_b64,
+            &device.device_id,
+            1,
+            &serde_json::to_vec(&RemoteCommand::Ping).unwrap(),
+        )
+        .unwrap();
+        let body = serde_json::to_vec(&ping_env).unwrap();
+        let (status_code, resp_body) =
+            post_http_json_for_test(gw_addr, "/v1/e2ee/command", &body).await;
+        assert_eq!(status_code, 200, "respuesta inesperada: {resp_body}");
+
+        let reply_env: EncryptedEnvelope = serde_json::from_str(&resp_body).unwrap();
+        let plain = decrypt_envelope(&mobile, &ticket.server_pubkey_b64, &reply_env).unwrap();
+        let reply: RemoteReply = serde_json::from_slice(&plain).unwrap();
+        assert_eq!(
+            reply,
+            RemoteReply::Pong {
+                server_version: env!("CARGO_PKG_VERSION").to_string(),
+            }
+        );
+
+        gw.shutdown().await;
         let _ = send_ipc(&mut reader, &mut write_half, &IpcRequest::Shutdown).await;
         server_task.await.unwrap().unwrap();
     }

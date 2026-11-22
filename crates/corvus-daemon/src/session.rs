@@ -9,13 +9,18 @@ use chrono::Utc;
 use corvus_core::{
     AgentEvent, AgentEventEnvelope, AgentRunRequest, ByoaPreset, CapabilityProfile, CheckpointInfo,
     CorvusError, DagPipelineSpec, DiffAnnotation, DiffSummary, FanOutSpec, GraphStats, GraphView,
-    HealthStatus, InboxProposalKind, InboxProposalStatus, IpcPayload, IpcRequest, IpcResponse,
-    LlmProvider, MemoryLayer, MemoryNodeSummary, MemoryScope, NetworkPolicy, ProjectId,
-    ProjectPolicy, Result, SandboxProvider, SessionId, SessionStatus, SessionSummary,
-    SkillExecOutput, SkillRecord, ToolCallRequest, default_vault_path,
+    HealthStatus, InboxProposal, InboxProposalKind, InboxProposalStatus, IpcPayload, IpcRequest,
+    IpcResponse, LlmProvider, MemoryLayer, MemoryNodeSummary, MemoryScope, NetworkPolicy,
+    ProjectId, ProjectPolicy, RemoteAlertSeverity, RemoteInboxItem, Result, SandboxProvider,
+    SessionId, SessionStatus, SessionSummary, SkillExecOutput, SkillRecord, SystemOneMetrics,
+    ToolCallRequest, default_vault_path,
 };
 use corvus_git::{CheckpointManager, WorktreeManager, is_git_available};
 use corvus_graph::{ContextGraph, NewNodeInput};
+use corvus_integrations::{
+    CdpClient, dispatch_fetch_issue, dispatch_list_issues, dispatch_post_comment,
+    format_design_prompt,
+};
 use corvus_llm::{
     NativeAgentLoop, OllamaProvider, ToolExecutor, WorktreeToolExecutor, default_tools,
 };
@@ -23,6 +28,7 @@ use corvus_orchestrator::{
     ByoaAgentBackend, DagEngine, FanOutRunner, McpBackend, McpServer, format_review_prompt,
     list_byoa_presets,
 };
+use corvus_remote::{RemoteActionHandler, RemoteManager, process_encrypted_envelope};
 use corvus_sandbox::{LinuxBwrapSandbox, SecretVault};
 use corvus_skills::{LocalSkillRegistry, SkillSourcePolicy};
 use corvus_system1::LocalSystemOne;
@@ -43,6 +49,8 @@ pub struct DaemonState {
     graph: Arc<ContextGraph>,
     system1: Arc<LocalSystemOne>,
     skills: Arc<LocalSkillRegistry>,
+    remote: Arc<RemoteManager>,
+    remote_gateway_bind: Arc<RwLock<Option<String>>>,
     vault: Arc<RwLock<SecretVault>>,
     sandbox: Arc<LinuxBwrapSandbox>,
     ollama: Arc<OllamaProvider>,
@@ -149,11 +157,13 @@ impl DaemonState {
             &sibling_db_path(db_path, "skills.db"),
             skills_dir,
         )?);
+        let remote = Arc::new(RemoteManager::open(&sibling_db_path(db_path, "remote.db"))?);
         Ok(Self::build(
             store,
             graph,
             system1,
             skills,
+            remote,
             socket_path,
             ollama,
             llm_provider,
@@ -183,29 +193,36 @@ impl DaemonState {
             LocalSkillRegistry::open_in_memory(&skills_dir)
                 .expect("LocalSkillRegistry en memoria no debería fallar"),
         );
+        let remote = Arc::new(
+            RemoteManager::open_in_memory().expect("RemoteManager en memoria no debería fallar"),
+        );
         let ollama = Arc::new(OllamaProvider::new(ollama_url));
         Self::build(
             store,
             graph,
             system1,
             skills,
+            remote,
             socket_path.into(),
             ollama,
             provider,
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn build(
         store: EventStore,
         graph: Arc<ContextGraph>,
         system1: Arc<LocalSystemOne>,
         skills: Arc<LocalSkillRegistry>,
+        remote: Arc<RemoteManager>,
         socket_path: PathBuf,
         ollama: Arc<OllamaProvider>,
         llm_provider: Arc<dyn LlmProvider>,
     ) -> Self {
         let vault = Arc::new(RwLock::new(SecretVault::new()));
         let sandbox = Arc::new(LinuxBwrapSandbox::with_vault(Arc::clone(&vault)));
+        let remote_gateway_bind = Arc::new(RwLock::new(None));
         let (shutdown_tx, _shutdown_rx) = watch::channel(false);
 
         Self {
@@ -213,6 +230,8 @@ impl DaemonState {
             graph,
             system1,
             skills,
+            remote,
+            remote_gateway_bind,
             vault,
             sandbox,
             ollama,
@@ -265,6 +284,22 @@ impl DaemonState {
     #[allow(dead_code)]
     pub fn skills(&self) -> &Arc<LocalSkillRegistry> {
         &self.skills
+    }
+
+    /// Referencia al gestor persistente del subsistema remoto E2EE.
+    #[must_use]
+    pub fn remote(&self) -> &Arc<RemoteManager> {
+        &self.remote
+    }
+
+    /// Registra o limpia la dirección efectiva del gateway HTTP remoto E2EE.
+    pub async fn set_remote_gateway_bind(&self, bind: Option<String>) {
+        *self.remote_gateway_bind.write().await = bind;
+    }
+
+    /// Devuelve la dirección actual del gateway HTTP remoto E2EE, si está activo.
+    pub async fn remote_gateway_bind(&self) -> Option<String> {
+        self.remote_gateway_bind.read().await.clone()
     }
 
     /// Referencia a la bóveda *secretless* en memoria.
@@ -602,6 +637,120 @@ async fn dispatch_request(state: &Arc<DaemonState>, req: IpcRequest) -> Result<I
             let reply = server.handle_json_line(&raw_json).await;
             Ok(IpcPayload::McpResponse { raw_json: reply })
         }
+        IpcRequest::DesignTargets { cdp_http_url } => {
+            let targets = CdpClient::discover_targets(&cdp_http_url, false).await?;
+            Ok(IpcPayload::DesignTargets(targets))
+        }
+        IpcRequest::DesignInspect {
+            cdp_ws_url,
+            selector,
+            session_id,
+            instruction,
+        } => handle_design_inspect(state, cdp_ws_url, selector, session_id, instruction).await,
+        IpcRequest::ConnectorListIssues {
+            provider,
+            target,
+            secret_name,
+            api_base_url,
+            limit,
+        } => {
+            let issues = dispatch_list_issues(
+                provider,
+                &target,
+                &secret_name,
+                Arc::clone(&state.vault),
+                api_base_url.as_deref(),
+                limit,
+            )
+            .await?;
+            Ok(IpcPayload::ExternalIssues(issues))
+        }
+        IpcRequest::ConnectorFetchIssue {
+            provider,
+            target,
+            issue_id,
+            secret_name,
+            api_base_url,
+        } => {
+            let issue = dispatch_fetch_issue(
+                provider,
+                &target,
+                &issue_id,
+                &secret_name,
+                Arc::clone(&state.vault),
+                api_base_url.as_deref(),
+            )
+            .await?;
+            Ok(IpcPayload::ExternalIssue(Box::new(issue)))
+        }
+        IpcRequest::ConnectorComment {
+            provider,
+            target,
+            issue_id,
+            body,
+            secret_name,
+            api_base_url,
+        } => {
+            let result = dispatch_post_comment(
+                provider,
+                &target,
+                &issue_id,
+                &body,
+                &secret_name,
+                Arc::clone(&state.vault),
+                api_base_url.as_deref(),
+            )
+            .await?;
+            Ok(IpcPayload::ExternalCommented(Box::new(result)))
+        }
+        IpcRequest::RemoteStatus => {
+            let bind = state.remote_gateway_bind().await;
+            let status = spawn_remote(Arc::clone(&state.remote), move |r| r.status(bind)).await?;
+            Ok(IpcPayload::RemoteStatus(Box::new(status)))
+        }
+        IpcRequest::RemoteStartPairing { ttl_secs } => {
+            let ticket = spawn_remote(Arc::clone(&state.remote), move |r| {
+                r.start_pairing(ttl_secs.unwrap_or(300))
+            })
+            .await?;
+            Ok(IpcPayload::RemotePairingStarted(Box::new(ticket)))
+        }
+        IpcRequest::RemoteCompletePairing {
+            pairing_code,
+            device_name,
+            device_pubkey_b64,
+        } => {
+            let device = spawn_remote(Arc::clone(&state.remote), move |r| {
+                r.complete_pairing(&pairing_code, &device_name, &device_pubkey_b64)
+            })
+            .await?;
+            Ok(IpcPayload::RemoteDevicePaired(Box::new(device)))
+        }
+        IpcRequest::RemoteListDevices => {
+            let devices = spawn_remote(Arc::clone(&state.remote), |r| r.list_devices()).await?;
+            Ok(IpcPayload::RemoteDevices(devices))
+        }
+        IpcRequest::RemoteRevokeDevice { device_id } => {
+            let target_id = device_id.clone();
+            spawn_remote(Arc::clone(&state.remote), move |r| {
+                r.revoke_device(&target_id)
+            })
+            .await?;
+            Ok(IpcPayload::RemoteDeviceRevoked { device_id })
+        }
+        IpcRequest::RemoteListAlerts => {
+            let alerts = spawn_remote(Arc::clone(&state.remote), |r| r.list_alerts()).await?;
+            Ok(IpcPayload::RemoteAlerts(alerts))
+        }
+        IpcRequest::RemoteProcessEnvelope { envelope } => {
+            let reply = process_encrypted_envelope(
+                &state.remote,
+                &DaemonRemoteHandler(Arc::clone(state)),
+                &envelope,
+            )
+            .await?;
+            Ok(IpcPayload::RemoteEnvelopeReply(Box::new(reply)))
+        }
         IpcRequest::Shutdown => {
             info!("Petición IPC Shutdown recibida; señalizando apagado limpio");
             state.trigger_shutdown();
@@ -893,6 +1042,14 @@ async fn run_prompt_on_session(
         ))
     })??;
 
+    let alert_info = proposal_opt.as_ref().map(|proposal| {
+        (
+            format!("Nueva propuesta Inbox: {}", proposal.title),
+            proposal.sanitized_summary.clone(),
+            Some(proposal.id.clone()),
+        )
+    });
+
     let recorded_env = AgentEventEnvelope::new(
         session_id,
         AgentEvent::MemoryRecorded {
@@ -920,6 +1077,17 @@ async fn run_prompt_on_session(
         Ok(())
     })
     .await?;
+
+    if let Some((title, summary, proposal_id)) = alert_info {
+        record_remote_alert_best_effort(
+            state,
+            RemoteAlertSeverity::Info,
+            title,
+            summary,
+            proposal_id,
+        )
+        .await;
+    }
 
     Ok(IpcPayload::PromptCompleted {
         session_id,
@@ -1150,18 +1318,34 @@ async fn handle_memory_correct(
     state: &Arc<DaemonState>,
     args: MemoryCorrectArgs,
 ) -> Result<IpcPayload> {
-    let (new_node, superseded_id) = spawn_graph(Arc::clone(&state.graph), move |graph| {
-        let project_id = ProjectId::from_repo_path(&args.repo_path);
-        graph.record_correction(
-            project_id,
-            &args.target_node_id,
-            &args.new_title,
-            &args.new_summary,
-            &args.new_body,
-            &args.reason,
-        )
-    })
-    .await?;
+    let (new_node, superseded_id, proposal_id) =
+        spawn_graph(Arc::clone(&state.graph), move |graph| {
+            let project_id = ProjectId::from_repo_path(&args.repo_path);
+            let (new_node, superseded_id) = graph.record_correction(
+                project_id,
+                &args.target_node_id,
+                &args.new_title,
+                &args.new_summary,
+                &args.new_body,
+                &args.reason,
+            )?;
+            let proposal_id = graph
+                .list_inbox(Some(InboxProposalStatus::Pending))?
+                .into_iter()
+                .find(|p| p.source_node_id.as_deref() == Some(new_node.id.as_str()))
+                .map(|p| p.id);
+            Ok((new_node, superseded_id, proposal_id))
+        })
+        .await?;
+
+    record_remote_alert_best_effort(
+        state,
+        RemoteAlertSeverity::Info,
+        format!("Corrección de memoria: {}", new_node.title),
+        new_node.short_summary.clone(),
+        proposal_id,
+    )
+    .await;
 
     Ok(IpcPayload::MemoryCorrected {
         new_node: new_node.to_summary(1.0),
@@ -1220,12 +1404,17 @@ async fn handle_memory_stats(
     Ok(IpcPayload::MemoryStats(stats))
 }
 
-async fn handle_inbox_decide(
+async fn decide_inbox_with_session(
     state: &Arc<DaemonState>,
     proposal_id: String,
     approve: bool,
     note: Option<String>,
-) -> Result<IpcPayload> {
+) -> Result<(
+    InboxProposal,
+    Option<Box<MemoryNodeSummary>>,
+    SystemOneMetrics,
+    Option<SessionId>,
+)> {
     let graph = Arc::clone(&state.graph);
     let system1 = Arc::clone(&state.system1);
     let skills = Arc::clone(&state.skills);
@@ -1301,6 +1490,18 @@ async fn handle_inbox_decide(
         })
         .await?;
     }
+
+    Ok((proposal, promoted_node, system1_metrics, source_session_id))
+}
+
+async fn handle_inbox_decide(
+    state: &Arc<DaemonState>,
+    proposal_id: String,
+    approve: bool,
+    note: Option<String>,
+) -> Result<IpcPayload> {
+    let (proposal, promoted_node, system1_metrics, _) =
+        decide_inbox_with_session(state, proposal_id, approve, note).await?;
 
     Ok(IpcPayload::InboxDecided {
         proposal: Box::new(proposal),
@@ -1470,6 +1671,32 @@ async fn propose_skill_record(state: &Arc<DaemonState>, record: SkillRecord) -> 
             "Error en tarea bloqueante proponiendo skill en Inbox: {e}"
         ))
     })??;
+
+    if let Some(ref pid) = proposal_id {
+        let severity = if record.scan_report.risk_score >= 60 {
+            RemoteAlertSeverity::Critical
+        } else if record.scan_report.risk_score >= 25 {
+            RemoteAlertSeverity::Warning
+        } else {
+            RemoteAlertSeverity::Info
+        };
+        record_remote_alert_best_effort(
+            state,
+            severity,
+            format!(
+                "Skill en cuarentena: {} v{}",
+                record.manifest.name, record.manifest.version
+            ),
+            format!(
+                "Veredicto {} (risk_score={}): {}",
+                record.scan_report.verdict,
+                record.scan_report.risk_score,
+                record.manifest.description
+            ),
+            Some(pid.clone()),
+        )
+        .await;
+    }
 
     Ok(IpcPayload::SkillInstalled {
         skill: Box::new(record),
@@ -1878,6 +2105,121 @@ impl McpBackend for DaemonMcpBackend {
     }
 }
 
+/// Adaptador que conecta los comandos remotos E2EE del gateway con el runtime del daemon.
+pub struct DaemonRemoteHandler(pub Arc<DaemonState>);
+
+#[async_trait]
+impl RemoteActionHandler for DaemonRemoteHandler {
+    async fn list_pending_inbox(&self) -> Result<Vec<RemoteInboxItem>> {
+        spawn_graph(Arc::clone(&self.0.graph), |graph| {
+            let proposals = graph.list_inbox(Some(InboxProposalStatus::Pending))?;
+            Ok(proposals
+                .into_iter()
+                .map(|p| RemoteInboxItem {
+                    id: p.id,
+                    kind: p.kind,
+                    title: p.title,
+                    sanitized_summary: p.sanitized_summary,
+                    recommended_action: p.recommended_action,
+                    confidence_pct: (p.confidence * 100.0).round().clamp(0.0, 100.0) as u8,
+                    status: p.status,
+                })
+                .collect())
+        })
+        .await
+    }
+
+    async fn decide_inbox(
+        &self,
+        device_id: &str,
+        proposal_id: String,
+        approve: bool,
+        note: Option<String>,
+    ) -> Result<(String, bool, String)> {
+        let (proposal, _, _, source_session_id) =
+            decide_inbox_with_session(&self.0, proposal_id, approve, note).await?;
+
+        if let Some(sid) = source_session_id {
+            let remote_env = AgentEventEnvelope::new(
+                sid,
+                AgentEvent::RemoteInboxDecided {
+                    device_id: device_id.to_string(),
+                    proposal_id: proposal.id.clone(),
+                    approved: approve,
+                },
+            );
+            spawn_store(self.0.store.clone(), move |s| s.append_event(&remote_env)).await?;
+        }
+
+        Ok((proposal.id, approve, proposal.status.to_string()))
+    }
+}
+
+async fn handle_design_inspect(
+    state: &Arc<DaemonState>,
+    cdp_ws_url: String,
+    selector: String,
+    session_id: Option<SessionId>,
+    instruction: Option<String>,
+) -> Result<IpcPayload> {
+    let has_instruction = instruction.as_deref().is_some_and(|s| !s.trim().is_empty());
+    if has_instruction && session_id.is_none() {
+        return Err(CorvusError::Config(
+            "Se requiere session_id para enviar --instruction de Design Mode al agente".to_string(),
+        ));
+    }
+
+    if let Some(sid) = session_id {
+        let _ = require_session(&state.store, sid).await?;
+    }
+
+    let snapshot = CdpClient::inspect_selector(&cdp_ws_url, &selector, false).await?;
+
+    let mut prompt_response = None;
+    if let Some(sid) = session_id {
+        let ev = AgentEventEnvelope::new(
+            sid,
+            AgentEvent::DesignContextCaptured {
+                selector: snapshot.selector.clone(),
+                page_url: snapshot.page_url.clone(),
+            },
+        );
+        spawn_store(state.store.clone(), move |s| s.append_event(&ev)).await?;
+
+        if let Some(instr) = instruction
+            && !instr.trim().is_empty()
+        {
+            let prompt = format_design_prompt(&snapshot, &instr);
+            if let IpcPayload::PromptCompleted { response, .. } =
+                handle_send_prompt(state, sid, prompt).await?
+            {
+                prompt_response = Some(response);
+            }
+        }
+    }
+
+    Ok(IpcPayload::DesignInspected {
+        snapshot: Box::new(snapshot),
+        prompt_response,
+    })
+}
+
+async fn record_remote_alert_best_effort(
+    state: &Arc<DaemonState>,
+    severity: RemoteAlertSeverity,
+    title: String,
+    summary: String,
+    proposal_id: Option<String>,
+) {
+    if let Err(err) = spawn_remote(Arc::clone(&state.remote), move |remote| {
+        remote.record_alert(severity, title, summary, proposal_id)
+    })
+    .await
+    {
+        warn!(error = %err, "No se pudo registrar alerta remota E2EE best-effort");
+    }
+}
+
 struct RetrievedContext {
     project_id: ProjectId,
     views: Vec<GraphView>,
@@ -2033,6 +2375,18 @@ where
         .await
         .map_err(|e| {
             CorvusError::Storage(format!("Error en tarea bloqueante de System-One: {e}"))
+        })?
+}
+
+async fn spawn_remote<F, T>(remote: Arc<RemoteManager>, f: F) -> Result<T>
+where
+    F: FnOnce(&RemoteManager) -> Result<T> + Send + 'static,
+    T: Send + 'static,
+{
+    tokio::task::spawn_blocking(move || f(&remote))
+        .await
+        .map_err(|e| {
+            CorvusError::Storage(format!("Error en tarea bloqueante de RemoteManager: {e}"))
         })?
 }
 

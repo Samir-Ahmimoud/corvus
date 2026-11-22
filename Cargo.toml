@@ -9,6 +9,9 @@ members = [
     "crates/corvus-system1",
     "crates/corvus-skills",
     "crates/corvus-orchestrator",
+    "crates/corvus-integrations",
+    "crates/corvus-remote",
+    "crates/corvus-desktop",
     "crates/corvus-daemon",
     "crates/corvus-cli",
 ]
@@ -45,6 +48,12 @@ sha2 = "0.10"
 wasmtime = { version = "51", default-features = false, features = ["cranelift", "runtime", "std"] }
 wat = { version = "1.263", default-features = false }
 portable-pty = "0.9"
+tokio-tungstenite = "0.30"
+futures-util = "0.3"
+x25519-dalek = { version = "3", features = ["static_secrets", "getrandom", "zeroize"] }
+chacha20poly1305 = { version = "0.11", features = ["zeroize"] }
+eframe = { version = "0.37", default-features = false, features = ["glow", "default_fonts", "x11", "wayland"] }
+egui = { version = "0.37", default-features = false, features = ["default_fonts"] }
 
 corvus-core = { path = "crates/corvus-core" }
 corvus-git = { path = "crates/corvus-git" }
@@ -54,3 +63,5 @@ corvus-graph = { path = "crates/corvus-graph" }
 corvus-system1 = { path = "crates/corvus-system1" }
 corvus-skills = { path = "crates/corvus-skills" }
 corvus-orchestrator = { path = "crates/corvus-orchestrator" }
+corvus-integrations = { path = "crates/corvus-integrations" }
+corvus-remote = { path = "crates/corvus-remote" }

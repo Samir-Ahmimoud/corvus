@@ -6,10 +6,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::traits::{GraphView, MemoryNodeSummary, SkillStatus};
 use crate::types::{
-    AgentEventEnvelope, ByoaPreset, ByoaPresetInfo, ByoaRunResult, CapabilityProfile, CheckpointId,
-    CheckpointInfo, DagRunReport, DiffAnnotation, DiffSummary, FanOutReport, FanOutSpec,
-    GraphStats, InboxProposal, InboxProposalStatus, MemoryLayer, NetworkPolicy, SecretMetadata,
-    SessionId, SessionSummary, SkillExecOutput, SkillRecord, SystemOneMetrics, VaultSyncReport,
+    AgentEventEnvelope, ByoaPreset, ByoaPresetInfo, ByoaRunResult, CapabilityProfile,
+    CdpTargetInfo, CheckpointId, CheckpointInfo, DagRunReport, DesignNodeSnapshot, DiffAnnotation,
+    DiffSummary, EncryptedEnvelope, ExternalCommentResult, ExternalIssue, ExternalProvider,
+    FanOutReport, FanOutSpec, GraphStats, InboxProposal, InboxProposalStatus, MemoryLayer,
+    NetworkPolicy, PairedDeviceInfo, RemoteAlert, RemotePairingTicket, RemoteStatus,
+    SecretMetadata, SessionId, SessionSummary, SkillExecOutput, SkillRecord, SystemOneMetrics,
+    VaultSyncReport,
 };
 
 /// Peticiones que la CLI o la TUI envían al daemon `corvusd`.
@@ -152,6 +155,54 @@ pub enum IpcRequest {
     McpRequest {
         raw_json: String,
     },
+    DesignTargets {
+        cdp_http_url: String,
+    },
+    DesignInspect {
+        cdp_ws_url: String,
+        selector: String,
+        session_id: Option<SessionId>,
+        instruction: Option<String>,
+    },
+    ConnectorListIssues {
+        provider: ExternalProvider,
+        target: String,
+        secret_name: String,
+        api_base_url: Option<String>,
+        limit: Option<usize>,
+    },
+    ConnectorFetchIssue {
+        provider: ExternalProvider,
+        target: String,
+        issue_id: String,
+        secret_name: String,
+        api_base_url: Option<String>,
+    },
+    ConnectorComment {
+        provider: ExternalProvider,
+        target: String,
+        issue_id: String,
+        body: String,
+        secret_name: String,
+        api_base_url: Option<String>,
+    },
+    RemoteStatus,
+    RemoteStartPairing {
+        ttl_secs: Option<u64>,
+    },
+    RemoteCompletePairing {
+        pairing_code: String,
+        device_name: String,
+        device_pubkey_b64: String,
+    },
+    RemoteListDevices,
+    RemoteRevokeDevice {
+        device_id: String,
+    },
+    RemoteListAlerts,
+    RemoteProcessEnvelope {
+        envelope: Box<EncryptedEnvelope>,
+    },
     Shutdown,
 }
 
@@ -268,6 +319,23 @@ pub enum IpcPayload {
     McpResponse {
         raw_json: Option<String>,
     },
+    DesignTargets(Vec<CdpTargetInfo>),
+    DesignInspected {
+        snapshot: Box<DesignNodeSnapshot>,
+        prompt_response: Option<String>,
+    },
+    ExternalIssues(Vec<ExternalIssue>),
+    ExternalIssue(Box<ExternalIssue>),
+    ExternalCommented(Box<ExternalCommentResult>),
+    RemoteStatus(Box<RemoteStatus>),
+    RemotePairingStarted(Box<RemotePairingTicket>),
+    RemoteDevicePaired(Box<PairedDeviceInfo>),
+    RemoteDevices(Vec<PairedDeviceInfo>),
+    RemoteDeviceRevoked {
+        device_id: String,
+    },
+    RemoteAlerts(Vec<RemoteAlert>),
+    RemoteEnvelopeReply(Box<EncryptedEnvelope>),
     ShuttingDown,
 }
 

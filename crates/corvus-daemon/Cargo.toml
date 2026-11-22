@@ -20,6 +20,8 @@ corvus-graph.workspace = true
 corvus-system1.workspace = true
 corvus-skills.workspace = true
 corvus-orchestrator.workspace = true
+corvus-integrations.workspace = true
+corvus-remote.workspace = true
 tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -38,3 +40,5 @@ libc.workspace = true
 [dev-dependencies]
 tempfile.workspace = true
 wat.workspace = true
+tokio-tungstenite.workspace = true
+futures-util.workspace = true

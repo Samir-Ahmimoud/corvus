@@ -1,12 +1,12 @@
 # Registro Maestro de Decisiones Arquitectónicas (`DECISIONS.md`)
 
-Este documento recoge las decisiones de diseño e ingeniería validadas para **`corvus`** (**D-01 a D-22**). Funciona como la fuente única de verdad sobre *qué* se decidió, *por qué* se descartaron otras alternativas y *cómo* impacta cada decisión en el workspace de Rust y en la hoja de ruta por *vertical slices*.
+Este documento recoge las decisiones de diseño e ingeniería validadas para **`corvus`** (**D-01 a D-25**). Funciona como la fuente única de verdad sobre *qué* se decidió, *por qué* se descartaron otras alternativas y *cómo* impacta cada decisión en el workspace de Rust y en la hoja de ruta por *vertical slices*.
 
 > **Convenciones de trazabilidad**: cada decisión enlaza con los contratos y manifiestos reales del repositorio, principalmente [Cargo.toml](../Cargo.toml) y el crate núcleo [`corvus-core`](../crates/corvus-core/src/lib.rs).
 
 ---
 
-## Índice tabular de decisiones (D-01 a D-19)
+## Índice tabular de decisiones (D-01 a D-25)
 
 | ID | Título | Categoría | Estado | Impacto principal y artefactos clave |
 | :--- | :--- | :--- | :--- | :--- |
@@ -32,6 +32,9 @@ Este documento recoge las decisiones de diseño e ingeniería validadas para **`
 | **D-20** | Runtime WASM puro (`wasmtime`) sin WASI/imports + *fuel metering* y `StoreLimits` | Seguridad Skills (Hito 3) | Validada | `WasmSkillRunner` (`consume_fuel`, límite duro de memoria/instancias, ABI memoria UTF-8 e `i32`) |
 | **D-21** | Servidor MCP JSON-RPC 2.0 unificado en `corvusd` (`corvus mcp stdio`) + BYOA PTY+`bwrap` | Interoperabilidad (Hito 3) | Validada | `McpServer`, `ByoaAgentBackend`, `build_bwrap_argv(..., extra_ro_binds)` con `validate_extra_ro_bind` |
 | **D-22** | Orquestación Fan-Out híbrida + DAG TOML validado con `toposort` + Diff Annotations en SQLite | Orquestación (Hito 3) | Validada | `FanOutRunner`, `DagEngine`, `format_review_prompt`, tabla `diff_annotations` en `EventStore` |
+| **D-23** | App Desktop Nativa 100% Rust con `eframe 0.37` / `egui 0.37` (`glow`) sobre IPC Unix | Desktop UI (Hito 4) | Validada | [`crates/corvus-desktop/`](../crates/corvus-desktop/Cargo.toml), `CorvusDesktopApp`, `DesktopBridge`, 7 pestañas y tests *headless* |
+| **D-24** | Design Mode CDP *loopback-first* + Conectores GitHub/Linear *secretless* vía `EgressProxy` | Integraciones (Hito 4) | Validada | [`crates/corvus-integrations/`](../crates/corvus-integrations/Cargo.toml), `CdpClient`, `GitHubConnector`, `LinearConnector` |
+| **D-25** | Acceso remoto y alertas móviles E2EE *opt-in* (`X25519` + `HKDF-SHA256` + `ChaCha20-Poly1305`) | Seguridad Remota (Hito 4) | Validada | [`crates/corvus-remote/`](../crates/corvus-remote/Cargo.toml), `RemoteManager` (`0o600`), anti-replay y `RemoteGateway` (`--remote-bind`) |
 
 ---
 
@@ -300,3 +303,30 @@ Este documento recoge las decisiones de diseño e ingeniería validadas para **`
   - `cargo test --workspace`: **123/123 tests aprobados** (`corvus-core`: 6, `corvus-git`: 7, `corvus-sandbox`: 14, `corvus-llm`: 12, `corvus-graph`: 11, `corvus-system1`: 8, `corvus-skills`: 9, `corvus-orchestrator`: 9, `corvus-daemon`: 17, `corvus-cli`: 30).
   - `cargo build --workspace`: OK.
   - Smoke test E2E real con `set -euo pipefail` sobre `corvusd` + `corvus` + `bwrap` + `wasmtime` + `gemma4:e4b-it-qat`: rechazo de skill con prompt injection/Unicode oculto (`UNICODE_HIDDEN_BIDI` U+200B + `PROMPT_INJECTION`, riesgo `100`), ciclo completo de skill WASM real `double-num` (`install` -> `inbox approve` -> `System-One v1` -> `Active` -> `skill run --input 21` = `42`, `fuel=4`, `6 ms`), auto-generación `skill draft` desde grafo en cuarentena, servidor `corvus mcp stdio` (`initialize`, notificación silenciosa `notifications/initialized`, `tools/list` 6 tools, `tools/call` de skills y memoria), `byoa run` sobre PTY+`bwrap` (`BYOA_PTY_OK`, `exit=0`), pipeline `dag run` con interpolación `from=step1_ok` y shadow checkpoints `0002-dag-s1`/`0003-dag-s2`, `diff annotate`/`annotations`/`review` marcando `[RESUELTA]` la anotación, y `fanout run` paralelo con `gemma4:e4b-it-qat` (2 candidatos `OK`, `417 tok`, `--verify /bin/sh --verify-arg -c --verify-arg "test -f README.md"` con `verify=0`, `score=2000`, ganador `c1` y `--cleanup` limpiando los worktrees temporales).
+
+---
+
+### D-23: App Desktop Nativa 100% Rust con `eframe 0.37` / `egui 0.37` (`glow`) sobre IPC Unix
+- **Contexto**: Cumplir la Fase 2 de D-06 sin introducir Node, Electron, WebViews ni dependencias C con `pkg-config` faltantes en entornos Linux minimalistas, reutilizando exactamente el protocolo IPC sobre Unix Socket con `corvusd`.
+- **Decisión tomada**: Construir [`crates/corvus-desktop/`](../crates/corvus-desktop/Cargo.toml) usando `eframe 0.37` / `egui 0.37` con features mínimos (`glow`, `default_fonts`, `x11`, `wayland`), aislando el runtime Tokio en `DesktopBridge` (hilo `"corvus-desktop-ipc"` + canales + `Context::request_repaint()`) y verificando las 7 pestañas y atajos `A`/`X` con tests *headless* mediante `egui::Context::run_ui` (`drop_without_applying_deltas()`).
+- **Impacto arquitectónico**: Compila binarios nativos ligeros (`corvus-desktop`), lanzables también vía `corvus desktop`, sin tocar ni duplicar lógica del daemon.
+
+### D-24: Design Mode CDP *loopback-first* y Conectores GitHub/Linear *secretless* vía `EgressProxy`
+- **Contexto**: Inspeccionar el DOM/CSS de vistas previas locales sin exponer puertos CDP remotos por error, e integrar GitHub/Linear respetando estrictamente la arquitectura *secretless* (D-14) para que ningún token real llegue al LLM ni a salidas CLI/IPC.
+- **Decisión tomada**: En [`crates/corvus-integrations/`](../crates/corvus-integrations/Cargo.toml), `CdpClient` exige hosts *loopback* (`127.0.0.1`, `localhost`, `::1`) salvo autorización explícita y maneja WebSocket CDP JSON-RPC ignorando eventos asíncronos sin `id`. `GitHubConnector` y `LinearConnector` validan el host en `SecretVault`, levantan `EgressProxy` por petición enviando solo placeholders `CORVUS_SECRET_*` y sanean cualquier aparición residual antes de devolver resultados o errores.
+- **Impacto arquitectónico**: Añade `corvus design targets|inspect` y `corvus connector list|fetch|comment` manteniendo intacto el perímetro *secretless*.
+
+### D-25: Acceso remoto y alertas móviles E2EE *opt-in* (`X25519` + `HKDF-SHA256` + `ChaCha20-Poly1305`)
+- **Contexto**: Permitir notificaciones de propuestas Inbox y aprobaciones remotas sin abrir endpoints sin autenticar ni exponer secretos locales en tránsito o reposo.
+- **Decisión tomada**: En [`crates/corvus-remote/`](../crates/corvus-remote/Cargo.toml), `RemoteManager` persiste identidad `X25519` (`ZeroizeOnDrop`) en SQLite WAL `0o600` (`remote.db`), genera códigos de emparejamiento CSPRNG de un solo uso con TTL bajo `TransactionBehavior::Immediate`, deriva claves de sesión con `HKDF-SHA256`, cifra sobres con `ChaCha20-Poly1305` ligando `device_id` y `seq` en AAD, exige avance monótono `seq > last_seq` tras autenticar AEAD y solo arranca `RemoteGateway` (`POST /v1/e2ee/command`) cuando se indica `--remote-bind`.
+- **Impacto arquitectónico**: `corvusd` registra automáticamente alertas sanitizadas al crear propuestas en Inbox (`run_prompt_on_session`, `propose_skill_record`, `handle_memory_correct`) y audita decisiones remotas mediante `AgentEvent::RemoteInboxDecided`.
+
+---
+
+- **Hito 4 / v0.4 (Desktop Nativa Rust, Design Mode CDP, Conectores Secretless y Remoto E2EE):** Completado y verificado el 2026-11-22:
+  - Workspace ampliado a **13 crates** con [`crates/corvus-integrations/`](../crates/corvus-integrations/Cargo.toml), [`crates/corvus-remote/`](../crates/corvus-remote/Cargo.toml) y [`crates/corvus-desktop/`](../crates/corvus-desktop/Cargo.toml), además del cuaderno [`04-desktop-egui-cdp-conectores-e2ee.md`](./rust-notes/04-desktop-egui-cdp-conectores-e2ee.md).
+  - `cargo fmt --all --check`: OK (`0` diferencias).
+  - `cargo clippy --workspace --all-targets -- -D warnings`: OK (`0` advertencias en los 13 crates).
+  - `cargo test --workspace`: **156/156 tests aprobados** (`corvus-core`: 7, `corvus-git`: 7, `corvus-sandbox`: 14, `corvus-llm`: 12, `corvus-graph`: 11, `corvus-system1`: 8, `corvus-skills`: 9, `corvus-orchestrator`: 9, `corvus-integrations`: 8, `corvus-remote`: 8, `corvus-desktop`: 8, `corvus-daemon`: 21, `corvus-cli`: 34).
+  - `cargo build --workspace`: OK (`corvus`, `corvusd`, `corvus-desktop`).
+  - Smoke test E2E real sobre binarios compilados (`corvus-desktop`, `corvusd --remote-bind`, `corvus`): `corvus-desktop --help` válido (`--socket`, `--model`), `corvus design targets` + `design inspect --selector "#hero"` sobre HTTP `/json/list` + WebSocket CDP real, `vault set GITHUB_TOKEN` + `corvus connector list|fetch|comment` pasando por `EgressProxy` (`3/3 auth_ok: true` en mock GitHub y cero fugas de secreto ni placeholder en CLI), alerta automática de Inbox tras `memory add` + `memory correct`, `remote status|pair-start|pair-complete|devices|alerts|revoke`, verificación HTTP `403` ante sobre no autenticado en `RemoteGateway` y apagado limpio con `corvus daemon stop`.

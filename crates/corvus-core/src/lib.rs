@@ -19,15 +19,18 @@ pub use traits::{
 };
 pub use types::{
     AgentEvent, AgentEventEnvelope, ByoaPreset, ByoaPresetInfo, ByoaRunResult, CapabilityProfile,
-    CheckpointId, CheckpointInfo, CircuitBreakerConfig, DagPipelineSpec, DagRunReport, DagStepKind,
-    DagStepResult, DagStepSpec, DagStepStatus, DiffAnnotation, DiffSummary, EdgeRelation,
-    FanOutCandidateResult, FanOutCandidateSpec, FanOutReport, FanOutSpec, FileChangeStatus,
-    FileDiffStat, GraphStats, InboxProposal, InboxProposalKind, InboxProposalStatus, MemoryLayer,
-    MemoryStatus, NetworkPolicy, ProfileCapabilities, ProjectId, ProjectPolicy, ResourceLimits,
-    SandboxPolicy, SecretMetadata, SessionId, SessionStatus, SessionSummary, SkillExecOutput,
-    SkillExecutionMode, SkillManifest, SkillPermissions, SkillRecord, SkillScanFinding,
-    SkillScanReport, SkillScanSeverity, SkillScanVerdict, SystemOneMetrics, TaskId,
-    VaultSyncReport, WorktreeInfo,
+    CdpTargetInfo, CheckpointId, CheckpointInfo, CircuitBreakerConfig, DagPipelineSpec,
+    DagRunReport, DagStepKind, DagStepResult, DagStepSpec, DagStepStatus, DesignNodeSnapshot,
+    DiffAnnotation, DiffSummary, DomBoxModel, EdgeRelation, EncryptedEnvelope,
+    ExternalCommentResult, ExternalIssue, ExternalProvider, FanOutCandidateResult,
+    FanOutCandidateSpec, FanOutReport, FanOutSpec, FileChangeStatus, FileDiffStat, GraphStats,
+    InboxProposal, InboxProposalKind, InboxProposalStatus, MemoryLayer, MemoryStatus,
+    NetworkPolicy, PairedDeviceInfo, ProfileCapabilities, ProjectId, ProjectPolicy, RemoteAlert,
+    RemoteAlertSeverity, RemoteCommand, RemoteInboxItem, RemotePairingTicket, RemoteReply,
+    RemoteStatus, ResourceLimits, SandboxPolicy, SecretMetadata, SessionId, SessionStatus,
+    SessionSummary, SkillExecOutput, SkillExecutionMode, SkillManifest, SkillPermissions,
+    SkillRecord, SkillScanFinding, SkillScanReport, SkillScanSeverity, SkillScanVerdict,
+    SystemOneMetrics, TaskId, VaultSyncReport, WorktreeInfo,
 };
 
 #[cfg(test)]
@@ -228,6 +231,62 @@ prompt = "Revisa {{prev.build.output}}"
         );
         let ev_json = serde_json::to_string(&event).unwrap();
         let ev_decoded: AgentEventEnvelope = serde_json::from_str(&ev_json).unwrap();
+        assert_eq!(event, ev_decoded);
+    }
+
+    #[test]
+    fn hito4_contracts_and_ipc_roundtrip_work() {
+        assert_eq!(
+            ExternalProvider::from_str("github").unwrap(),
+            ExternalProvider::GitHub
+        );
+        assert_eq!(
+            ExternalProvider::from_str("linear").unwrap(),
+            ExternalProvider::Linear
+        );
+
+        let req = IpcRequest::ConnectorListIssues {
+            provider: ExternalProvider::GitHub,
+            target: "owner/repo".to_string(),
+            secret_name: "GITHUB_TOKEN".to_string(),
+            api_base_url: None,
+            limit: Some(10),
+        };
+        let decoded: IpcRequest =
+            serde_json::from_str(&serde_json::to_string(&req).unwrap()).unwrap();
+        assert_eq!(req, decoded);
+
+        let cmd = RemoteCommand::DecideInbox {
+            proposal_id: "prop-1".to_string(),
+            approve: true,
+            note: Some("aprobado desde móvil".to_string()),
+        };
+        let cmd_decoded: RemoteCommand =
+            serde_json::from_str(&serde_json::to_string(&cmd).unwrap()).unwrap();
+        assert_eq!(cmd, cmd_decoded);
+
+        let env_req = IpcRequest::RemoteProcessEnvelope {
+            envelope: Box::new(EncryptedEnvelope {
+                device_id: "dev-1".to_string(),
+                seq: 1,
+                nonce_b64: "AAAAAAAAAAAAAAAA".to_string(),
+                ciphertext_b64: "BBBB".to_string(),
+                sender_pubkey_b64: "CCCC".to_string(),
+            }),
+        };
+        let env_decoded: IpcRequest =
+            serde_json::from_str(&serde_json::to_string(&env_req).unwrap()).unwrap();
+        assert_eq!(env_req, env_decoded);
+
+        let event = AgentEventEnvelope::new(
+            SessionId::new(),
+            AgentEvent::DesignContextCaptured {
+                selector: "#hero".to_string(),
+                page_url: "http://127.0.0.1:3000".to_string(),
+            },
+        );
+        let ev_decoded: AgentEventEnvelope =
+            serde_json::from_str(&serde_json::to_string(&event).unwrap()).unwrap();
         assert_eq!(event, ev_decoded);
     }
 }

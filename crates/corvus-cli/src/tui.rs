@@ -1202,6 +1202,31 @@ fn format_event_line(env: &AgentEventEnvelope) -> Line<'static> {
         AgentEvent::DiffAnnotated { file_path, line } => {
             ("ANOT", Color::Magenta, format!("{file_path}:{line}"))
         }
+        AgentEvent::DesignContextCaptured { selector, page_url } => (
+            "DESIGN",
+            Color::LightCyan,
+            format!("{selector} ({page_url})"),
+        ),
+        AgentEvent::ExternalIssueImported {
+            provider,
+            issue_ref,
+        } => (
+            "ISSUE",
+            Color::LightYellow,
+            format!("{provider} {issue_ref}"),
+        ),
+        AgentEvent::RemoteInboxDecided {
+            device_id,
+            proposal_id,
+            approved,
+        } => {
+            let decision = if *approved { "aprobada" } else { "rechazada" };
+            (
+                "REMOTE",
+                if *approved { Color::Green } else { Color::Red },
+                format!("{proposal_id} {decision} por {device_id}"),
+            )
+        }
     };
 
     Line::from(vec![
@@ -1920,9 +1945,9 @@ mod tests {
     use super::*;
     use chrono::Utc;
     use corvus_core::{
-        CheckpointId, FileDiffStat, GraphView, InboxProposalKind, IpcPayload, IpcRequest,
-        IpcResponse, MemoryLayer, MemoryNodeSummary, MemoryScope, ProjectId, SkillExecutionMode,
-        SkillManifest, SkillPermissions, SkillScanReport, SkillScanVerdict,
+        CheckpointId, ExternalProvider, FileDiffStat, GraphView, InboxProposalKind, IpcPayload,
+        IpcRequest, IpcResponse, MemoryLayer, MemoryNodeSummary, MemoryScope, ProjectId,
+        SkillExecutionMode, SkillManifest, SkillPermissions, SkillScanReport, SkillScanVerdict,
     };
     use ratatui::backend::TestBackend;
     use tempfile::TempDir;
@@ -2984,5 +3009,77 @@ mod tests {
             find_text_cell_fg(terminal.backend(), "[ANOT]"),
             Some(Color::Magenta)
         );
+    }
+
+    #[test]
+    fn draw_tui_renders_hito4_events_with_distinct_colors() {
+        let backend = TestBackend::new(160, 40);
+        let mut terminal = Terminal::new(backend).unwrap();
+        let mut state = sample_state();
+        let session_id = state.sessions[0].session_id;
+        state.events = vec![
+            AgentEventEnvelope::new(
+                session_id,
+                AgentEvent::DesignContextCaptured {
+                    selector: "button.primary".to_string(),
+                    page_url: "http://127.0.0.1:3000".to_string(),
+                },
+            ),
+            AgentEventEnvelope::new(
+                session_id,
+                AgentEvent::ExternalIssueImported {
+                    provider: ExternalProvider::GitHub,
+                    issue_ref: "org/repo#42".to_string(),
+                },
+            ),
+            AgentEventEnvelope::new(
+                session_id,
+                AgentEvent::RemoteInboxDecided {
+                    device_id: "dev-pixel".to_string(),
+                    proposal_id: "prop-7".to_string(),
+                    approved: true,
+                },
+            ),
+        ];
+
+        terminal.draw(|frame| draw_tui(frame, &state)).unwrap();
+        let screen = buffer_to_string(terminal.backend());
+
+        assert!(screen.contains("[DESIGN]"));
+        assert!(screen.contains("button.primary (http://127.0.0.1:3000)"));
+        assert!(screen.contains("[ISSUE]"));
+        assert!(screen.contains("github org/repo#42"));
+        assert!(screen.contains("[REMOTE]"));
+        assert!(screen.contains("prop-7 aprobada por dev-pixel"));
+
+        assert_eq!(
+            find_text_cell_fg(terminal.backend(), "[DESIGN]"),
+            Some(Color::LightCyan)
+        );
+        assert_eq!(
+            find_text_cell_fg(terminal.backend(), "[ISSUE]"),
+            Some(Color::LightYellow)
+        );
+        assert_eq!(
+            find_text_cell_fg(terminal.backend(), "[REMOTE]"),
+            Some(Color::Green)
+        );
+
+        let rejected_line = format_event_line(&AgentEventEnvelope::new(
+            session_id,
+            AgentEvent::RemoteInboxDecided {
+                device_id: "dev-pixel".to_string(),
+                proposal_id: "prop-8".to_string(),
+                approved: false,
+            },
+        ));
+        let rendered_rejected: String = rejected_line
+            .spans
+            .iter()
+            .map(|s| s.content.as_ref())
+            .collect();
+        assert!(rendered_rejected.contains("[REMOTE]"));
+        assert!(rendered_rejected.contains("prop-8 rechazada por dev-pixel"));
+        assert_eq!(rejected_line.spans[1].style.fg, Some(Color::Red));
     }
 }

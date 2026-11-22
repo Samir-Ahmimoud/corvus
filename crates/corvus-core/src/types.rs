@@ -566,6 +566,19 @@ pub enum AgentEvent {
         file_path: String,
         line: u32,
     },
+    DesignContextCaptured {
+        selector: String,
+        page_url: String,
+    },
+    ExternalIssueImported {
+        provider: ExternalProvider,
+        issue_ref: String,
+    },
+    RemoteInboxDecided {
+        device_id: String,
+        proposal_id: String,
+        approved: bool,
+    },
 }
 
 /// Capa cognitiva de un nodo en el Context Graph (Hito 2, D-10).
@@ -1204,4 +1217,218 @@ pub struct DiffAnnotation {
     pub comment: String,
     pub resolved: bool,
     pub created_at: DateTime<Utc>,
+}
+
+// --- Contratos Hito 4: Design Mode CDP, Conectores Secretless y Acceso Remoto E2EE ---
+
+/// Objetivo descubrible en un navegador con Chrome DevTools Protocol habilitado.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CdpTargetInfo {
+    pub id: String,
+    pub title: String,
+    pub url: String,
+    pub target_type: String,
+    #[serde(default)]
+    pub websocket_debugger_url: Option<String>,
+}
+
+/// Caja delimitadora entera en píxeles de un nodo DOM capturado vía CDP.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DomBoxModel {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+/// Instantánea estructurada de un elemento DOM y sus estilos computados para Design Mode.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DesignNodeSnapshot {
+    pub page_url: String,
+    pub page_title: String,
+    pub selector: String,
+    pub tag_name: String,
+    pub outer_html: String,
+    #[serde(default)]
+    pub computed_styles: Vec<(String, String)>,
+    #[serde(default)]
+    pub bounding_box: Option<DomBoxModel>,
+    pub captured_at: DateTime<Utc>,
+}
+
+/// Proveedor externo de incidencias/issues soportado por conectores *secretless*.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExternalProvider {
+    GitHub,
+    Linear,
+}
+
+impl fmt::Display for ExternalProvider {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::GitHub => write!(f, "github"),
+            Self::Linear => write!(f, "linear"),
+        }
+    }
+}
+
+impl FromStr for ExternalProvider {
+    type Err = CorvusError;
+
+    fn from_str(s: &str) -> Result<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "github" | "gh" => Ok(Self::GitHub),
+            "linear" => Ok(Self::Linear),
+            _ => Err(CorvusError::Config(format!(
+                "ExternalProvider desconocido '{s}'. Usa: github o linear"
+            ))),
+        }
+    }
+}
+
+/// Incidencia o tarea normalizada obtenida de GitHub o Linear sin exponer secretos al LLM.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExternalIssue {
+    pub provider: ExternalProvider,
+    pub id: String,
+    pub number_or_key: String,
+    pub title: String,
+    pub body: String,
+    pub state: String,
+    pub url: String,
+    #[serde(default)]
+    pub labels: Vec<String>,
+    #[serde(default)]
+    pub author: Option<String>,
+}
+
+/// Resultado de publicar un comentario en una incidencia externa vía `EgressProxy`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExternalCommentResult {
+    pub provider: ExternalProvider,
+    pub issue_ref: String,
+    pub comment_id: String,
+    #[serde(default)]
+    pub url: Option<String>,
+}
+
+/// Dispositivo remoto emparejado para alertas y aprobaciones Inbox cifradas E2EE.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairedDeviceInfo {
+    pub device_id: String,
+    pub name: String,
+    pub public_key_b64: String,
+    pub paired_at: DateTime<Utc>,
+    pub last_seq: u64,
+    pub revoked: bool,
+}
+
+/// Ticket temporal de emparejamiento generado por `corvusd`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemotePairingTicket {
+    pub pairing_code: String,
+    pub server_pubkey_b64: String,
+    pub fingerprint_sha256: String,
+    pub pairing_uri: String,
+    pub expires_at: DateTime<Utc>,
+}
+
+/// Sobre cifrado extremo a extremo (`X25519` + `HKDF-SHA256` + `ChaCha20-Poly1305`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EncryptedEnvelope {
+    pub device_id: String,
+    pub seq: u64,
+    pub nonce_b64: String,
+    pub ciphertext_b64: String,
+    pub sender_pubkey_b64: String,
+}
+
+/// Severidad de una alerta generada para dispositivos remotos emparejados.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RemoteAlertSeverity {
+    Info,
+    Warning,
+    Critical,
+}
+
+impl fmt::Display for RemoteAlertSeverity {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Info => write!(f, "info"),
+            Self::Warning => write!(f, "warning"),
+            Self::Critical => write!(f, "critical"),
+        }
+    }
+}
+
+/// Alerta sanitizada para notificación móvil cifrada.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteAlert {
+    pub id: String,
+    pub severity: RemoteAlertSeverity,
+    pub title: String,
+    pub summary: String,
+    #[serde(default)]
+    pub proposal_id: Option<String>,
+    pub created_at: DateTime<Utc>,
+}
+
+/// Elemento resumido de Inbox enviado por canal remoto E2EE (sin flotantes para preservar `Eq`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteInboxItem {
+    pub id: String,
+    pub kind: InboxProposalKind,
+    pub title: String,
+    pub sanitized_summary: String,
+    pub recommended_action: String,
+    pub confidence_pct: u8,
+    pub status: InboxProposalStatus,
+}
+
+/// Comandos autenticados enviados dentro del sobre cifrado E2EE.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "cmd", content = "args", rename_all = "snake_case")]
+pub enum RemoteCommand {
+    Ping,
+    ListPendingInbox,
+    DecideInbox {
+        proposal_id: String,
+        approve: bool,
+        #[serde(default)]
+        note: Option<String>,
+    },
+    ListAlerts,
+}
+
+/// Respuestas cifradas E2EE devueltas al dispositivo móvil autorizado.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "reply", content = "data", rename_all = "snake_case")]
+pub enum RemoteReply {
+    Pong {
+        server_version: String,
+    },
+    PendingInbox(Vec<RemoteInboxItem>),
+    InboxDecided {
+        proposal_id: String,
+        approved: bool,
+        status: String,
+    },
+    Alerts(Vec<RemoteAlert>),
+    Error {
+        code: String,
+        message: String,
+    },
+}
+
+/// Estado agregado del subsistema remoto E2EE y su gateway opcional.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteStatus {
+    pub server_pubkey_b64: String,
+    pub fingerprint_sha256: String,
+    pub gateway_bind: Option<String>,
+    pub paired_devices: usize,
+    pub active_devices: usize,
+    pub pending_alerts: usize,
 }

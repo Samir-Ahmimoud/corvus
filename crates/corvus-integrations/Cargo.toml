@@ -1,0 +1,21 @@
+[package]
+name = "corvus-integrations"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+corvus-core = { workspace = true }
+corvus-sandbox = { workspace = true }
+async-trait = { workspace = true }
+chrono = { workspace = true }
+futures-util = { workspace = true }
+reqwest = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+tokio-tungstenite = { workspace = true }
+tracing = { workspace = true }
+
+[lints]
+workspace = true
