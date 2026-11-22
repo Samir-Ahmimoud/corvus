@@ -25,7 +25,7 @@ pub fn render_help_tab(ui: &mut egui::Ui, state: &DesktopState) {
                 ui.add_space(4.0);
                 ui.label(
                     RichText::new(
-                        "Interfaz nativa 100% Rust puro (eframe / egui + glow) inspirada en ORCA, \
+                        "Interfaz nativa 100% Rust puro (eframe / egui + glow), \
                          conectada automáticamente al daemon local corvusd mediante Unix Domain Socket (SO_PEERCRED).",
                     )
                     .color(pal.text_secondary),

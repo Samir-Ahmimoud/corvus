@@ -188,7 +188,7 @@ fn main() -> Result<()> {
         ..Default::default()
     };
     eframe::run_native(
-        "Corvus Desktop — ORCA Studio (ADE Zero-Trust)",
+        "Corvus Desktop — ADE Zero-Trust",
         native_options,
         Box::new(move |cc| {
             Ok(Box::new(CorvusDesktopApp::from_creation_context(

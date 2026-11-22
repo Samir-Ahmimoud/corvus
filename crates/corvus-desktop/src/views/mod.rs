@@ -371,7 +371,7 @@ fn render_menu_bar(
                 state.settings.show_inspector = false;
                 ui.close();
             }
-            if ui.button("Modo Estudio Completo (ORCA ADE)").clicked() {
+            if ui.button("Modo Estudio Completo (ADE)").clicked() {
                 state.settings.show_sidebar = true;
                 state.settings.show_inspector = true;
                 ui.close();
@@ -455,7 +455,6 @@ fn render_toolbar_strip(
 
     ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new("CORVUS").color(pal.accent).strong());
-        ui.label(RichText::new("ORCA Studio").color(pal.text_muted).small());
         ui.separator();
 
         match &state.health {

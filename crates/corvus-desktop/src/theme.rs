@@ -37,8 +37,8 @@ impl ThemePreset {
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
-            Self::OrcaDark => "ORCA Dark",
-            Self::OrcaMidnight => "ORCA Midnight",
+            Self::OrcaDark => "Corvus Dark",
+            Self::OrcaMidnight => "Corvus Midnight",
             Self::CarbonMono => "Carbon Mono",
             Self::NordicFrost => "Nordic Frost",
             Self::PaperLight => "Paper Light",
@@ -207,21 +207,23 @@ pub struct ThemePalette {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum UiFontPreset {
     #[default]
+    NotoSans,
     Lato,
-    Ubuntu,
-    LiberationSans,
     DejaVuSans,
+    LiberationSans,
+    Ubuntu,
     Default,
     Custom,
 }
 
 impl UiFontPreset {
     /// Lista ordenada de preajustes tipográficos de interfaz.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
+        Self::NotoSans,
         Self::Lato,
-        Self::Ubuntu,
-        Self::LiberationSans,
         Self::DejaVuSans,
+        Self::LiberationSans,
+        Self::Ubuntu,
         Self::Default,
         Self::Custom,
     ];
@@ -230,25 +232,27 @@ impl UiFontPreset {
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Lato => "Lato",
-            Self::Ubuntu => "Ubuntu",
-            Self::LiberationSans => "Liberation Sans",
+            Self::NotoSans => "Noto Sans (Limpia)",
+            Self::Lato => "Lato Medium",
             Self::DejaVuSans => "DejaVu Sans",
+            Self::LiberationSans => "Liberation Sans",
+            Self::Ubuntu => "Noto Sans Display",
             Self::Default => "Predeterminada (egui)",
             Self::Custom => "Personalizada (.ttf)",
         }
     }
 
-    /// Ruta del sistema donde suele residir la fuente TTF si aplica.
+    /// Ruta del sistema donde suele residir la fuente TTF estática si aplica.
     #[must_use]
     pub const fn system_path(self) -> Option<&'static str> {
         match self {
-            Self::Lato => Some("/usr/share/fonts/truetype/lato/Lato-Regular.ttf"),
-            Self::Ubuntu => Some("/usr/share/fonts/truetype/ubuntu/Ubuntu-R.ttf"),
+            Self::NotoSans => Some("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf"),
+            Self::Lato => Some("/usr/share/fonts/truetype/lato/Lato-Medium.ttf"),
+            Self::DejaVuSans => Some("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
             Self::LiberationSans => {
                 Some("/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf")
             }
-            Self::DejaVuSans => Some("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
+            Self::Ubuntu => Some("/usr/share/fonts/truetype/noto/NotoSansDisplay-Regular.ttf"),
             Self::Default | Self::Custom => None,
         }
     }
@@ -258,10 +262,10 @@ impl UiFontPreset {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum MonoFontPreset {
     #[default]
-    UbuntuMono,
     DejaVuSansMono,
-    LiberationMono,
     NotoMono,
+    LiberationMono,
+    UbuntuMono,
     Default,
     Custom,
 }
@@ -269,10 +273,10 @@ pub enum MonoFontPreset {
 impl MonoFontPreset {
     /// Lista ordenada de preajustes tipográficos monoespaciados.
     pub const ALL: [Self; 6] = [
-        Self::UbuntuMono,
         Self::DejaVuSansMono,
-        Self::LiberationMono,
         Self::NotoMono,
+        Self::LiberationMono,
+        Self::UbuntuMono,
         Self::Default,
         Self::Custom,
     ];
@@ -281,25 +285,25 @@ impl MonoFontPreset {
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
-            Self::UbuntuMono => "Ubuntu Mono",
-            Self::DejaVuSansMono => "DejaVu Sans Mono",
+            Self::DejaVuSansMono => "DejaVu Sans Mono (Nítida)",
+            Self::NotoMono => "Noto Sans Mono",
             Self::LiberationMono => "Liberation Mono",
-            Self::NotoMono => "Noto Mono",
-            Self::Default => "Predeterminada (egui)",
+            Self::UbuntuMono => "Noto Mono Classic",
+            Self::Default => "Predeterminada (Hack)",
             Self::Custom => "Personalizada (.ttf)",
         }
     }
 
-    /// Ruta del sistema donde suele residir la fuente monoespaciada TTF si aplica.
+    /// Ruta del sistema donde suele residir la fuente monoespaciada TTF estática si aplica.
     #[must_use]
     pub const fn system_path(self) -> Option<&'static str> {
         match self {
-            Self::UbuntuMono => Some("/usr/share/fonts/truetype/ubuntu/UbuntuMono-R.ttf"),
             Self::DejaVuSansMono => Some("/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf"),
+            Self::NotoMono => Some("/usr/share/fonts/truetype/noto/NotoSansMono-Regular.ttf"),
             Self::LiberationMono => {
                 Some("/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf")
             }
-            Self::NotoMono => Some("/usr/share/fonts/truetype/noto/NotoMono-Regular.ttf"),
+            Self::UbuntuMono => Some("/usr/share/fonts/truetype/noto/NotoMono-Regular.ttf"),
             Self::Default | Self::Custom => None,
         }
     }
@@ -371,7 +375,7 @@ impl Default for AppearanceSettings {
             mono_font: MonoFontPreset::default(),
             custom_ui_font_path: String::new(),
             custom_mono_font_path: String::new(),
-            ui_font_size: 14.0,
+            ui_font_size: 14.5,
             code_font_size: 13.5,
             density: LayoutDensity::default(),
         }
