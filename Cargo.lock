@@ -708,9 +708,11 @@ dependencies = [
  "corvus-core",
  "eframe",
  "egui",
+ "serde",
  "serde_json",
  "tempfile",
  "tokio",
+ "toml",
  "tracing",
  "tracing-subscriber",
 ]

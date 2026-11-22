@@ -1,8 +1,12 @@
 //! Interfaz gráfica de escritorio 100% Rust puro (`eframe` / `egui`) para `corvus`.
 
+mod daemon;
 mod ipc;
 mod state;
+mod theme;
 mod views;
+mod voice;
+mod workspace;
 
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
@@ -14,6 +18,7 @@ use tracing_subscriber::EnvFilter;
 
 use crate::ipc::{DesktopBridge, DesktopCommand, DesktopEvent};
 use crate::state::{DEFAULT_DESKTOP_MODEL, DesktopState};
+use crate::workspace::{default_desktop_config_path, load_settings_from};
 
 /// Opciones de línea de comandos para la aplicación de escritorio `corvus-desktop`.
 #[derive(Debug, Parser)]
@@ -30,6 +35,10 @@ struct Cli {
     /// Modelo LLM por defecto al crear sesiones nuevas.
     #[arg(long, value_name = "MODEL", default_value = DEFAULT_DESKTOP_MODEL)]
     model: String,
+
+    /// Desactiva el arranque automático de `corvusd` al abrir la interfaz.
+    #[arg(long)]
+    no_autostart: bool,
 }
 
 /// Aplicación principal `eframe` para el entorno agéntico Zero-Trust `corvus`.
@@ -57,14 +66,43 @@ impl CorvusDesktopApp {
         cc: &eframe::CreationContext<'_>,
         socket_path: PathBuf,
         model: String,
+        no_autostart: bool,
     ) -> Self {
-        let mut state = DesktopState::new(socket_path.clone(), model);
+        let config_path = default_desktop_config_path();
+        let settings = load_settings_from(&config_path);
+        let effective_model =
+            if model == DEFAULT_DESKTOP_MODEL && !settings.default_model.trim().is_empty() {
+                settings.default_model.clone()
+            } else {
+                model
+            };
+        let auto_start = !no_autostart && settings.auto_start_daemon;
+
+        let mut state = DesktopState::new_with_settings(
+            socket_path.clone(),
+            effective_model,
+            settings,
+            config_path,
+        );
+        state.auto_start_daemon = auto_start;
+
+        theme::apply_theme_to_ctx(&cc.egui_ctx, &state.settings.appearance);
+        if let Some(warn) = theme::apply_fonts_to_ctx(&cc.egui_ctx, &state.settings.appearance) {
+            state.status_line = format!("Aviso fuente: {warn}");
+        }
+        state.style_dirty = false;
+        state.fonts_dirty = false;
+
         let (event_tx, event_rx) = mpsc::channel();
 
-        let bridge = match DesktopBridge::connect(socket_path, event_tx, Some(cc.egui_ctx.clone()))
-        {
+        let bridge = match DesktopBridge::connect_with_options(
+            socket_path,
+            event_tx,
+            Some(cc.egui_ctx.clone()),
+            auto_start,
+        ) {
             Ok(bridge) => {
-                bridge.send(DesktopCommand::RefreshAll {
+                bridge.send(DesktopCommand::EnsureDaemonAndRefresh {
                     selected_session: state.selected_session,
                     repo_path: state.active_repo_path(),
                 });
@@ -112,6 +150,17 @@ impl CorvusDesktopApp {
 
 impl eframe::App for CorvusDesktopApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        if self.state.style_dirty {
+            theme::apply_theme_to_ctx(ui.ctx(), &self.state.settings.appearance);
+            self.state.style_dirty = false;
+        }
+        if self.state.fonts_dirty {
+            if let Some(warn) = theme::apply_fonts_to_ctx(ui.ctx(), &self.state.settings.appearance)
+            {
+                self.state.status_line = format!("Aviso fuente: {warn}");
+            }
+            self.state.fonts_dirty = false;
+        }
         self.poll_events();
         self.render_ui(ui);
     }
@@ -130,16 +179,23 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
     let socket_path = cli.socket;
     let model = cli.model;
+    let no_autostart = cli.no_autostart;
 
-    let native_options = eframe::NativeOptions::default();
+    let native_options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([1440.0, 900.0])
+            .with_min_inner_size([960.0, 620.0]),
+        ..Default::default()
+    };
     eframe::run_native(
-        "Corvus Desktop — ADE Zero-Trust",
+        "Corvus Desktop — ORCA Studio (ADE Zero-Trust)",
         native_options,
         Box::new(move |cc| {
             Ok(Box::new(CorvusDesktopApp::from_creation_context(
                 cc,
                 socket_path,
                 model,
+                no_autostart,
             )))
         }),
     )
@@ -168,7 +224,9 @@ mod tests {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     use tokio::net::UnixListener;
 
-    use crate::state::DesktopTab;
+    use crate::daemon::{DaemonBootStatus, ensure_corvusd_running};
+    use crate::state::{ModalDialog, NewWorkspaceForm, SidebarSection, TabKind};
+    use crate::theme::ThemePreset;
 
     fn sample_populated_state(socket_path: PathBuf) -> DesktopState {
         let now = Utc::now();
@@ -438,6 +496,7 @@ mod tests {
         let default_cli = Cli::try_parse_from(["corvus-desktop"]).expect("parseo CLI por defecto");
         assert_eq!(default_cli.socket, default_socket_path());
         assert_eq!(default_cli.model, DEFAULT_DESKTOP_MODEL);
+        assert!(!default_cli.no_autostart);
 
         let custom_cli = Cli::try_parse_from([
             "corvus-desktop",
@@ -445,42 +504,123 @@ mod tests {
             "/tmp/corvus-test.sock",
             "--model",
             "qwen2.5-coder:14b",
+            "--no-autostart",
         ])
         .expect("parseo CLI con flags");
         assert_eq!(custom_cli.socket, PathBuf::from("/tmp/corvus-test.sock"));
         assert_eq!(custom_cli.model, "qwen2.5-coder:14b");
+        assert!(custom_cli.no_autostart);
     }
 
     #[test]
-    fn headless_renders_all_seven_tabs_without_panicking() {
+    fn headless_renders_all_tab_kinds_themes_and_layouts_without_panicking() {
         let ctx = egui::Context::default();
         let mut app = CorvusDesktopApp::new_headless(
             PathBuf::from("/tmp/corvusd.sock"),
             DEFAULT_DESKTOP_MODEL,
         );
+        let editor_id = app.state.new_editor_tab();
+        let chat_id = app.state.active_chat_id().unwrap_or(1);
 
-        for tab in DesktopTab::ALL {
-            app.state.active_tab = tab;
-            let output = ctx.run_ui(egui::RawInput::default(), |ui| {
-                app.render_ui(ui);
-            });
-            assert!(
-                !output.shapes.is_empty(),
-                "la pestaña {tab:?} debe producir geometría egui"
-            );
-            output.drop_without_applying_deltas();
+        let all_kinds = [
+            (TabKind::Chat(chat_id), "Chat 1"),
+            (TabKind::Editor(editor_id), "Editor"),
+            (TabKind::Diff, "Diff"),
+            (TabKind::Inbox, "Inbox"),
+            (TabKind::Skills, "Skills"),
+            (TabKind::Orchestration, "Fan-Out & DAG"),
+            (TabKind::Memory, "Context Graph"),
+            (TabKind::Integrations, "CDP / Conectores / E2EE"),
+            (TabKind::Settings, "Configuración"),
+            (TabKind::Help, "Ayuda"),
+        ];
+
+        for preset in ThemePreset::ALL {
+            app.state.settings.appearance.theme = preset;
+            theme::apply_theme_to_ctx(&ctx, &app.state.settings.appearance);
+            for (kind, title) in all_kinds {
+                match kind {
+                    TabKind::Chat(_) | TabKind::Editor(_) => {
+                        if let Some(tab) = app.state.tabs.iter().find(|t| t.kind == kind) {
+                            app.state.select_tab(tab.id);
+                        }
+                    }
+                    _ => {
+                        let _ = app.state.open_or_focus_singleton_tab(kind, title);
+                    }
+                }
+                let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    app.render_ui(ui);
+                });
+                assert!(
+                    !output.shapes.is_empty(),
+                    "la pestaña {kind:?} en tema {preset:?} debe producir geometría egui"
+                );
+                output.drop_without_applying_deltas();
+            }
         }
     }
 
     #[test]
-    fn headless_renders_populated_state_with_diffs_inbox_skills_alerts_and_cdp() {
+    fn headless_renders_populated_state_sidebar_files_inspector_and_modals() {
         let ctx = egui::Context::default();
         let socket_path = PathBuf::from("/tmp/corvusd-populated.sock");
         let mut app = CorvusDesktopApp::new_headless(socket_path.clone(), DEFAULT_DESKTOP_MODEL);
         app.state = sample_populated_state(socket_path);
+        if let Some(sid) = app.state.selected_session {
+            app.state.sync_chat_from_session_events(sid);
+        }
+        let ed_id = app.state.new_editor_tab();
+        if let Some(doc) = app.state.editors.iter_mut().find(|d| d.id == ed_id) {
+            doc.content = "pub fn demo() -> i32 { 42 }\n".to_string();
+        }
+        app.state.settings.show_inspector = true;
+        app.state.sidebar_section = SidebarSection::Files;
 
-        for tab in DesktopTab::ALL {
-            app.state.active_tab = tab;
+        let all_kinds = [
+            TabKind::Chat(1),
+            TabKind::Editor(ed_id),
+            TabKind::Diff,
+            TabKind::Inbox,
+            TabKind::Skills,
+            TabKind::Orchestration,
+            TabKind::Memory,
+            TabKind::Integrations,
+            TabKind::Settings,
+            TabKind::Help,
+        ];
+
+        for kind in all_kinds {
+            if let Some(tab) = app.state.tabs.iter().find(|t| t.kind == kind) {
+                app.state.select_tab(tab.id);
+            } else {
+                let _ = app.state.open_or_focus_singleton_tab(kind, "Tab");
+            }
+            let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                app.render_ui(ui);
+            });
+            assert!(!output.shapes.is_empty());
+            output.drop_without_applying_deltas();
+        }
+
+        // Renderizar también con diálogos modales activos.
+        for modal in [
+            ModalDialog::NewWorkspace(NewWorkspaceForm {
+                parent_dir: "/tmp".to_string(),
+                name: "orca-ws".to_string(),
+                init_git: true,
+                write_policy: true,
+            }),
+            ModalDialog::OpenPath {
+                is_dir: false,
+                value: "/tmp/file.rs".to_string(),
+            },
+            ModalDialog::SaveAs {
+                editor_id: ed_id,
+                value: "/tmp/out.rs".to_string(),
+            },
+        ] {
+            app.state.modal = modal;
             let output = ctx.run_ui(egui::RawInput::default(), |ui| {
                 app.render_ui(ui);
             });
@@ -495,7 +635,9 @@ mod tests {
         let socket_path = PathBuf::from("/tmp/corvusd-keys.sock");
         let mut app = CorvusDesktopApp::new_headless(socket_path.clone(), DEFAULT_DESKTOP_MODEL);
         app.state = sample_populated_state(socket_path);
-        app.state.active_tab = DesktopTab::Inbox;
+        let _ = app
+            .state
+            .open_or_focus_singleton_tab(TabKind::Inbox, "Inbox");
 
         let approve_input = egui::RawInput {
             events: vec![egui::Event::Key {
@@ -542,6 +684,24 @@ mod tests {
                 approve: false,
             }]
         );
+    }
+
+    #[tokio::test]
+    async fn ensure_corvusd_running_detects_active_socket_without_spawning() {
+        let tmp = TempDir::new().expect("tempdir");
+        let sock = tmp.path().join("already.sock");
+        let server = spawn_mock_ipc_server(sock.clone(), |req| match req {
+            IpcRequest::Ping => IpcResponse::ok(IpcPayload::Pong),
+            _ => IpcResponse::err("UNHANDLED", "no manejado"),
+        })
+        .await;
+
+        let status = ensure_corvusd_running(&sock)
+            .await
+            .expect("debe detectar daemon activo");
+        assert_eq!(status, DaemonBootStatus::AlreadyRunning);
+
+        server.abort();
     }
 
     #[test]
