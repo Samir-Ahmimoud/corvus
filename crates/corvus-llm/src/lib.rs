@@ -148,6 +148,7 @@ mod tests {
         let mut history = vec![ChatMessage {
             role: ChatRole::User,
             content: "Objetivo inicial: corregir el parser".to_string(),
+            images: Vec::new(),
             tool_call_id: None,
             tool_name: None,
         }];
@@ -155,12 +156,14 @@ mod tests {
             history.push(ChatMessage {
                 role: ChatRole::Assistant,
                 content: format!("Turno intermedio {idx}: {}", "análisis ".repeat(180)),
+                images: Vec::new(),
                 tool_call_id: None,
                 tool_name: None,
             });
             history.push(ChatMessage {
                 role: ChatRole::Tool,
                 content: format!("Resultado {idx}: {}", "línea ".repeat(180)),
+                images: Vec::new(),
                 tool_call_id: Some(format!("c_{idx}")),
                 tool_name: Some("read_file".to_string()),
             });
@@ -168,6 +171,7 @@ mod tests {
         history.push(ChatMessage {
             role: ChatRole::User,
             content: "Última instrucción: aplica el cambio".to_string(),
+            images: Vec::new(),
             tool_call_id: None,
             tool_name: None,
         });
@@ -411,6 +415,7 @@ Texto intermedio
         let provider = Arc::new(MockLlmProvider::new(vec![
             Ok(LlmResponse {
                 content: r#"<tool_call>{"name": "write_file", "arguments": {"path": "hello.txt", "content": "hola corvus"}}</tool_call>"#.to_string(),
+                thinking: None,
                 tool_calls: vec![],
                 usage: LlmUsage {
                     prompt_tokens: 100,
@@ -421,6 +426,7 @@ Texto intermedio
             }),
             Ok(LlmResponse {
                 content: String::new(),
+                thinking: None,
                 tool_calls: vec![ToolCallRequest {
                     id: "call_sbx".to_string(),
                     name: "run_in_sandbox".to_string(),
@@ -435,6 +441,7 @@ Texto intermedio
             }),
             Ok(LlmResponse {
                 content: "Archivo creado y verificado en sandbox.".to_string(),
+                thinking: None,
                 tool_calls: vec![],
                 usage: LlmUsage {
                     prompt_tokens: 180,
@@ -530,6 +537,7 @@ Texto intermedio
         let provider = Arc::new(MockLlmProvider::new(vec![
             Ok(LlmResponse {
                 content: "<tool_call>{malformed json}</tool_call>".to_string(),
+                thinking: None,
                 tool_calls: vec![],
                 usage: LlmUsage {
                     prompt_tokens: 50,
@@ -540,6 +548,7 @@ Texto intermedio
             }),
             Ok(LlmResponse {
                 content: r#"<tool_call>{"name": "read_file", "arguments": {"path": "notes.txt"}}</tool_call>"#.to_string(),
+                thinking: None,
                 tool_calls: vec![],
                 usage: LlmUsage {
                     prompt_tokens: 80,
@@ -550,6 +559,7 @@ Texto intermedio
             }),
             Ok(LlmResponse {
                 content: "Leído correctamente tras corregir el formato.".to_string(),
+                thinking: None,
                 tool_calls: vec![],
                 usage: LlmUsage {
                     prompt_tokens: 100,
@@ -603,6 +613,7 @@ Texto intermedio
             .map(|_| {
                 Ok(LlmResponse {
                     content: r#"<tool_call>{"name": "read_file", "arguments": {"path": "Cargo.toml"}}</tool_call>"#.to_string(),
+                    thinking: None,
                     tool_calls: vec![],
                     usage: LlmUsage {
                         prompt_tokens: 10,
@@ -654,6 +665,7 @@ Texto intermedio
             .map(|_| {
                 Ok(LlmResponse {
                     content: r#"<tool_call>{"name": "read_file", "arguments": {"path": ".git/config"}}</tool_call>"#.to_string(),
+                    thinking: None,
                     tool_calls: vec![],
                     usage: LlmUsage {
                         prompt_tokens: 10,
@@ -807,6 +819,7 @@ Texto intermedio
             &[ChatMessage {
                 role: ChatRole::User,
                 content: "Revisa el diff".to_string(),
+                images: Vec::new(),
                 tool_call_id: None,
                 tool_name: None,
             }],
@@ -885,6 +898,7 @@ Texto intermedio
             &[ChatMessage {
                 role: ChatRole::User,
                 content: "Lee Cargo.toml".to_string(),
+                images: Vec::new(),
                 tool_call_id: None,
                 tool_name: None,
             }],
@@ -1002,5 +1016,78 @@ Texto intermedio
         }
 
         String::from_utf8_lossy(&buf).into_owned()
+    }
+
+    #[tokio::test]
+    async fn ollama_provider_sends_multimodal_images_and_extracts_thinking() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let raw_req = read_http_request(&mut stream).await;
+            assert!(raw_req.contains("\"images\":[\"QUJD\"]"));
+            let body = json!({
+                "model": "gemma4:e4b-it-qat",
+                "message": {
+                    "role": "assistant",
+                    "thinking": "Paso 1 interno",
+                    "content": "<think>Paso 2 inline</think>\nRespuesta final limpia."
+                },
+                "done": true,
+                "done_reason": "stop",
+                "prompt_eval_count": 30,
+                "eval_count": 15
+            })
+            .to_string();
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(resp.as_bytes()).await.unwrap();
+        });
+
+        let provider = Arc::new(OllamaProvider::new(format!("http://{addr}")));
+        let worktree = TempDir::new().unwrap();
+        let executor = Arc::new(WorktreeToolExecutor::filesystem_only(worktree.path()));
+        let agent = NativeAgentLoop::new(provider, executor);
+
+        let req = AgentRunRequest {
+            session_id: SessionId::new(),
+            worktree_path: PathBuf::from(worktree.path()),
+            model: "gemma4:e4b-it-qat".to_string(),
+            profile: CapabilityProfile::LocalCompact,
+            prompt: "Describe esta imagen".to_string(),
+            network: NetworkPolicy::DenyAll,
+            circuit_breaker: CircuitBreakerConfig::default(),
+        };
+
+        let (tx, mut rx) = mpsc::channel(16);
+        let res = agent
+            .run_with_images(
+                &req,
+                "rules",
+                &[],
+                &[],
+                &[],
+                &["QUJD".to_string()],
+                Some(&tx),
+            )
+            .await
+            .unwrap();
+        drop(tx);
+        assert_eq!(res.final_response, "Respuesta final limpia.");
+
+        let mut events = Vec::new();
+        while let Some(ev) = rx.recv().await {
+            events.push(ev);
+        }
+        assert!(events.iter().any(|ev| matches!(
+            ev,
+            AgentEvent::AgentThinking { content, .. }
+                if content.contains("Paso 1 interno") && content.contains("Paso 2 inline")
+        )));
+
+        server.await.unwrap();
     }
 }

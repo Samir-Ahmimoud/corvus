@@ -339,6 +339,7 @@ pub struct CheckpointToolExecutor {
     worktree_path: PathBuf,
     store: EventStore,
     event_tx: Option<mpsc::Sender<AgentEvent>>,
+    allowed_tools: Option<std::collections::HashSet<String>>,
 }
 
 impl CheckpointToolExecutor {
@@ -357,7 +358,18 @@ impl CheckpointToolExecutor {
             worktree_path,
             store,
             event_tx,
+            allowed_tools: None,
         }
+    }
+
+    /// Configura el conjunto explícito de herramientas permitidas (desactiva el resto).
+    #[must_use]
+    pub fn with_allowed_tools(
+        mut self,
+        allowed: Option<std::collections::HashSet<String>>,
+    ) -> Self {
+        self.allowed_tools = allowed;
+        self
     }
 
     async fn create_pre_action_checkpoint(&self, tool_name: &str) -> Result<()> {
@@ -401,6 +413,14 @@ impl CheckpointToolExecutor {
 #[async_trait]
 impl ToolExecutor for CheckpointToolExecutor {
     async fn execute_tool(&self, call: &ToolCallRequest) -> Result<String> {
+        if let Some(allowed) = &self.allowed_tools
+            && !allowed.contains(&call.name)
+        {
+            return Err(CorvusError::PolicyDenied(format!(
+                "Herramienta '{}' desactivada por el usuario en este chat",
+                call.name
+            )));
+        }
         if matches!(call.name.as_str(), "write_file" | "run_in_sandbox") {
             self.create_pre_action_checkpoint(&call.name).await?;
         }
@@ -459,7 +479,24 @@ async fn dispatch_request(state: &Arc<DaemonState>, req: IpcRequest) -> Result<I
             .await
         }
         IpcRequest::SendPrompt { session_id, prompt } => {
-            handle_send_prompt(state, session_id, prompt).await
+            handle_send_prompt_advanced(state, session_id, prompt, Vec::new(), None, None).await
+        }
+        IpcRequest::SendPromptAdvanced {
+            session_id,
+            prompt,
+            images,
+            enabled_tools,
+            system_override,
+        } => {
+            handle_send_prompt_advanced(
+                state,
+                session_id,
+                prompt,
+                images,
+                enabled_tools,
+                system_override,
+            )
+            .await
         }
         IpcRequest::GetDiff { session_id } => handle_get_diff(state, session_id).await,
         IpcRequest::ListCheckpoints { session_id } => {
@@ -898,7 +935,18 @@ async fn handle_send_prompt(
     session_id: SessionId,
     prompt: String,
 ) -> Result<IpcPayload> {
-    if prompt.trim().is_empty() {
+    handle_send_prompt_advanced(state, session_id, prompt, Vec::new(), None, None).await
+}
+
+async fn handle_send_prompt_advanced(
+    state: &Arc<DaemonState>,
+    session_id: SessionId,
+    prompt: String,
+    images: Vec<String>,
+    enabled_tools: Option<Vec<String>>,
+    system_override: Option<String>,
+) -> Result<IpcPayload> {
+    if prompt.trim().is_empty() && images.is_empty() {
         return Err(CorvusError::Config(
             "El prompt enviado a la sesión no puede estar vacío".to_string(),
         ));
@@ -911,7 +959,15 @@ async fn handle_send_prompt(
 
     let guard = BusySessionGuard::new(state.store.clone(), session_id);
 
-    let outcome = run_prompt_on_session(state, &session, prompt).await;
+    let outcome = run_prompt_on_session(
+        state,
+        &session,
+        prompt,
+        images,
+        enabled_tools,
+        system_override,
+    )
+    .await;
     match outcome {
         Ok(payload) => {
             guard.finish(SessionStatus::Active).await?;
@@ -928,6 +984,9 @@ async fn run_prompt_on_session(
     state: &Arc<DaemonState>,
     session: &SessionSummary,
     prompt: String,
+    images: Vec<String>,
+    enabled_tools: Option<Vec<String>>,
+    system_override: Option<String>,
 ) -> Result<IpcPayload> {
     let session_id = session.session_id;
     let history = spawn_store(state.store.clone(), move |s| s.list_messages(session_id)).await?;
@@ -945,19 +1004,36 @@ async fn run_prompt_on_session(
         })
         .await;
 
+    let allowed_tools_set: Option<std::collections::HashSet<String>> = enabled_tools.map(|list| {
+        list.into_iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect()
+    });
+    let tools: Vec<_> = match &allowed_tools_set {
+        Some(allowed) => default_tools()
+            .into_iter()
+            .filter(|t| allowed.contains(&t.name))
+            .collect(),
+        None => default_tools(),
+    };
+
     let worktree_executor = WorktreeToolExecutor::new(
         session.worktree_path.clone(),
         Arc::clone(&state.sandbox) as Arc<dyn SandboxProvider>,
         session.network_policy.clone(),
         policy.sandbox.limits,
     );
-    let checkpoint_executor = Arc::new(CheckpointToolExecutor::new(
-        worktree_executor,
-        session_id,
-        session.worktree_path.clone(),
-        state.store.clone(),
-        Some(event_tx.clone()),
-    ));
+    let checkpoint_executor = Arc::new(
+        CheckpointToolExecutor::new(
+            worktree_executor,
+            session_id,
+            session.worktree_path.clone(),
+            state.store.clone(),
+            Some(event_tx.clone()),
+        )
+        .with_allowed_tools(allowed_tools_set),
+    );
     let agent = NativeAgentLoop::new(Arc::clone(&state.llm_provider), checkpoint_executor);
 
     let req = AgentRunRequest {
@@ -970,14 +1046,20 @@ async fn run_prompt_on_session(
         circuit_breaker: policy.circuit_breaker,
     };
 
-    let tools = default_tools();
+    let effective_rules = system_override
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(DEFAULT_SYSTEM_RULES);
+
     let run_result = agent
-        .run(
+        .run_with_images(
             &req,
-            DEFAULT_SYSTEM_RULES,
+            effective_rules,
             &ctx.snippets,
             &history,
             &tools,
+            &images,
             Some(&event_tx),
         )
         .await;
@@ -1953,7 +2035,8 @@ async fn handle_diff_review_send(
     .await?;
     let guard = BusySessionGuard::new(state.store.clone(), session_id);
 
-    let outcome = run_prompt_on_session(state, &session, review_prompt).await;
+    let outcome =
+        run_prompt_on_session(state, &session, review_prompt, Vec::new(), None, None).await;
     match outcome {
         Ok(IpcPayload::PromptCompleted { response, diff, .. }) => {
             let resolved_res = spawn_store(state.store.clone(), move |s| {
@@ -2751,6 +2834,7 @@ mod tests {
         let vault_path = tmp.path().join("vault");
         let mock = Arc::new(SessionMockLlm::new(vec![Ok(LlmResponse {
             content: "Respuesta con memoria completa.".to_string(),
+            thinking: None,
             tool_calls: vec![],
             usage: LlmUsage {
                 prompt_tokens: 30,
@@ -2868,5 +2952,118 @@ mod tests {
             after_metrics.labeled_examples,
             before_metrics.labeled_examples + 1
         );
+    }
+
+    #[tokio::test]
+    async fn send_prompt_advanced_filters_and_blocks_disabled_tools_and_forwards_images() {
+        let tmp = TempDir::new().unwrap();
+        let repo = init_repo();
+        let db_path = tmp.path().join("data/corvusd.db");
+        let vault_path = tmp.path().join("vault");
+        let mock = Arc::new(SessionMockLlm::new(vec![
+            Ok(LlmResponse {
+                content: r#"<tool_call>{"name": "write_file", "arguments": {"path": "x.txt", "content": "nope"}}</tool_call>"#.to_string(),
+                thinking: Some("Analizando petición con imagen".to_string()),
+                tool_calls: vec![],
+                usage: LlmUsage {
+                    prompt_tokens: 20,
+                    completion_tokens: 10,
+                    total_tokens: 30,
+                },
+                raw_finish_reason: None,
+            }),
+            Ok(LlmResponse {
+                content: "Solo respondí en modo lectura.".to_string(),
+                thinking: None,
+                tool_calls: vec![],
+                usage: LlmUsage {
+                    prompt_tokens: 25,
+                    completion_tokens: 10,
+                    total_tokens: 35,
+                },
+                raw_finish_reason: Some("stop".to_string()),
+            }),
+        ]));
+
+        let state = Arc::new(
+            DaemonState::with_vault_and_provider(
+                &db_path,
+                &vault_path,
+                tmp.path().join("corvusd.sock"),
+                "http://127.0.0.1:11434",
+                mock.clone(),
+            )
+            .unwrap(),
+        );
+
+        let session = match handle_request(
+            &state,
+            IpcRequest::CreateSession {
+                repo_path: repo.path().to_path_buf(),
+                branch_name: None,
+                model: "gemma4:e4b-it-qat".to_string(),
+                profile: CapabilityProfile::Frontier,
+                network_policy: NetworkPolicy::DenyAll,
+            },
+        )
+        .await
+        {
+            IpcResponse::Ok {
+                payload: IpcPayload::SessionCreated(s),
+            } => s,
+            other => panic!("esperaba SessionCreated, obtenido: {other:?}"),
+        };
+
+        let resp = handle_request(
+            &state,
+            IpcRequest::SendPromptAdvanced {
+                session_id: session.session_id,
+                prompt: "Inspecciona sin escribir".to_string(),
+                images: vec!["QUJD".to_string()],
+                enabled_tools: Some(vec!["read_file".to_string()]),
+                system_override: Some("Eres revisor de solo lectura.".to_string()),
+            },
+        )
+        .await;
+        assert!(matches!(
+            resp,
+            IpcResponse::Ok {
+                payload: IpcPayload::PromptCompleted { ref response, .. }
+            } if response == "Solo respondí en modo lectura."
+        ));
+
+        let recorded = mock.recorded();
+        assert_eq!(recorded[0].tools.len(), 1);
+        assert_eq!(recorded[0].tools[0].name, "read_file");
+        assert!(
+            recorded[0].messages[0]
+                .content
+                .contains("revisor de solo lectura")
+        );
+        assert_eq!(recorded[0].messages[1].images, vec!["QUJD".to_string()]);
+
+        let events = match handle_request(
+            &state,
+            IpcRequest::GetEvents {
+                session_id: session.session_id,
+                limit: None,
+            },
+        )
+        .await
+        {
+            IpcResponse::Ok {
+                payload: IpcPayload::Events(ev),
+            } => ev,
+            other => panic!("esperaba Events, obtenido: {other:?}"),
+        };
+        assert!(events.iter().any(|e| matches!(
+            &e.event,
+            AgentEvent::ToolCallBlocked { tool_name, reason }
+                if tool_name == "write_file" && reason.contains("desactivada")
+        )));
+        assert!(events.iter().any(|e| matches!(
+            &e.event,
+            AgentEvent::AgentThinking { content, .. } if content.contains("Analizando petición con imagen")
+        )));
     }
 }

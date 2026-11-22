@@ -11,7 +11,7 @@ Este documento permite retomar el desarrollo de **`corvus`** en cualquier nueva 
 | **Hito 1** | Base segura ejecutable (Vertical Slice 1 / v0.1): Workspace Rust Edition 2024, `corvus-core`, `corvus-git` (worktrees + checkpoints sombra), `corvus-sandbox` (`bwrap` + proxy allowlist + bóveda `zeroize`), `corvus-llm` (`ContextCompiler` + Ollama `gemma4:e4b-it-qat` + runtime nativo), `corvus-daemon`, `corvus-cli` y `docs/` | **Completado y verificado** | Smoke test E2E real con `bwrap` + `gemma4:e4b-it-qat` (`5/5` en `corvus doctor`, checkpoint `0002-pre-write_file`, rollback a `0001-init`) |
 | **Hito 2** | Memoria y Decisión Local (v0.2): `corvus-graph` (Context Graph Temporal SQLite + FTS5 + `petgraph`/PPR, 4 vistas `Jev-Mem`, invalidación temporal, evolución A-MEM, aislamiento 2 capas `MemoryScope`, sanitizador y bóveda Obsidian bidireccional), `corvus-system1` (Plano System-One 100% local/offline entrenable con Feature Hashing + SGD + Brier Score), `corvus memory`/`inbox`/`system1` y TUI Inbox con `[a]`/`[x]` en 1 tecla | **Completado y verificado** | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` (0 warnings), `cargo test --workspace` (**88/88 tests OK**: core 5, git 7, sandbox 13, llm 12, graph 11, system1 8, daemon 12, cli 20) y E2E real con bóveda Obsidian + `gemma4:e4b-it-qat` + Inbox + System-One |
 | **Hito 3** | Flota, Skills Zero-Trust y BYOA/MCP (v0.3): `corvus-skills` (`skill.toml` + `SKILL.md`, pinning SHA-256, escáner anti-injection, cuarentena + Inbox/System-One, generador desde grafo, runtime `wasmtime` fuel/memory limits), `corvus-orchestrator` (`ByoaAgentBackend` sobre `portable-pty`+`bwrap`, servidor MCP JSON-RPC 2.0 `corvus mcp stdio`, `FanOutRunner`, `DagEngine` TOML, `DiffAnnotation`), integración CLI/TUI de 4 pestañas (`Skills` + anotaciones Diff) | **Completado y verificado** | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` (0 warnings), `cargo test --workspace` (**123/123 tests OK** en 10 crates) y E2E real con `wasmtime`, `bwrap`+PTY, MCP stdio, DAG TOML y `gemma4:e4b-it-qat` (Fan-Out + Diff Review) |
-| **Hito 4** | Desktop Ejecutable Nativa + Adaptativa estilo VS Code / Remoto, CDP, Conectores Secretless, E2EE y Hardening Integral (v0.4) | `corvus-desktop` (ventana ejecutiva nativa GTK3 + WebKit2GTK 4.1 vía `dlopen` en `webview_gtk.rs`, modo navegador/PWA `--web`, logo SVG [`corvus-logo.svg`](../crates/corvus-desktop/assets/corvus-logo.svg), Workbench Web/Remoto endurecido en `web.rs` + `web_security.rs` + `studio_ui.html`, `--bind`/`--token` Servidor Linux ↔ Windows y `--native` `eframe 0.37`), `corvus-integrations` (`CdpClient` + `GitHubConnector`/`LinearConnector`), `corvus-remote` (`X25519` + `HKDF-SHA256` + `ChaCha20-Poly1305` E2EE) y auditoría de seguridad [`SECURITY_AUDIT.md`](./SECURITY_AUDIT.md) | **Completado y verificado** | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` (0 warnings), `cargo test --workspace` (**181/181 tests OK** en 13 crates), `cargo build --workspace` y E2E real de ventana GTK3/WebKit2GTK, rechazo *fail-closed* sin `--token`, auto-arranque `corvusd`, CDP, GitHub secretless y E2EE |
+| **Hito 4** | Desktop Ejecutable Nativa + Adaptativa estilo VS Code / Remoto, CDP, Conectores Secretless, E2EE y Hardening Integral (v0.4) | `corvus-desktop` (ventana ejecutiva nativa GTK3 + WebKit2GTK 4.1 vía `dlopen` en `webview_gtk.rs`, modo navegador/PWA `--web`, logo SVG [`corvus-logo.svg`](../crates/corvus-desktop/assets/corvus-logo.svg), Workbench Web/Remoto endurecido en `web.rs` + `web_security.rs` + `studio_ui.html` con árbol colapsable confinado, chat multimodal imágenes/archivos, toggle de tools y multiagente Plan→Exec→QA / Fan-Out, `--bind`/`--token` Servidor Linux ↔ Windows y `--native` `eframe 0.37`), `corvus-integrations`, `corvus-remote` y [`SECURITY_AUDIT.md`](./SECURITY_AUDIT.md) | **Completado y verificado** | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` (0 warnings), `cargo test --workspace` (**185/185 tests OK** en 13 crates), `cargo build --workspace`, comandos globales en `~/.local/bin/{corvus,corvusd,corvus-desktop}` y E2E real de ventana GTK3/WebKit2GTK |
 
 ---
 
@@ -23,16 +23,16 @@ En este entorno, `cargo` y `rustc` viven en `$HOME/.cargo/bin`, por lo que convi
 # 1. Compilar todo el workspace (13 crates)
 export PATH="$HOME/.cargo/bin:$PATH" && cd /home/sami/Escritorio/proyectos/corvus && cargo build -j 4 --workspace
 
-# 2. Ejecutar todos los tests del workspace (181 tests en 13 crates)
+# 2. Ejecutar todos los tests del workspace (185 tests en 13 crates)
 export PATH="$HOME/.cargo/bin:$PATH" && cd /home/sami/Escritorio/proyectos/corvus && cargo test -j 4 --workspace
 
 # 3. Verificar Clippy estricto (sin warnings) y formato
 export PATH="$HOME/.cargo/bin:$PATH" && cd /home/sami/Escritorio/proyectos/corvus && cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings
 
-# 4. Comprobar dependencias externas del runtime Linux y arrancar app desktop
-which bwrap git ollama
+# 4. Comprobar dependencias externas del runtime Linux y arrancar app desktop desde PATH
+which bwrap git ollama corvus corvus-desktop
 ollama list
-./target/debug/corvus desktop
+corvus desktop .
 ```
 
 > **Nota sobre tests**: respetar la regla estricta de **no mutar variables de entorno globales** en tests (`std::env::set_var` es `unsafe` en Rust Edition 2024 y provoca condiciones de carrera entre tests paralelos).
@@ -87,8 +87,8 @@ Antes de proponer o editar código, lee:
   ```bash
   export PATH="$HOME/.cargo/bin:$PATH" && cd /home/sami/Escritorio/proyectos/corvus && cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test -j 4 --workspace
   ```
-- **181/181 tests aprobados** (`corvus-core` 7, `corvus-git` 7, `corvus-sandbox` 14, `corvus-llm` 12, `corvus-graph` 11, `corvus-system1` 8, `corvus-skills` 9, `corvus-orchestrator` 9, `corvus-integrations` 8, `corvus-remote` 8, `corvus-desktop` 33, `corvus-daemon` 21, `corvus-cli` 34), `clippy -D warnings` con `0` advertencias y `cargo build --workspace` limpio.
-- Auditoría de seguridad y app nativa verificadas: ventana GTK3+WebKit2GTK ejecutable (`corvus desktop .`), rechazo *fail-closed* sin `--token` fuera de loopback, permisos `0o700`/`0o600` en SQLite/TOML/WAV, confinamiento `/api/fs/*`, cabeceras CSP/anti-CSRF y `studio_ui.html` sin `alert()`/`prompt()`/`onclick=` (ver [`docs/SECURITY_AUDIT.md`](./SECURITY_AUDIT.md)).
+- **185/185 tests aprobados** (`corvus-core` 7, `corvus-git` 7, `corvus-sandbox` 14, `corvus-llm` 13, `corvus-graph` 11, `corvus-system1` 8, `corvus-skills` 9, `corvus-orchestrator` 9, `corvus-integrations` 8, `corvus-remote` 8, `corvus-desktop` 35, `corvus-daemon` 22, `corvus-cli` 34), `clippy -D warnings` con `0` advertencias y `cargo build --workspace` limpio.
+- Auditoría de seguridad y app nativa verificadas: ventana GTK3+WebKit2GTK ejecutable (`corvus desktop .`), rechazo *fail-closed* sin `--token` fuera de loopback, permisos `0o700`/`0o600` en SQLite/TOML/WAV, confinamiento `/api/fs/*` + árbol colapsable `/api/fs/children`, cabeceras CSP/anti-CSRF, `studio_ui.html` sin `alert()`/`prompt()`/`onclick=` y binarios accesibles en `~/.local/bin` (`corvus`, `corvusd`, `corvus-desktop`) (ver [`docs/SECURITY_AUDIT.md`](./SECURITY_AUDIT.md)).
 - E2E reales verificados en Hito 1–4: Ollama (`gemma4:e4b-it-qat`), `bwrap`, `wasmtime`, PTY BYOA, MCP stdio, Fan-Out, DAG TOML, `corvus-desktop --help`, Design Mode CDP HTTP+WebSocket, conectores GitHub vía `SecretVault`+`EgressProxy` sin fuga de secretos y `RemoteGateway` HTTP E2EE con alertas Inbox, emparejamiento temporal y revocación.
 
 ### Reglas estrictas de trabajo (D-05 y calidad Rust)

@@ -476,6 +476,10 @@ pub enum AgentEvent {
         model: String,
         estimated_tokens: usize,
     },
+    AgentThinking {
+        iteration: usize,
+        content: String,
+    },
     ToolCallRequested {
         tool_name: String,
         arguments_preview: String,

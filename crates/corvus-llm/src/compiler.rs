@@ -103,6 +103,7 @@ impl ContextCompiler {
         let system_msg = ChatMessage {
             role: ChatRole::System,
             content: system_content,
+            images: Vec::new(),
             tool_call_id: None,
             tool_name: None,
         };
@@ -480,6 +481,7 @@ fn build_omission_note(omitted: &[&ChatMessage]) -> ChatMessage {
     ChatMessage {
         role: ChatRole::System,
         content,
+        images: Vec::new(),
         tool_call_id: None,
         tool_name: None,
     }

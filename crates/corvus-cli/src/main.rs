@@ -2114,6 +2114,9 @@ fn describe_event(event: &AgentEvent) -> String {
             model,
             estimated_tokens,
         } => format!("LlmTurnStarted iter={iteration} model={model} est_tokens={estimated_tokens}"),
+        AgentEvent::AgentThinking { iteration, content } => {
+            format!("AgentThinking iter={iteration}: {content}")
+        }
         AgentEvent::ToolCallRequested {
             tool_name,
             arguments_preview,

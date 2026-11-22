@@ -565,6 +565,7 @@ impl EventStore {
             let user_msg = ChatMessage {
                 role: ChatRole::User,
                 content: user_prompt.to_string(),
+                images: Vec::new(),
                 tool_call_id: None,
                 tool_name: None,
             };
@@ -577,6 +578,7 @@ impl EventStore {
             let assistant_msg = ChatMessage {
                 role: ChatRole::Assistant,
                 content: assistant_response.to_string(),
+                images: Vec::new(),
                 tool_call_id: None,
                 tool_name: None,
             };

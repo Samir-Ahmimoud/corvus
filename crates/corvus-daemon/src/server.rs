@@ -16,8 +16,8 @@ use tracing::{debug, error, info, warn};
 
 use crate::session::{DaemonState, handle_request};
 
-/// Tamaño máximo permitido por línea JSON-lines entrante (4 MiB).
-const MAX_IPC_LINE_BYTES: usize = 4 * 1024 * 1024;
+/// Tamaño máximo permitido por línea JSON-lines entrante (16 MiB, soporta adjuntos base64).
+const MAX_IPC_LINE_BYTES: usize = 16 * 1024 * 1024;
 
 /// Tiempo de espera máximo para drenar conexiones activas durante el apagado.
 const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(3);
@@ -519,6 +519,7 @@ mod tests {
         let mock_llm = Arc::new(MockLlmProvider::new(vec![
             Ok(LlmResponse {
                 content: r#"<tool_call>{"name": "write_file", "arguments": {"path": "src/hello.txt", "content": "hola desde corvusd\n"}}</tool_call>"#.to_string(),
+                thinking: None,
                 tool_calls: vec![],
                 usage: LlmUsage {
                     prompt_tokens: 50,
@@ -529,6 +530,7 @@ mod tests {
             }),
             Ok(LlmResponse {
                 content: "Archivo src/hello.txt creado.".to_string(),
+                thinking: None,
                 tool_calls: vec![],
                 usage: LlmUsage {
                     prompt_tokens: 80,
@@ -540,6 +542,7 @@ mod tests {
             // Segunda llamada SendPrompt en la misma sesión (verifica historial conversacional).
             Ok(LlmResponse {
                 content: "Recuerdo que creamos src/hello.txt.".to_string(),
+                thinking: None,
                 tool_calls: vec![],
                 usage: LlmUsage {
                     prompt_tokens: 90,
@@ -910,6 +913,7 @@ max_iterations = 1
         let mock_llm = Arc::new(MockLlmProvider::new(vec![
             Ok(LlmResponse {
                 content: String::new(),
+                thinking: None,
                 tool_calls: vec![ToolCallRequest {
                     id: "c1".to_string(),
                     name: "read_file".to_string(),
@@ -1039,6 +1043,7 @@ max_iterations = 1
 
         let mock_llm = Arc::new(MockLlmProvider::new(vec![Ok(LlmResponse {
             content: "Usaremos thiserror en crates de librería.".to_string(),
+            thinking: None,
             tool_calls: vec![],
             usage: LlmUsage {
                 prompt_tokens: 45,
@@ -1599,6 +1604,7 @@ entrypoint = "echo.wasm"
         let mock_llm = Arc::new(MockLlmProvider::new(vec![
             Ok(LlmResponse {
                 content: r#"<tool_call>{"name": "write_file", "arguments": {"path": "src/lib.rs", "content": "pub fn answer() -> i32 { 1 }\n"}}</tool_call>"#.to_string(),
+                thinking: None,
                 tool_calls: vec![],
                 usage: LlmUsage {
                     prompt_tokens: 40,
@@ -1609,6 +1615,7 @@ entrypoint = "echo.wasm"
             }),
             Ok(LlmResponse {
                 content: "Archivo src/lib.rs creado.".to_string(),
+                thinking: None,
                 tool_calls: vec![],
                 usage: LlmUsage {
                     prompt_tokens: 55,
@@ -1619,6 +1626,7 @@ entrypoint = "echo.wasm"
             }),
             Ok(LlmResponse {
                 content: r#"<tool_call>{"name": "write_file", "arguments": {"path": "src/lib.rs", "content": "pub fn answer() -> i32 { 42 }\n"}}</tool_call>"#.to_string(),
+                thinking: None,
                 tool_calls: vec![],
                 usage: LlmUsage {
                     prompt_tokens: 70,
@@ -1629,6 +1637,7 @@ entrypoint = "echo.wasm"
             }),
             Ok(LlmResponse {
                 content: "Anotaciones aplicadas en src/lib.rs.".to_string(),
+                thinking: None,
                 tool_calls: vec![],
                 usage: LlmUsage {
                     prompt_tokens: 85,
@@ -1870,6 +1879,7 @@ entrypoint = "echo.wasm"
         let mock_llm = Arc::new(MockLlmProvider::new(vec![
             Ok(LlmResponse {
                 content: "Candidato A completado".to_string(),
+                thinking: None,
                 tool_calls: vec![],
                 usage: LlmUsage {
                     prompt_tokens: 30,
@@ -1880,6 +1890,7 @@ entrypoint = "echo.wasm"
             }),
             Ok(LlmResponse {
                 content: "Candidato B completado".to_string(),
+                thinking: None,
                 tool_calls: vec![],
                 usage: LlmUsage {
                     prompt_tokens: 30,
@@ -2373,6 +2384,7 @@ args = ["-c", "echo ok:{{prev.build.output}}"]
         let repo = init_git_repo();
         let mock_llm = Arc::new(MockLlmProvider::new(vec![Ok(LlmResponse {
             content: "Propuesta visual aplicada a #hero.".to_string(),
+            thinking: None,
             tool_calls: vec![],
             usage: LlmUsage {
                 prompt_tokens: 60,

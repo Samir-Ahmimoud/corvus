@@ -128,6 +128,7 @@ mod tests {
                 });
                 return Ok(LlmResponse {
                     content: format!("<tool_call>{tool_json}</tool_call>"),
+                    thinking: None,
                     tool_calls: vec![],
                     usage: LlmUsage {
                         prompt_tokens: 50,
@@ -140,6 +141,7 @@ mod tests {
 
             Ok(LlmResponse {
                 content: format!("completado:{}", req.model),
+                thinking: None,
                 tool_calls: vec![],
                 usage: LlmUsage {
                     prompt_tokens: 60,

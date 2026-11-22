@@ -1022,6 +1022,9 @@ fn format_event_line(env: &AgentEventEnvelope) -> Line<'static> {
             Color::Gray,
             format!("turno #{iteration} ({model}, ~{estimated_tokens} tok)"),
         ),
+        AgentEvent::AgentThinking { iteration, content } => {
+            ("THINK", Color::Magenta, format!("#{iteration}: {content}"))
+        }
         AgentEvent::ToolCallRequested {
             tool_name,
             arguments_preview,

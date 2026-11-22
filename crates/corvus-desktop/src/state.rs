@@ -720,6 +720,14 @@ impl DesktopState {
                         timestamp: env.timestamp,
                     });
                 }
+                AgentEvent::AgentThinking { iteration, content } => {
+                    rebuilt.push(ChatMessage {
+                        role: ChatRoleKind::System,
+                        content: format!("Pensamiento #{iteration}: {content}"),
+                        meta: Some("pensamiento".to_string()),
+                        timestamp: env.timestamp,
+                    });
+                }
                 AgentEvent::AssistantMessage {
                     content,
                     tokens_used,

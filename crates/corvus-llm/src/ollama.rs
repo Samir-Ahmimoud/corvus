@@ -283,13 +283,73 @@ fn inject_compact_tools_into_messages(
         OllamaChatMessage {
             role: "system",
             content: instructions,
+            images: Vec::new(),
             tool_name: None,
         },
     );
 }
 
+fn strip_tag_blocks(
+    input: &str,
+    open_tag: &str,
+    close_tag: &str,
+    thoughts: &mut Vec<String>,
+) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(start) = rest.find(open_tag) {
+        out.push_str(&rest[..start]);
+        let after_open = &rest[start + open_tag.len()..];
+        if let Some(end) = after_open.find(close_tag) {
+            let block = after_open[..end].trim();
+            if !block.is_empty() {
+                thoughts.push(block.to_string());
+            }
+            rest = &after_open[end + close_tag.len()..];
+        } else {
+            let block = after_open.trim();
+            if !block.is_empty() {
+                thoughts.push(block.to_string());
+            }
+            rest = "";
+            break;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn extract_inline_thinking(raw_content: &str) -> (String, Option<String>) {
+    let mut thoughts = Vec::new();
+    let stage1 = strip_tag_blocks(raw_content, "<think>", "</think>", &mut thoughts);
+    let stage2 = strip_tag_blocks(&stage1, "<thought>", "</thought>", &mut thoughts);
+    let cleaned = if thoughts.is_empty() {
+        raw_content.to_string()
+    } else {
+        stage2.trim().to_string()
+    };
+    let combined = if thoughts.is_empty() {
+        None
+    } else {
+        Some(thoughts.join("\n\n"))
+    };
+    (cleaned, combined)
+}
+
 fn map_ollama_response(raw: OllamaChatResponse) -> LlmResponse {
-    let content = raw.message.content;
+    let native_thought = raw
+        .message
+        .thinking
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    let (content, inline_thought) = extract_inline_thinking(&raw.message.content);
+    let thinking = match (native_thought, inline_thought) {
+        (Some(a), Some(b)) => Some(format!("{a}\n\n{b}")),
+        (Some(a), None) | (None, Some(a)) => Some(a),
+        (None, None) => None,
+    };
     let mut tool_calls: Vec<ToolCallRequest> = Vec::new();
 
     for (idx, tc) in raw.message.tool_calls.into_iter().enumerate() {
@@ -340,6 +400,7 @@ fn map_ollama_response(raw: OllamaChatResponse) -> LlmResponse {
 
     LlmResponse {
         content,
+        thinking,
         tool_calls,
         usage,
         raw_finish_reason: raw.done_reason,
@@ -395,6 +456,8 @@ struct OllamaToolFunction<'a> {
 struct OllamaChatMessage {
     role: &'static str,
     content: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    images: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     tool_name: Option<String>,
 }
@@ -415,6 +478,7 @@ impl From<&ChatMessage> for OllamaChatMessage {
         Self {
             role,
             content: msg.content.clone(),
+            images: msg.images.clone(),
             tool_name,
         }
     }
@@ -435,6 +499,8 @@ struct OllamaChatResponse {
 struct OllamaResponseMessage {
     #[serde(default)]
     content: String,
+    #[serde(default)]
+    thinking: Option<String>,
     #[serde(default)]
     tool_calls: Vec<OllamaNativeToolCall>,
 }

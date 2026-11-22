@@ -15,8 +15,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow, bail};
 use corvus_core::{
-    CapabilityProfile, GraphStats, IpcPayload, IpcRequest, MemoryNodeSummary, NetworkPolicy,
-    SessionId,
+    AgentEvent, CapabilityProfile, FanOutCandidateSpec, FanOutSpec, GraphStats, IpcPayload,
+    IpcRequest, MemoryNodeSummary, NetworkPolicy, SessionId,
 };
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -33,7 +33,7 @@ use crate::web_security::{MAX_WEB_FILE_BYTES, TempFileGuard};
 use crate::workspace::{
     DesktopSettings, EditorLanguage, FileTreeEntry, NewWorkspaceSpec, create_workspace,
     default_desktop_config_path, load_settings_from, pick_file_native, pick_folder_native,
-    save_settings_to, scan_directory_tree,
+    save_settings_to,
 };
 
 static WEB_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -86,6 +86,15 @@ pub enum JobStatus {
     Error,
 }
 
+/// Paso individual observado durante la ejecución del chat/multiagente.
+#[derive(Debug, Clone, Serialize)]
+pub struct JobTraceStep {
+    pub kind: String,
+    pub title: String,
+    pub detail: String,
+    pub status: String,
+}
+
 /// Estado instantáneo de un turno de agente ejecutándose en segundo plano.
 #[derive(Debug, Clone, Serialize)]
 pub struct PromptJobState {
@@ -94,12 +103,40 @@ pub struct PromptJobState {
     pub session_id: Option<SessionId>,
     #[serde(skip)]
     pub started_at: std::time::Instant,
+    #[serde(skip)]
+    pub started_at_utc: chrono::DateTime<chrono::Utc>,
     pub elapsed_ms: u64,
+    pub agent_mode: String,
+    pub active_phase: Option<String>,
+    pub steps: Vec<JobTraceStep>,
+    pub thinking: Vec<String>,
     pub response: Option<String>,
     pub iterations: Option<usize>,
     pub total_tokens: Option<usize>,
     pub tripped_breaker: Option<String>,
     pub error: Option<String>,
+}
+
+/// Adjunto enviado desde el Workbench Web al Chat (fragmento de código, archivo de texto o imagen).
+#[derive(Debug, Deserialize)]
+struct ChatAttachmentInput {
+    kind: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    path: Option<String>,
+    #[serde(default)]
+    start_line: Option<usize>,
+    #[serde(default)]
+    end_line: Option<usize>,
+    #[serde(default)]
+    language: Option<String>,
+    #[serde(default)]
+    content: Option<String>,
+    #[serde(default)]
+    mime: Option<String>,
+    #[serde(default)]
+    base64: Option<String>,
 }
 
 /// Petición JSON recibida en `POST /api/chat/prompt`.
@@ -109,7 +146,14 @@ struct ChatPromptRequest {
     repo_path: Option<PathBuf>,
     model: Option<String>,
     profile: Option<CapabilityProfile>,
+    #[serde(default)]
     prompt: String,
+    #[serde(default)]
+    attachments: Vec<ChatAttachmentInput>,
+    #[serde(default)]
+    enabled_tools: Option<Vec<String>>,
+    #[serde(default)]
+    agent_mode: Option<String>,
 }
 
 /// Configuración de lanzamiento del servidor Studio Web/Remoto y App Nativa.
@@ -206,17 +250,65 @@ fn next_web_temp_wav(prefix: &str) -> PathBuf {
     std::env::temp_dir().join(format!("{prefix}-{}-{nanos}-{seq}.wav", std::process::id()))
 }
 
-fn expand_first_level_dirs(root: &Path) -> HashSet<PathBuf> {
-    let mut set = HashSet::new();
-    set.insert(root.to_path_buf());
-    if let Ok(entries) = std::fs::read_dir(root) {
-        for entry in entries.flatten().take(24) {
-            if entry.file_type().is_ok_and(|ft| ft.is_dir()) {
-                set.insert(entry.path());
-            }
-        }
+fn should_skip_tree_entry(name: &str) -> bool {
+    matches!(
+        name,
+        ".git"
+            | "target"
+            | "node_modules"
+            | ".corvus-worktrees"
+            | ".ssh"
+            | ".gnupg"
+            | ".aws"
+            | ".netrc"
+            | "id_rsa"
+            | "id_ed25519"
+            | "corvusd.db"
+            | "graph.db"
+            | "system1.db"
+            | "skills.db"
+            | "remote.db"
+    ) || name.ends_with(".db-wal")
+        || name.ends_with(".db-shm")
+}
+
+fn list_direct_children(dir: &Path, max_entries: usize) -> Result<Vec<FileTreeEntry>> {
+    if !dir.is_dir() {
+        bail!("El directorio '{}' no existe", dir.display());
     }
-    set
+    let mut entries = Vec::new();
+    let rd = std::fs::read_dir(dir)
+        .with_context(|| format!("No se pudo leer el directorio '{}'", dir.display()))?;
+    for item in rd {
+        let Ok(entry) = item else {
+            continue;
+        };
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if should_skip_tree_entry(&name) {
+            continue;
+        }
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if ft.is_symlink() {
+            continue;
+        }
+        entries.push(FileTreeEntry {
+            path: entry.path(),
+            name,
+            is_dir: ft.is_dir(),
+            depth: 0,
+        });
+    }
+    entries.sort_by(|a, b| {
+        b.is_dir.cmp(&a.is_dir).then_with(|| {
+            a.name
+                .to_ascii_lowercase()
+                .cmp(&b.name.to_ascii_lowercase())
+        })
+    });
+    entries.truncate(max_entries);
+    Ok(entries)
 }
 
 /// Inicia el servidor HTTP/REST de Corvus Studio y devuelve la dirección real, el token activo y el `JoinHandle`.
@@ -841,7 +933,7 @@ async fn handle_connection(mut stream: TcpStream, ctx: Arc<StudioContext>) -> Re
         match (req.method.as_str(), req.path.as_str()) {
             ("GET", "/api/state") => handle_api_state(&ctx, &req).await,
             ("POST", "/api/chat/prompt") => handle_api_chat_prompt(Arc::clone(&ctx), &req),
-            ("GET", "/api/jobs") => handle_api_job_status(&ctx, &req),
+            ("GET", "/api/jobs") => handle_api_job_status(&ctx, &req).await,
             ("POST", "/api/ipc") => handle_api_ipc(&ctx, &req).await,
             ("POST", "/api/daemon/ensure") => handle_api_daemon_ensure(&ctx).await,
             ("POST", "/api/daemon/stop") => handle_api_daemon_stop(&ctx).await,
@@ -849,9 +941,11 @@ async fn handle_connection(mut stream: TcpStream, ctx: Arc<StudioContext>) -> Re
             ("POST", "/api/dialog/open") => handle_api_dialog_open(&ctx, &req).await,
             ("POST", "/api/settings") => handle_api_save_settings(&ctx, &req),
             ("GET", "/api/fs/tree") => handle_api_fs_tree(&ctx, &req),
+            ("GET", "/api/fs/children") => handle_api_fs_children(&ctx, &req),
             ("GET", "/api/fs/read") => handle_api_fs_read(&ctx, &req),
             ("POST", "/api/fs/write") => handle_api_fs_write(&ctx, &req),
             ("POST", "/api/workspace/create") => handle_api_workspace_create(&ctx, &req).await,
+            ("POST", "/api/workspace/open") => handle_api_workspace_open(&ctx, &req),
             ("POST", "/api/voice/probe") => handle_api_voice_probe(&ctx),
             ("POST", "/api/voice/record/start") => handle_api_voice_record_start(&ctx),
             ("POST", "/api/voice/record/stop") => handle_api_voice_record_stop(&ctx).await,
@@ -1009,8 +1103,7 @@ async fn handle_api_state(
         (Vec::new(), Vec::new(), None, Vec::new())
     };
 
-    let expanded = expand_first_level_dirs(&workspace_root);
-    let file_tree = scan_directory_tree(&workspace_root, &expanded, 240).unwrap_or_default();
+    let file_tree = list_direct_children(&workspace_root, 240).unwrap_or_default();
     let initial_file = ctx
         .initial_file
         .lock()
@@ -1055,16 +1148,163 @@ async fn handle_api_state(
     ))
 }
 
+const MAX_CHAT_IMAGES: usize = 4;
+const MAX_CHAT_IMAGE_B64_CHARS: usize = 5_600_000;
+
+fn normalize_base64_image(raw: &str) -> Result<String> {
+    let trimmed = raw.trim();
+    let payload = if let Some(rest) = trimmed.strip_prefix("data:") {
+        let Some((_, b64)) = rest.split_once(";base64,") else {
+            bail!("La imagen adjunta debe venir codificada en data URL base64");
+        };
+        b64
+    } else {
+        trimmed
+    };
+    let clean: String = payload.chars().filter(|c| !c.is_whitespace()).collect();
+    if clean.is_empty() {
+        bail!("Imagen base64 vacía");
+    }
+    if clean.len() > MAX_CHAT_IMAGE_B64_CHARS {
+        bail!("La imagen adjunta supera el tamaño máximo permitido (4 MiB)");
+    }
+    if !clean
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
+    {
+        bail!("La imagen adjunta contiene caracteres base64 inválidos");
+    }
+    Ok(clean)
+}
+
+fn compile_prompt_and_images(
+    ws_root: &Path,
+    raw_prompt: &str,
+    attachments: &[ChatAttachmentInput],
+) -> Result<(String, Vec<String>)> {
+    let mut context_blocks: Vec<String> = Vec::new();
+    let mut images: Vec<String> = Vec::new();
+
+    for att in attachments {
+        match att.kind.as_str() {
+            "image" => {
+                if images.len() >= MAX_CHAT_IMAGES {
+                    bail!("Máximo {MAX_CHAT_IMAGES} imágenes adjuntas por mensaje");
+                }
+                let raw_b64 = att
+                    .base64
+                    .as_deref()
+                    .ok_or_else(|| anyhow!("Falta base64 en imagen adjunta"))?;
+                images.push(normalize_base64_image(raw_b64)?);
+                let _ = &att.mime;
+            }
+            "file_ref" | "file_text" => {
+                let mut excerpt = att.content.clone().unwrap_or_default();
+                if excerpt.trim().is_empty()
+                    && att.kind == "file_ref"
+                    && let Some(raw_path) = att.path.as_deref()
+                {
+                    let safe_path = resolve_safe_workspace_path(ws_root, raw_path, true)?;
+                    let meta = std::fs::metadata(&safe_path)?;
+                    if meta.len() > MAX_WEB_FILE_BYTES {
+                        bail!(
+                            "Archivo adjunto supera límite de {} bytes",
+                            MAX_WEB_FILE_BYTES
+                        );
+                    }
+                    let full = std::fs::read_to_string(&safe_path)?;
+                    let lines: Vec<&str> = full.lines().collect();
+                    let s = att.start_line.unwrap_or(1).max(1);
+                    let e = att.end_line.unwrap_or(lines.len().max(1)).min(lines.len());
+                    if s <= e && !lines.is_empty() {
+                        excerpt = lines[s - 1..e].join("\n");
+                    }
+                }
+                if excerpt.len() as u64 > MAX_WEB_FILE_BYTES {
+                    bail!(
+                        "El contenido adjunto supera límite de {} bytes",
+                        MAX_WEB_FILE_BYTES
+                    );
+                }
+                let display_name = att
+                    .path
+                    .as_deref()
+                    .and_then(|p| {
+                        Path::new(p)
+                            .strip_prefix(ws_root)
+                            .ok()
+                            .map(|r| r.display().to_string())
+                    })
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| {
+                        if att.name.trim().is_empty() {
+                            "archivo".to_string()
+                        } else {
+                            att.name.trim().to_string()
+                        }
+                    });
+                let range_info = match (att.start_line, att.end_line) {
+                    (Some(s), Some(e)) => format!(" (L{s}-L{e})"),
+                    _ => String::new(),
+                };
+                let lang = att
+                    .language
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("");
+                context_blocks.push(format!(
+                    "[Archivo adjunto: {display_name}{range_info}]\n```{lang}\n{excerpt}\n```"
+                ));
+            }
+            other => {
+                bail!("Tipo de adjunto no soportado: '{other}'");
+            }
+        }
+    }
+
+    let trimmed = raw_prompt.trim();
+    let final_prompt = if context_blocks.is_empty() {
+        trimmed.to_string()
+    } else if trimmed.is_empty() {
+        format!(
+            "Contexto adjuntado por el usuario:\n\n{}",
+            context_blocks.join("\n\n")
+        )
+    } else {
+        format!(
+            "{trimmed}\n\n---\nContexto adjuntado por el usuario:\n\n{}",
+            context_blocks.join("\n\n")
+        )
+    };
+
+    if final_prompt.trim().is_empty() && images.is_empty() {
+        bail!("El prompt no puede estar vacío");
+    }
+
+    Ok((final_prompt, images))
+}
+
 fn handle_api_chat_prompt(
     ctx: Arc<StudioContext>,
     req: &ParsedHttpRequest,
 ) -> Result<(u16, &'static str, Vec<u8>)> {
     let parsed: ChatPromptRequest =
         serde_json::from_slice(&req.body).context("Petición /api/chat/prompt inválida")?;
-    let prompt_text = parsed.prompt.trim().to_string();
-    if prompt_text.is_empty() {
-        return Err(anyhow!("El prompt no puede estar vacío"));
-    }
+
+    let default_repo = ctx
+        .workspace_root
+        .lock()
+        .expect("lock workspace_root")
+        .clone();
+    let (compiled_prompt, images) =
+        compile_prompt_and_images(&default_repo, &parsed.prompt, &parsed.attachments)?;
+
+    let agent_mode = match parsed.agent_mode.as_deref().map(str::trim) {
+        Some("multi_collab") => "multi_collab".to_string(),
+        Some("multi_fanout") => "multi_fanout".to_string(),
+        _ => "single".to_string(),
+    };
 
     let seq = WEB_JOB_COUNTER.fetch_add(1, Ordering::Relaxed);
     let nanos = SystemTime::now()
@@ -1072,11 +1312,6 @@ fn handle_api_chat_prompt(
         .map_or(0, |d| d.as_nanos());
     let job_id = format!("job-{}-{nanos}-{seq}", std::process::id());
 
-    let default_repo = ctx
-        .workspace_root
-        .lock()
-        .expect("lock workspace_root")
-        .clone();
     let default_model = ctx
         .settings
         .lock()
@@ -1090,6 +1325,7 @@ fn handle_api_chat_prompt(
         .filter(|m| !m.trim().is_empty())
         .unwrap_or(default_model);
     let profile = parsed.profile.unwrap_or_default();
+    let now_utc = chrono::Utc::now();
 
     {
         let mut jobs = ctx.jobs.lock().expect("lock jobs");
@@ -1111,7 +1347,12 @@ fn handle_api_chat_prompt(
                 status: JobStatus::Running,
                 session_id: parsed.session_id,
                 started_at: std::time::Instant::now(),
+                started_at_utc: now_utc,
                 elapsed_ms: 0,
+                agent_mode: agent_mode.clone(),
+                active_phase: Some("Preparando entorno y contexto…".to_string()),
+                steps: Vec::new(),
+                thinking: Vec::new(),
                 response: None,
                 iterations: None,
                 total_tokens: None,
@@ -1122,6 +1363,7 @@ fn handle_api_chat_prompt(
     }
 
     let job_id_bg = job_id.clone();
+    let enabled_tools = parsed.enabled_tools;
     tokio::spawn(async move {
         let outcome = run_async_chat_prompt(
             Arc::clone(&ctx),
@@ -1130,7 +1372,10 @@ fn handle_api_chat_prompt(
             repo_path,
             model,
             profile,
-            prompt_text,
+            compiled_prompt,
+            images,
+            enabled_tools,
+            agent_mode,
         )
         .await;
 
@@ -1138,10 +1383,11 @@ fn handle_api_chat_prompt(
         if let Some(job) = jobs.get_mut(&job_id_bg) {
             job.elapsed_ms =
                 u64::try_from(job.started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
+            job.active_phase = None;
             match outcome {
                 Ok(done) => {
                     job.status = JobStatus::Done;
-                    job.session_id = Some(done.session_id);
+                    job.session_id = done.session_id;
                     job.response = Some(done.response);
                     job.iterations = Some(done.iterations);
                     job.total_tokens = Some(done.total_tokens);
@@ -1164,13 +1410,123 @@ fn handle_api_chat_prompt(
 }
 
 struct PromptJobOutcome {
-    session_id: SessionId,
+    session_id: Option<SessionId>,
     response: String,
     iterations: usize,
     total_tokens: usize,
     tripped_breaker: Option<String>,
 }
 
+fn set_job_phase(ctx: &StudioContext, job_id: &str, phase: impl Into<String>) {
+    let mut jobs = ctx.jobs.lock().expect("lock jobs");
+    if let Some(job) = jobs.get_mut(job_id) {
+        job.active_phase = Some(phase.into());
+    }
+}
+
+fn push_job_step(ctx: &StudioContext, job_id: &str, step: JobTraceStep) {
+    let mut jobs = ctx.jobs.lock().expect("lock jobs");
+    if let Some(job) = jobs.get_mut(job_id) {
+        job.steps.push(step);
+    }
+}
+
+fn push_job_thinking(ctx: &StudioContext, job_id: &str, text: String) {
+    if text.trim().is_empty() {
+        return;
+    }
+    let mut jobs = ctx.jobs.lock().expect("lock jobs");
+    if let Some(job) = jobs.get_mut(job_id) {
+        job.thinking.push(text);
+    }
+}
+
+async fn ensure_session_for_job(
+    ctx: &StudioContext,
+    job_id: &str,
+    requested_session: Option<SessionId>,
+    repo_path: PathBuf,
+    model: String,
+    profile: CapabilityProfile,
+) -> Result<SessionId> {
+    if let Some(id) = requested_session {
+        return Ok(id);
+    }
+    let payload = send_ipc_request(
+        &ctx.socket_path,
+        &IpcRequest::CreateSession {
+            repo_path,
+            branch_name: None,
+            model,
+            profile,
+            network_policy: NetworkPolicy::DenyAll,
+        },
+    )
+    .await?;
+    match payload {
+        IpcPayload::SessionCreated(summary) => {
+            let mut jobs = ctx.jobs.lock().expect("lock jobs");
+            if let Some(job) = jobs.get_mut(job_id) {
+                job.session_id = Some(summary.session_id);
+            }
+            Ok(summary.session_id)
+        }
+        other => Err(anyhow!(
+            "Respuesta inesperada de corvusd al crear sesión: {other:?}"
+        )),
+    }
+}
+
+async fn send_session_prompt(
+    ctx: &StudioContext,
+    session_id: SessionId,
+    prompt: String,
+    images: Vec<String>,
+    enabled_tools: Option<Vec<String>>,
+    system_override: Option<String>,
+) -> Result<(String, usize, usize, Option<String>)> {
+    let req = if images.is_empty() && enabled_tools.is_none() && system_override.is_none() {
+        IpcRequest::SendPrompt { session_id, prompt }
+    } else {
+        IpcRequest::SendPromptAdvanced {
+            session_id,
+            prompt,
+            images,
+            enabled_tools,
+            system_override,
+        }
+    };
+    let payload = send_ipc_request(&ctx.socket_path, &req).await?;
+    match payload {
+        IpcPayload::PromptCompleted {
+            response,
+            iterations,
+            total_tokens,
+            tripped_breaker,
+            ..
+        } => Ok((response, iterations, total_tokens, tripped_breaker)),
+        other => Err(anyhow!(
+            "Respuesta inesperada de corvusd en SendPrompt: {other:?}"
+        )),
+    }
+}
+
+fn intersect_readonly_tools(enabled_tools: &Option<Vec<String>>) -> Vec<String> {
+    let readonly = ["read_file", "list_files", "git_diff"];
+    match enabled_tools {
+        None => readonly.iter().map(|s| (*s).to_string()).collect(),
+        Some(list) => {
+            let set: HashSet<&str> = list.iter().map(String::as_str).collect();
+            readonly
+                .iter()
+                .filter(|t| set.contains(**t))
+                .map(|s| (*s).to_string())
+                .collect()
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn run_async_chat_prompt(
     ctx: Arc<StudioContext>,
     job_id: &str,
@@ -1179,70 +1535,230 @@ async fn run_async_chat_prompt(
     model: String,
     profile: CapabilityProfile,
     prompt: String,
+    images: Vec<String>,
+    enabled_tools: Option<Vec<String>>,
+    agent_mode: String,
 ) -> Result<PromptJobOutcome> {
     if ctx.auto_start_daemon {
         ensure_corvusd_running(&ctx.socket_path).await?;
     }
 
-    let session_id = match requested_session {
-        Some(id) => id,
-        None => {
-            let payload = send_ipc_request(
-                &ctx.socket_path,
-                &IpcRequest::CreateSession {
+    if agent_mode == "multi_fanout" {
+        set_job_phase(
+            &ctx,
+            job_id,
+            "Multiagente Paralelo · Fan-Out en worktrees (2 candidatos)…",
+        );
+        push_job_step(
+            &ctx,
+            job_id,
+            JobTraceStep {
+                kind: "phase".to_string(),
+                title: "Fan-Out Paralelo".to_string(),
+                detail: format!("Ejecutando agente-a y agente-b con modelo {model}"),
+                status: "running".to_string(),
+            },
+        );
+        let payload = send_ipc_request(
+            &ctx.socket_path,
+            &IpcRequest::FanOutRun {
+                spec: Box::new(FanOutSpec {
                     repo_path,
-                    branch_name: None,
-                    model,
-                    profile,
+                    prompt,
+                    candidates: vec![
+                        FanOutCandidateSpec {
+                            label: "agente-a".to_string(),
+                            model: model.clone(),
+                            profile,
+                            byoa_preset: None,
+                        },
+                        FanOutCandidateSpec {
+                            label: "agente-b".to_string(),
+                            model,
+                            profile,
+                            byoa_preset: None,
+                        },
+                    ],
                     network_policy: NetworkPolicy::DenyAll,
+                    verify_command: None,
+                    cleanup_worktrees: true,
+                }),
+            },
+        )
+        .await?;
+
+        let IpcPayload::FanOutCompleted(report) = payload else {
+            bail!("Respuesta inesperada de corvusd en FanOutRun: {payload:?}");
+        };
+
+        let mut total_tokens = 0usize;
+        let mut lines = vec![format!(
+            "**Multiagente Paralelo (Fan-Out)** — Ganador seleccionado: `{}`\n",
+            report.winner_label.as_deref().unwrap_or("ninguno")
+        )];
+        for cand in &report.candidates {
+            total_tokens = total_tokens.saturating_add(cand.total_tokens);
+            let status = if cand.success { "done" } else { "error" };
+            push_job_step(
+                &ctx,
+                job_id,
+                JobTraceStep {
+                    kind: "phase".to_string(),
+                    title: format!("Candidato `{}`", cand.label),
+                    detail: format!(
+                        "score={} · {} archivos · {} tokens",
+                        cand.score,
+                        cand.diff.files.len(),
+                        cand.total_tokens
+                    ),
+                    status: status.to_string(),
                 },
-            )
-            .await?;
-            match payload {
-                IpcPayload::SessionCreated(summary) => {
-                    let mut jobs = ctx.jobs.lock().expect("lock jobs");
-                    if let Some(job) = jobs.get_mut(job_id) {
-                        job.session_id = Some(summary.session_id);
-                    }
-                    summary.session_id
-                }
-                other => {
-                    return Err(anyhow!(
-                        "Respuesta inesperada de corvusd al crear sesión: {other:?}"
-                    ));
-                }
-            }
+            );
+            push_job_thinking(
+                &ctx,
+                job_id,
+                format!(
+                    "Candidato `{}` ({}): {}",
+                    cand.label, cand.backend, cand.final_response
+                ),
+            );
+            lines.push(format!(
+                "### Candidato `{}` (score `{}`, {} tok)\n{}",
+                cand.label, cand.score, cand.total_tokens, cand.final_response
+            ));
         }
-    };
 
-    let payload = send_ipc_request(
-        &ctx.socket_path,
-        &IpcRequest::SendPrompt { session_id, prompt },
-    )
-    .await?;
-
-    match payload {
-        IpcPayload::PromptCompleted {
-            session_id,
-            response,
-            iterations,
+        return Ok(PromptJobOutcome {
+            session_id: requested_session,
+            response: lines.join("\n\n"),
+            iterations: report.candidates.len(),
             total_tokens,
-            tripped_breaker,
-            ..
-        } => Ok(PromptJobOutcome {
-            session_id,
-            response,
-            iterations,
-            total_tokens,
-            tripped_breaker,
-        }),
-        other => Err(anyhow!(
-            "Respuesta inesperada de corvusd en SendPrompt: {other:?}"
-        )),
+            tripped_breaker: None,
+        });
     }
+
+    let session_id =
+        ensure_session_for_job(&ctx, job_id, requested_session, repo_path, model, profile).await?;
+
+    if agent_mode == "multi_collab" {
+        let ro_tools = intersect_readonly_tools(&enabled_tools);
+        let mut total_iter = 0usize;
+        let mut total_tok = 0usize;
+
+        // Fase 1: Planificador (Solo lectura)
+        set_job_phase(&ctx, job_id, "Agente 1/3 · Planificador (Solo lectura)…");
+        let (plan_resp, i1, t1, tb1) = send_session_prompt(
+            &ctx,
+            session_id,
+            format!("Analiza la petición y traza un plan concreto y breve antes de actuar:\n\n{prompt}"),
+            images.clone(),
+            Some(ro_tools.clone()),
+            Some("Eres el Agente Planificador de Corvus (solo lectura). Inspecciona lo mínimo necesario y devuelve un plan técnico claro y conciso.".to_string()),
+        )
+        .await?;
+        total_iter = total_iter.saturating_add(i1);
+        total_tok = total_tok.saturating_add(t1);
+        push_job_step(
+            &ctx,
+            job_id,
+            JobTraceStep {
+                kind: "phase".to_string(),
+                title: "Agente 1/3 · Planificador".to_string(),
+                detail: format!("{i1} iter · {t1} tok"),
+                status: "done".to_string(),
+            },
+        );
+        push_job_thinking(&ctx, job_id, format!("Planificador:\n{plan_resp}"));
+        if tb1.is_some() {
+            return Ok(PromptJobOutcome {
+                session_id: Some(session_id),
+                response: plan_resp,
+                iterations: total_iter,
+                total_tokens: total_tok,
+                tripped_breaker: tb1,
+            });
+        }
+
+        // Fase 2: Implementador
+        set_job_phase(&ctx, job_id, "Agente 2/3 · Implementador…");
+        let (exec_resp, i2, t2, tb2) = send_session_prompt(
+            &ctx,
+            session_id,
+            format!("Ejecuta la solución según el plan validado.\n\nPlan:\n{plan_resp}\n\nObjetivo original:\n{prompt}"),
+            images,
+            enabled_tools,
+            Some("Eres el Agente Implementador de Corvus. Ejecuta las herramientas permitidas para completar la tarea con precisión.".to_string()),
+        )
+        .await?;
+        total_iter = total_iter.saturating_add(i2);
+        total_tok = total_tok.saturating_add(t2);
+        push_job_step(
+            &ctx,
+            job_id,
+            JobTraceStep {
+                kind: "phase".to_string(),
+                title: "Agente 2/3 · Implementador".to_string(),
+                detail: format!("{i2} iter · {t2} tok"),
+                status: "done".to_string(),
+            },
+        );
+        push_job_thinking(&ctx, job_id, format!("Implementador:\n{exec_resp}"));
+        if tb2.is_some() {
+            return Ok(PromptJobOutcome {
+                session_id: Some(session_id),
+                response: exec_resp,
+                iterations: total_iter,
+                total_tokens: total_tok,
+                tripped_breaker: tb2,
+            });
+        }
+
+        // Fase 3: Revisor QA (Solo lectura)
+        set_job_phase(&ctx, job_id, "Agente 3/3 · Revisor QA (Solo lectura)…");
+        let (qa_resp, i3, t3, tb3) = send_session_prompt(
+            &ctx,
+            session_id,
+            format!("Revisa el diff o el resultado del Implementador frente al objetivo y redacta la respuesta final verificada en español para el usuario.\n\nResultado Implementador:\n{exec_resp}\n\nObjetivo:\n{prompt}"),
+            Vec::new(),
+            Some(ro_tools),
+            Some("Eres el Agente Revisor QA de Corvus (solo lectura). Verifica consistencia, seguridad y presenta la respuesta final al usuario.".to_string()),
+        )
+        .await?;
+        total_iter = total_iter.saturating_add(i3);
+        total_tok = total_tok.saturating_add(t3);
+        push_job_step(
+            &ctx,
+            job_id,
+            JobTraceStep {
+                kind: "phase".to_string(),
+                title: "Agente 3/3 · Revisor QA".to_string(),
+                detail: format!("{i3} iter · {t3} tok"),
+                status: "done".to_string(),
+            },
+        );
+
+        return Ok(PromptJobOutcome {
+            session_id: Some(session_id),
+            response: qa_resp,
+            iterations: total_iter,
+            total_tokens: total_tok,
+            tripped_breaker: tb3,
+        });
+    }
+
+    set_job_phase(&ctx, job_id, "Ejecutando agente Corvus…");
+    let (response, iterations, total_tokens, tripped_breaker) =
+        send_session_prompt(&ctx, session_id, prompt, images, enabled_tools, None).await?;
+    Ok(PromptJobOutcome {
+        session_id: Some(session_id),
+        response,
+        iterations,
+        total_tokens,
+        tripped_breaker,
+    })
 }
 
-fn handle_api_job_status(
+async fn handle_api_job_status(
     ctx: &StudioContext,
     req: &ParsedHttpRequest,
 ) -> Result<(u16, &'static str, Vec<u8>)> {
@@ -1250,18 +1766,117 @@ fn handle_api_job_status(
         .query
         .get("id")
         .ok_or_else(|| anyhow!("Parámetro 'id' requerido"))?;
-    let mut jobs = ctx.jobs.lock().expect("lock jobs");
-    let Some(job) = jobs.get_mut(job_id) else {
-        return Ok((
-            404,
-            "application/json; charset=utf-8",
-            br#"{"error":"Job no encontrado"}"#.to_vec(),
-        ));
+
+    let mut job_snapshot = {
+        let mut jobs = ctx.jobs.lock().expect("lock jobs");
+        let Some(job) = jobs.get_mut(job_id) else {
+            return Ok((
+                404,
+                "application/json; charset=utf-8",
+                br#"{"error":"Job no encontrado"}"#.to_vec(),
+            ));
+        };
+        if job.status == JobStatus::Running {
+            job.elapsed_ms =
+                u64::try_from(job.started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
+        }
+        job.clone()
     };
-    if job.status == JobStatus::Running {
-        job.elapsed_ms = u64::try_from(job.started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
+
+    if let Some(sid) = job_snapshot.session_id
+        && job_snapshot.agent_mode != "multi_fanout"
+        && let Ok(IpcPayload::Events(events)) = send_ipc_request(
+            &ctx.socket_path,
+            &IpcRequest::GetEvents {
+                session_id: sid,
+                limit: Some(80),
+            },
+        )
+        .await
+    {
+        let mut event_steps = Vec::new();
+        let mut event_thoughts = Vec::new();
+        for env in events {
+            if env.timestamp < job_snapshot.started_at_utc {
+                continue;
+            }
+            match env.event {
+                AgentEvent::MemoryRetrieved { nodes_count, .. } => {
+                    event_steps.push(JobTraceStep {
+                        kind: "memory".to_string(),
+                        title: "Memoria recuperada".to_string(),
+                        detail: format!("{nodes_count} nodos del Context Graph"),
+                        status: "done".to_string(),
+                    });
+                }
+                AgentEvent::LlmTurnStarted {
+                    iteration,
+                    model,
+                    estimated_tokens,
+                } => {
+                    event_steps.push(JobTraceStep {
+                        kind: "llm".to_string(),
+                        title: format!("Turno LLM #{iteration}"),
+                        detail: format!("{model} (~{estimated_tokens} tok)"),
+                        status: "done".to_string(),
+                    });
+                }
+                AgentEvent::AgentThinking { iteration, content } => {
+                    event_thoughts.push(format!("[Turno #{iteration}] {content}"));
+                }
+                AgentEvent::ToolCallRequested {
+                    tool_name,
+                    arguments_preview,
+                } => {
+                    event_steps.push(JobTraceStep {
+                        kind: "tool".to_string(),
+                        title: format!("Tool → {tool_name}"),
+                        detail: arguments_preview,
+                        status: "running".to_string(),
+                    });
+                }
+                AgentEvent::ToolCallCompleted {
+                    tool_name,
+                    success,
+                    output_preview,
+                } => {
+                    event_steps.push(JobTraceStep {
+                        kind: "tool".to_string(),
+                        title: format!("Tool ← {tool_name}"),
+                        detail: output_preview,
+                        status: if success { "done" } else { "error" }.to_string(),
+                    });
+                }
+                AgentEvent::ToolCallBlocked { tool_name, reason } => {
+                    event_steps.push(JobTraceStep {
+                        kind: "policy".to_string(),
+                        title: format!("Tool bloqueada: {tool_name}"),
+                        detail: reason,
+                        status: "warn".to_string(),
+                    });
+                }
+                AgentEvent::CheckpointCreated {
+                    checkpoint_id,
+                    label,
+                    ..
+                } => {
+                    event_steps.push(JobTraceStep {
+                        kind: "checkpoint".to_string(),
+                        title: format!("Checkpoint {checkpoint_id}"),
+                        detail: label,
+                        status: "done".to_string(),
+                    });
+                }
+                _ => {}
+            }
+        }
+        event_steps.extend(job_snapshot.steps);
+        job_snapshot.steps = event_steps;
+        event_thoughts.extend(job_snapshot.thinking);
+        job_snapshot.thinking = event_thoughts;
     }
-    let body = serde_json::to_vec(job)?;
+
+    let body = serde_json::to_vec(&job_snapshot)?;
     Ok((200, "application/json; charset=utf-8", body))
 }
 
@@ -1575,40 +2190,106 @@ fn handle_api_fs_tree(
     ctx: &StudioContext,
     req: &ParsedHttpRequest,
 ) -> Result<(u16, &'static str, Vec<u8>)> {
-    let raw = req.query.get("path").map(PathBuf::from);
-    let path = match raw {
-        Some(p) => {
-            if !ctx.is_loopback {
-                let current_root = ctx.workspace_root.lock().expect("lock ws").clone();
-                let canon_root = std::fs::canonicalize(&current_root).unwrap_or(current_root);
-                let canon_req = std::fs::canonicalize(&p)
-                    .with_context(|| format!("El directorio '{}' no existe", p.display()))?;
-                if !canon_req.starts_with(&canon_root) {
-                    bail!("Acceso remoto restringido al workspace activo");
-                }
-                canon_req
+    let ws_root = ctx.workspace_root.lock().expect("lock ws").clone();
+    let canon_root = std::fs::canonicalize(&ws_root).unwrap_or(ws_root);
+    let target_dir = match req.query.get("path").map(String::as_str).map(str::trim) {
+        Some(raw) if !raw.is_empty() => {
+            if Path::new(raw) == canon_root {
+                canon_root.clone()
             } else {
-                let canon_req = std::fs::canonicalize(&p)
-                    .with_context(|| format!("El directorio '{}' no existe", p.display()))?;
-                if !is_allowed_workspace_dir(&canon_req) {
-                    bail!("Directorio restringido por política de seguridad");
+                let canon_req = resolve_safe_workspace_path(&canon_root, raw, true)?;
+                if canon_req == canon_root {
+                    canon_root.clone()
+                } else {
+                    canon_req
                 }
-                canon_req
             }
         }
-        None => ctx.workspace_root.lock().expect("lock ws").clone(),
+        _ => canon_root.clone(),
     };
-    if !path.is_dir() {
-        return Err(anyhow!("El directorio '{}' no existe", path.display()));
+    if !target_dir.is_dir() {
+        return Err(anyhow!(
+            "El directorio '{}' no existe",
+            target_dir.display()
+        ));
     }
-    *ctx.workspace_root.lock().expect("lock ws") = path.clone();
-    let expanded = expand_first_level_dirs(&path);
-    let tree = scan_directory_tree(&path, &expanded, 240).unwrap_or_default();
+    let tree = list_direct_children(&target_dir, 240)?;
     let body = serde_json::to_vec(&serde_json::json!({
-        "workspace_root": path.display().to_string(),
+        "workspace_root": canon_root.display().to_string(),
         "file_tree": tree
     }))?;
     Ok((200, "application/json; charset=utf-8", body))
+}
+
+fn handle_api_fs_children(
+    ctx: &StudioContext,
+    req: &ParsedHttpRequest,
+) -> Result<(u16, &'static str, Vec<u8>)> {
+    let ws_root = ctx.workspace_root.lock().expect("lock ws").clone();
+    let canon_root = std::fs::canonicalize(&ws_root).unwrap_or(ws_root);
+    let raw = req
+        .query
+        .get("path")
+        .map(String::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    let target_dir = if raw.is_empty() || Path::new(raw) == canon_root {
+        canon_root.clone()
+    } else {
+        let p = Path::new(raw);
+        if p.components().any(|c| matches!(c, Component::ParentDir)) {
+            bail!("Seguridad Zero-Trust: no se permite subir de directorio ('..')");
+        }
+        resolve_safe_workspace_path(&canon_root, raw, true)?
+    };
+    if !target_dir.is_dir() {
+        bail!("La ruta '{}' no es un directorio", target_dir.display());
+    }
+    let children = list_direct_children(&target_dir, 240)?;
+    let body = serde_json::to_vec(&serde_json::json!({
+        "path": target_dir.display().to_string(),
+        "children": children
+    }))?;
+    Ok((200, "application/json; charset=utf-8", body))
+}
+
+fn handle_api_workspace_open(
+    ctx: &StudioContext,
+    req: &ParsedHttpRequest,
+) -> Result<(u16, &'static str, Vec<u8>)> {
+    if !ctx.is_loopback {
+        return Ok((
+            403,
+            "application/json; charset=utf-8",
+            r#"{"error":"Cambiar la carpeta raíz del workspace solo está permitido en sesiones locales"}"#
+                .as_bytes()
+                .to_vec(),
+        ));
+    }
+    #[derive(Deserialize)]
+    struct OpenWsReq {
+        path: String,
+    }
+    let parsed: OpenWsReq = serde_json::from_slice(&req.body)?;
+    let canon = std::fs::canonicalize(parsed.path.trim())
+        .with_context(|| format!("El directorio '{}' no existe", parsed.path.trim()))?;
+    if !canon.is_dir() {
+        bail!("La ruta '{}' no es un directorio", canon.display());
+    }
+    if !is_allowed_workspace_dir(&canon) {
+        bail!("Directorio restringido por política de seguridad");
+    }
+    *ctx.workspace_root.lock().expect("lock ws") = canon.clone();
+    let tree = list_direct_children(&canon, 240)?;
+    Ok((
+        200,
+        "application/json; charset=utf-8",
+        serde_json::to_vec(&serde_json::json!({
+            "ok": true,
+            "workspace_root": canon.display().to_string(),
+            "file_tree": tree
+        }))?,
+    ))
 }
 
 fn handle_api_fs_read(
@@ -2131,6 +2812,257 @@ mod tests {
         })
         .await;
         assert!(res.is_err());
+    }
+
+    #[tokio::test]
+    async fn studio_server_confines_tree_and_children_to_granted_root() {
+        let tmp = TempDir::new().expect("tempdir");
+        let ws = tmp.path().join("proyecto");
+        let sub = ws.join("src");
+        let other = tmp.path().join("otro_dir");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(sub.join("main.rs"), "fn main() {}\n").unwrap();
+
+        let (addr, tok, handle) = spawn_studio_server(StudioServerConfig {
+            bind_addr: "127.0.0.1:0".parse().unwrap(),
+            socket_path: tmp.path().join("no.sock"),
+            default_model: "gemma4:e4b-it-qat".to_string(),
+            auto_start_daemon: false,
+            auth_token: None,
+            open_browser: false,
+            web_only: true,
+            initial_workspace: Some(ws.clone()),
+        })
+        .await
+        .expect("spawn studio");
+
+        // Subir a '..' o apuntar a '/' queda bloqueado
+        for bad in ["..", "/", "/etc", &tmp.path().display().to_string()] {
+            let r1 = http_raw_call(
+                addr,
+                &format!(
+                    "GET /api/fs/children?path={bad} HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Corvus-Token: {tok}\r\nConnection: close\r\n\r\n"
+                ),
+            )
+            .await;
+            assert!(
+                !r1.starts_with("HTTP/1.1 200 OK"),
+                "children debe bloquear {bad}: {r1}"
+            );
+
+            let r2 = http_raw_call(
+                addr,
+                &format!(
+                    "GET /api/fs/tree?path={bad} HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Corvus-Token: {tok}\r\nConnection: close\r\n\r\n"
+                ),
+            )
+            .await;
+            assert!(
+                !r2.starts_with("HTTP/1.1 200 OK"),
+                "tree debe bloquear {bad}: {r2}"
+            );
+        }
+
+        // Hijo directo dentro del workspace sí responde con main.rs
+        let ok_children = http_raw_call(
+            addr,
+            &format!(
+                "GET /api/fs/children?path={} HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Corvus-Token: {tok}\r\nConnection: close\r\n\r\n",
+                sub.display()
+            ),
+        )
+        .await;
+        assert!(ok_children.starts_with("HTTP/1.1 200 OK"));
+        assert!(ok_children.contains("main.rs"));
+
+        // Cambio explícito vía POST /api/workspace/open sí abre el nuevo proyecto en modo local
+        let open_body = serde_json::json!({ "path": other.display().to_string() }).to_string();
+        let open_resp = http_raw_call(
+            addr,
+            &format!(
+                "POST /api/workspace/open HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Corvus-Token: {tok}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{open_body}",
+                open_body.len()
+            ),
+        )
+        .await;
+        assert!(open_resp.starts_with("HTTP/1.1 200 OK"));
+        assert!(open_resp.contains("otro_dir"));
+
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn studio_server_forwards_chat_attachments_images_tool_toggles_and_traces() {
+        let tmp = TempDir::new().expect("tempdir");
+        let ws = tmp.path().join("ws");
+        std::fs::create_dir_all(ws.join("src")).unwrap();
+        std::fs::write(ws.join("src/lib.rs"), "fn a() {}\nfn b() {}\nfn c() {}\n").unwrap();
+
+        let sock_path = tmp.path().join("mock-adv-chat.sock");
+        let listener = UnixListener::bind(&sock_path).expect("bind unix");
+        let mock_sid = SessionId::new();
+        let captured_prompt = Arc::new(Mutex::new(String::new()));
+        let captured_images = Arc::new(Mutex::new(Vec::<String>::new()));
+        let captured_tools = Arc::new(Mutex::new(None::<Vec<String>>));
+        let cp_p = Arc::clone(&captured_prompt);
+        let cp_i = Arc::clone(&captured_images);
+        let cp_t = Arc::clone(&captured_tools);
+
+        tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let cp_p = Arc::clone(&cp_p);
+                let cp_i = Arc::clone(&cp_i);
+                let cp_t = Arc::clone(&cp_t);
+                tokio::spawn(async move {
+                    let (r, mut w) = stream.into_split();
+                    let mut lines = BufReader::new(r).lines();
+                    if let Ok(Some(line)) = lines.next_line().await {
+                        let req: IpcRequest = serde_json::from_str(&line).expect("req json");
+                        let resp = match req {
+                            IpcRequest::CreateSession {
+                                repo_path, model, ..
+                            } => IpcResponse::ok(IpcPayload::SessionCreated(
+                                corvus_core::SessionSummary {
+                                    session_id: mock_sid,
+                                    repo_path,
+                                    worktree_path: PathBuf::from("/tmp/wt-adv"),
+                                    branch_name: "corvus/adv".to_string(),
+                                    model,
+                                    profile: CapabilityProfile::LocalCompact,
+                                    network_policy: NetworkPolicy::DenyAll,
+                                    status: corvus_core::SessionStatus::Active,
+                                    created_at: chrono::Utc::now(),
+                                },
+                            )),
+                            IpcRequest::SendPromptAdvanced {
+                                session_id,
+                                prompt,
+                                images,
+                                enabled_tools,
+                                ..
+                            } => {
+                                *cp_p.lock().unwrap() = prompt;
+                                *cp_i.lock().unwrap() = images;
+                                *cp_t.lock().unwrap() = enabled_tools;
+                                IpcResponse::ok(IpcPayload::PromptCompleted {
+                                    session_id,
+                                    response: "Analizado archivo y foto.".to_string(),
+                                    iterations: 1,
+                                    total_tokens: 80,
+                                    tripped_breaker: None,
+                                    diff: corvus_core::DiffSummary::default(),
+                                })
+                            }
+                            IpcRequest::GetEvents { session_id, .. } => {
+                                IpcResponse::ok(IpcPayload::Events(vec![
+                                    corvus_core::AgentEventEnvelope::new(
+                                        session_id,
+                                        AgentEvent::AgentThinking {
+                                            iteration: 1,
+                                            content: "Razonamiento paso a paso".to_string(),
+                                        },
+                                    ),
+                                ]))
+                            }
+                            _ => IpcResponse::ok(IpcPayload::Pong),
+                        };
+                        let mut out = serde_json::to_string(&resp).unwrap();
+                        out.push('\n');
+                        let _ = w.write_all(out.as_bytes()).await;
+                    }
+                });
+            }
+        });
+
+        let (addr, tok, handle) = spawn_studio_server(StudioServerConfig {
+            bind_addr: "127.0.0.1:0".parse().unwrap(),
+            socket_path: sock_path,
+            default_model: "gemma4:e4b-it-qat".to_string(),
+            auto_start_daemon: false,
+            auth_token: None,
+            open_browser: false,
+            web_only: true,
+            initial_workspace: Some(ws.clone()),
+        })
+        .await
+        .expect("spawn studio");
+
+        let req_body = serde_json::json!({
+            "prompt": "Revisa estas líneas",
+            "agent_mode": "single",
+            "enabled_tools": ["read_file", "git_diff"],
+            "attachments": [
+                {
+                    "kind": "file_ref",
+                    "name": "lib.rs",
+                    "path": ws.join("src/lib.rs").display().to_string(),
+                    "start_line": 2,
+                    "end_line": 3,
+                    "language": "Rust"
+                },
+                {
+                    "kind": "image",
+                    "name": "captura.png",
+                    "mime": "image/png",
+                    "base64": "data:image/png;base64,QUJDRA=="
+                }
+            ]
+        })
+        .to_string();
+
+        let post_resp = http_raw_call(
+            addr,
+            &format!(
+                "POST /api/chat/prompt HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Corvus-Token: {tok}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{req_body}",
+                req_body.len()
+            ),
+        )
+        .await;
+        assert!(post_resp.starts_with("HTTP/1.1 200 OK"));
+        let (_, json_str) = post_resp.split_once("\r\n\r\n").unwrap();
+        let created: serde_json::Value = serde_json::from_str(json_str).unwrap();
+        let job_id = created["job_id"].as_str().unwrap();
+
+        let mut finished = None;
+        for _ in 0..40 {
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+            let poll = http_raw_call(
+                addr,
+                &format!(
+                    "GET /api/jobs?id={job_id} HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Corvus-Token: {tok}\r\nConnection: close\r\n\r\n"
+                ),
+            )
+            .await;
+            let (_, body) = poll.split_once("\r\n\r\n").unwrap();
+            let job_json: serde_json::Value = serde_json::from_str(body).unwrap();
+            if job_json["status"] == "done" {
+                finished = Some(job_json);
+                break;
+            }
+        }
+
+        let done = finished.expect("job completo");
+        assert_eq!(done["response"], "Analizado archivo y foto.");
+        assert_eq!(done["thinking"][0], "[Turno #1] Razonamiento paso a paso");
+
+        let prompt_seen = captured_prompt.lock().unwrap().clone();
+        assert!(prompt_seen.contains("src/lib.rs (L2-L3)"));
+        assert!(prompt_seen.contains("fn b() {}"));
+        assert!(!prompt_seen.contains("fn a() {}"));
+        assert_eq!(
+            *captured_images.lock().unwrap(),
+            vec!["QUJDRA==".to_string()]
+        );
+        assert_eq!(
+            *captured_tools.lock().unwrap(),
+            Some(vec!["read_file".to_string(), "git_diff".to_string()])
+        );
+
+        handle.abort();
     }
 
     #[tokio::test]

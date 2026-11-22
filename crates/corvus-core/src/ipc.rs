@@ -33,6 +33,16 @@ pub enum IpcRequest {
         session_id: SessionId,
         prompt: String,
     },
+    SendPromptAdvanced {
+        session_id: SessionId,
+        prompt: String,
+        #[serde(default)]
+        images: Vec<String>,
+        #[serde(default)]
+        enabled_tools: Option<Vec<String>>,
+        #[serde(default)]
+        system_override: Option<String>,
+    },
     GetDiff {
         session_id: SessionId,
     },

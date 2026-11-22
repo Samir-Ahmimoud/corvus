@@ -52,6 +52,30 @@ impl NativeAgentLoop {
         available_tools: &[ToolDefinition],
         events: Option<&mpsc::Sender<AgentEvent>>,
     ) -> Result<AgentRunResult> {
+        self.run_with_images(
+            req,
+            system_rules,
+            memory_snippets,
+            initial_history,
+            available_tools,
+            &[],
+            events,
+        )
+        .await
+    }
+
+    /// Ejecuta el ciclo agéntico adjuntando imágenes base64 opcionales en el mensaje de usuario inicial.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn run_with_images(
+        &self,
+        req: &AgentRunRequest,
+        system_rules: &str,
+        memory_snippets: &[String],
+        initial_history: &[ChatMessage],
+        available_tools: &[ToolDefinition],
+        images: &[String],
+        events: Option<&mpsc::Sender<AgentEvent>>,
+    ) -> Result<AgentRunResult> {
         emit_event(
             events,
             AgentEvent::PromptSubmitted {
@@ -61,10 +85,11 @@ impl NativeAgentLoop {
         .await;
 
         let mut history = initial_history.to_vec();
-        if !req.prompt.trim().is_empty() || history.is_empty() {
+        if !req.prompt.trim().is_empty() || !images.is_empty() || history.is_empty() {
             history.push(ChatMessage {
                 role: ChatRole::User,
                 content: req.prompt.clone(),
+                images: images.to_vec(),
                 tool_call_id: None,
                 tool_name: None,
             });
@@ -131,6 +156,20 @@ impl NativeAgentLoop {
                 return Ok(trip_result(events, &breaker, reason).await);
             }
 
+            if let Some(thought) = response.thinking.as_deref() {
+                let trimmed = thought.trim();
+                if !trimmed.is_empty() {
+                    emit_event(
+                        events,
+                        AgentEvent::AgentThinking {
+                            iteration,
+                            content: truncate_chars(trimmed, 2_000),
+                        },
+                    )
+                    .await;
+                }
+            }
+
             let tool_calls = if !response.tool_calls.is_empty() {
                 response.tool_calls
             } else {
@@ -142,6 +181,7 @@ impl NativeAgentLoop {
                             history.push(ChatMessage {
                                 role: ChatRole::Assistant,
                                 content: response.content.clone(),
+                                images: Vec::new(),
                                 tool_call_id: None,
                                 tool_name: None,
                             });
@@ -151,6 +191,7 @@ impl NativeAgentLoop {
                             content: format!(
                                 "Error de formato en <tool_call>: {repair_msg} Corrige el JSON de la llamada a herramienta o responde en texto plano si ya terminaste."
                             ),
+                            images: Vec::new(),
                             tool_call_id: None,
                             tool_name: None,
                         });
@@ -192,6 +233,7 @@ impl NativeAgentLoop {
             history.push(ChatMessage {
                 role: ChatRole::Assistant,
                 content: assistant_record,
+                images: Vec::new(),
                 tool_call_id: None,
                 tool_name: None,
             });
@@ -225,6 +267,7 @@ impl NativeAgentLoop {
                         history.push(ChatMessage {
                             role: ChatRole::Tool,
                             content: output,
+                            images: Vec::new(),
                             tool_call_id: Some(call.id.clone()),
                             tool_name: Some(call.name.clone()),
                         });
@@ -249,6 +292,7 @@ impl NativeAgentLoop {
                         history.push(ChatMessage {
                             role: ChatRole::Tool,
                             content: format!("ERROR (política denegada): {reason}"),
+                            images: Vec::new(),
                             tool_call_id: Some(call.id.clone()),
                             tool_name: Some(call.name.clone()),
                         });
@@ -278,6 +322,7 @@ impl NativeAgentLoop {
                                 "ERROR ejecutando herramienta '{}': {err_msg}",
                                 call.name
                             ),
+                            images: Vec::new(),
                             tool_call_id: Some(call.id.clone()),
                             tool_name: Some(call.name.clone()),
                         });
