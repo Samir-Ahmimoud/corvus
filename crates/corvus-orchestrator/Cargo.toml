@@ -1,0 +1,30 @@
+[package]
+name = "corvus-orchestrator"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+corvus-core = { workspace = true }
+corvus-git = { workspace = true }
+corvus-sandbox = { workspace = true }
+corvus-llm = { workspace = true }
+corvus-graph = { workspace = true }
+corvus-system1 = { workspace = true }
+corvus-skills = { workspace = true }
+async-trait = { workspace = true }
+chrono = { workspace = true }
+petgraph = { workspace = true }
+portable-pty = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+toml = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

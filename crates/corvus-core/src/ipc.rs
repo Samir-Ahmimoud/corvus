@@ -4,11 +4,12 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::traits::{GraphView, MemoryNodeSummary};
+use crate::traits::{GraphView, MemoryNodeSummary, SkillStatus};
 use crate::types::{
-    AgentEventEnvelope, CapabilityProfile, CheckpointId, CheckpointInfo, DiffSummary, GraphStats,
-    InboxProposal, InboxProposalStatus, MemoryLayer, NetworkPolicy, SecretMetadata, SessionId,
-    SessionSummary, SystemOneMetrics, VaultSyncReport,
+    AgentEventEnvelope, ByoaPreset, ByoaPresetInfo, ByoaRunResult, CapabilityProfile, CheckpointId,
+    CheckpointInfo, DagRunReport, DiffAnnotation, DiffSummary, FanOutReport, FanOutSpec,
+    GraphStats, InboxProposal, InboxProposalStatus, MemoryLayer, NetworkPolicy, SecretMetadata,
+    SessionId, SessionSummary, SkillExecOutput, SkillRecord, SystemOneMetrics, VaultSyncReport,
 };
 
 /// Peticiones que la CLI o la TUI envían al daemon `corvusd`.
@@ -92,6 +93,65 @@ pub enum IpcRequest {
     },
     SystemOneStatus,
     SystemOneTrain,
+    SkillList {
+        status: Option<SkillStatus>,
+    },
+    SkillInstallLocal {
+        source_dir: PathBuf,
+    },
+    SkillDownload {
+        url: String,
+        expected_sha256: String,
+        allow_hosts: Vec<String>,
+    },
+    SkillAudit {
+        name: String,
+    },
+    SkillDecide {
+        name: String,
+        approve: bool,
+        note: Option<String>,
+    },
+    SkillRun {
+        name: String,
+        input: String,
+        session_id: Option<SessionId>,
+    },
+    SkillDraftFromGraph {
+        repo_path: PathBuf,
+        skill_name: String,
+        query: String,
+    },
+    ByoaPresets,
+    ByoaRun {
+        session_id: SessionId,
+        preset: ByoaPreset,
+        prompt: String,
+        timeout_secs: Option<u64>,
+    },
+    FanOutRun {
+        spec: Box<FanOutSpec>,
+    },
+    DagRun {
+        session_id: SessionId,
+        pipeline_toml: String,
+    },
+    DiffAnnotate {
+        session_id: SessionId,
+        file_path: String,
+        line: u32,
+        comment: String,
+    },
+    DiffAnnotationsList {
+        session_id: SessionId,
+        unresolved_only: bool,
+    },
+    DiffReviewSend {
+        session_id: SessionId,
+    },
+    McpRequest {
+        raw_json: String,
+    },
     Shutdown,
 }
 
@@ -180,7 +240,49 @@ pub enum IpcPayload {
         system1_metrics: SystemOneMetrics,
     },
     SystemOneMetrics(SystemOneMetrics),
+    Skills(Vec<SkillRecord>),
+    SkillInstalled {
+        skill: Box<SkillRecord>,
+        proposal_id: Option<String>,
+    },
+    SkillAudited {
+        skill: Box<SkillRecord>,
+    },
+    SkillDecided {
+        skill: Box<SkillRecord>,
+        system1_metrics: Option<SystemOneMetrics>,
+    },
+    SkillExecuted(Box<SkillExecOutput>),
+    ByoaPresets(Vec<ByoaPresetInfo>),
+    ByoaCompleted(Box<ByoaRunResult>),
+    FanOutCompleted(Box<FanOutReport>),
+    DagCompleted(Box<DagRunReport>),
+    DiffAnnotationAdded(Box<DiffAnnotation>),
+    DiffAnnotations(Vec<DiffAnnotation>),
+    DiffReviewCompleted {
+        session_id: SessionId,
+        annotations_resolved: usize,
+        response: String,
+        diff: Box<DiffSummary>,
+    },
+    McpResponse {
+        raw_json: Option<String>,
+    },
     ShuttingDown,
+}
+
+fn default_data_path(leaf: &str) -> PathBuf {
+    if let Ok(dir) = std::env::var("XDG_DATA_HOME")
+        && !dir.trim().is_empty()
+    {
+        return PathBuf::from(dir).join("corvus").join(leaf);
+    }
+    if let Ok(home) = std::env::var("HOME")
+        && !home.trim().is_empty()
+    {
+        return PathBuf::from(home).join(".local/share/corvus").join(leaf);
+    }
+    default_runtime_dir().join(leaf)
 }
 
 /// Directorio base en tiempo de ejecución para el usuario actual.
@@ -204,35 +306,17 @@ pub fn default_socket_path() -> PathBuf {
 /// Ruta por defecto de la base de datos SQLite de `corvusd`.
 #[must_use]
 pub fn default_db_path() -> PathBuf {
-    if let Ok(dir) = std::env::var("XDG_DATA_HOME")
-        && !dir.trim().is_empty()
-    {
-        return PathBuf::from(dir).join("corvus").join("corvusd.db");
-    }
-    if let Ok(home) = std::env::var("HOME")
-        && !home.trim().is_empty()
-    {
-        return PathBuf::from(home)
-            .join(".local/share/corvus")
-            .join("corvusd.db");
-    }
-    default_runtime_dir().join("corvusd.db")
+    default_data_path("corvusd.db")
 }
 
 /// Ruta por defecto de la bóveda Markdown estilo Obsidian para el Context Graph.
 #[must_use]
 pub fn default_vault_path() -> PathBuf {
-    if let Ok(dir) = std::env::var("XDG_DATA_HOME")
-        && !dir.trim().is_empty()
-    {
-        return PathBuf::from(dir).join("corvus").join("vault");
-    }
-    if let Ok(home) = std::env::var("HOME")
-        && !home.trim().is_empty()
-    {
-        return PathBuf::from(home)
-            .join(".local/share/corvus")
-            .join("vault");
-    }
-    default_runtime_dir().join("vault")
+    default_data_path("vault")
+}
+
+/// Ruta por defecto del repositorio aislado de skills Zero-Trust.
+#[must_use]
+pub fn default_skills_dir() -> PathBuf {
+    default_data_path("skills")
 }

@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use clap::Parser;
-use corvus_core::{default_db_path, default_socket_path, default_vault_path};
+use corvus_core::{default_db_path, default_skills_dir, default_socket_path, default_vault_path};
 use corvus_llm::DEFAULT_OLLAMA_URL;
 use tracing::{error, info};
 
@@ -35,6 +35,10 @@ struct Cli {
     #[arg(long, value_name = "PATH", default_value_os_t = default_vault_path())]
     vault: PathBuf,
 
+    /// Ruta del repositorio aislado de skills Zero-Trust.
+    #[arg(long, value_name = "PATH", default_value_os_t = default_skills_dir())]
+    skills_dir: PathBuf,
+
     /// URL base de la instancia local o remota de Ollama.
     #[arg(long, value_name = "URL", default_value = DEFAULT_OLLAMA_URL)]
     ollama_url: String,
@@ -50,13 +54,15 @@ async fn main() -> anyhow::Result<()> {
         socket = %cli.socket.display(),
         db = %cli.db.display(),
         vault = %cli.vault.display(),
+        skills_dir = %cli.skills_dir.display(),
         ollama_url = %cli.ollama_url,
         "Iniciando daemon corvusd"
     );
 
-    let state = Arc::new(DaemonState::new_with_vault(
+    let state = Arc::new(DaemonState::new_with_paths(
         &cli.db,
         &cli.vault,
+        &cli.skills_dir,
         &cli.socket,
         &cli.ollama_url,
     )?);
@@ -124,6 +130,7 @@ mod tests {
         assert_eq!(default_cli.socket, default_socket_path());
         assert_eq!(default_cli.db, default_db_path());
         assert_eq!(default_cli.vault, default_vault_path());
+        assert_eq!(default_cli.skills_dir, default_skills_dir());
         assert_eq!(default_cli.ollama_url, DEFAULT_OLLAMA_URL);
 
         let custom_cli = Cli::try_parse_from([
@@ -134,6 +141,8 @@ mod tests {
             "/tmp/custom.db",
             "--vault",
             "/tmp/custom-vault",
+            "--skills-dir",
+            "/tmp/custom-skills",
             "--ollama-url",
             "http://127.0.0.1:22434",
         ])
@@ -141,6 +150,7 @@ mod tests {
         assert_eq!(custom_cli.socket, PathBuf::from("/tmp/custom.sock"));
         assert_eq!(custom_cli.db, PathBuf::from("/tmp/custom.db"));
         assert_eq!(custom_cli.vault, PathBuf::from("/tmp/custom-vault"));
+        assert_eq!(custom_cli.skills_dir, PathBuf::from("/tmp/custom-skills"));
         assert_eq!(custom_cli.ollama_url, "http://127.0.0.1:22434");
     }
 }

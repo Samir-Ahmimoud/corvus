@@ -8,7 +8,7 @@
 //! únicamente placeholders *secretless* en el entorno.
 
 use std::collections::HashSet;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -22,7 +22,7 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
 use tokio::sync::RwLock;
 
-use crate::proxy::{EgressProxy, ProxyHandle};
+use crate::proxy::EgressProxy;
 use crate::vault::SecretVault;
 
 const BASE_RO_PATHS: &[&str] = &["/usr", "/lib", "/lib64", "/bin", "/etc/alternatives"];
@@ -66,12 +66,12 @@ impl SandboxProvider for LinuxBwrapSandbox {
             ));
         }
 
-        let bwrap_bin = resolve_bwrap_binary().ok_or_else(|| {
+        let bwrap_bin = resolve_bwrap_binary_path().ok_or_else(|| {
             CorvusError::Sandbox("bubblewrap (bwrap) no está disponible en el sistema".to_string())
         })?;
 
-        let (proxy_handle, placeholders, is_allowlist) = match &req.network {
-            NetworkPolicy::DenyAll => (None, Vec::new(), false),
+        let (proxy_handle, placeholders) = match &req.network {
+            NetworkPolicy::DenyAll => (None, Vec::new()),
             NetworkPolicy::Allowlist(hosts) => {
                 let vault = self
                     .vault
@@ -80,17 +80,21 @@ impl SandboxProvider for LinuxBwrapSandbox {
                     .unwrap_or_else(|| Arc::new(RwLock::new(SecretVault::new())));
                 let handle = EgressProxy::start(hosts.clone(), Arc::clone(&vault)).await?;
                 let pairs = vault.read().await.placeholders_for_hosts(hosts);
-                (Some(handle), pairs, true)
+                (Some(handle), pairs)
             }
         };
 
-        let mut cmd = build_bwrap_command(
-            bwrap_bin,
-            &req,
-            proxy_handle.as_ref(),
-            &placeholders,
-            is_allowlist,
-        );
+        let proxy_url = proxy_handle.as_ref().map(|h| h.proxy_url());
+        let mut cmd =
+            match build_bwrap_command(bwrap_bin, &req, proxy_url.as_deref(), &placeholders) {
+                Ok(cmd) => cmd,
+                Err(err) => {
+                    if let Some(handle) = proxy_handle {
+                        handle.shutdown().await;
+                    }
+                    return Err(err);
+                }
+            };
 
         let exec_result = run_sandboxed_child(&mut cmd, &req).await;
 
@@ -109,11 +113,13 @@ impl SandboxProvider for LinuxBwrapSandbox {
     }
 
     fn is_available(&self) -> bool {
-        resolve_bwrap_binary().is_some()
+        resolve_bwrap_binary_path().is_some()
     }
 }
 
-fn resolve_bwrap_binary() -> Option<&'static str> {
+/// Resuelve la ruta del binario `bubblewrap` (`bwrap`) en el host si está operativo.
+#[must_use]
+pub fn resolve_bwrap_binary_path() -> Option<&'static str> {
     if check_bwrap_version("bwrap") {
         return Some("bwrap");
     }
@@ -133,73 +139,168 @@ fn check_bwrap_version(bin: &str) -> bool {
         .is_ok_and(|status| status.success())
 }
 
+/// Construye la lista completa de argumentos para `bwrap` aplicando políticas Zero-Trust.
+///
+/// `extra_ro_binds` permite montar rutas de solo lectura adicionales (p. ej. el directorio
+/// del binario de un agente BYOA), rechazando explícitamente rutas sensibles como `/.git`,
+/// `/.ssh`, `/.gnupg`, `/.aws`, `/etc/shadow`, `/` o `/home`.
+pub fn build_bwrap_argv(
+    req: &SandboxExecRequest,
+    proxy_url: Option<&str>,
+    placeholders: &[(String, String)],
+    extra_ro_binds: &[PathBuf],
+) -> Result<Vec<String>> {
+    if req.command.trim().is_empty() {
+        return Err(CorvusError::Sandbox(
+            "el comando a ejecutar en el sandbox no puede estar vacío".to_string(),
+        ));
+    }
+
+    let worktree_str = req.worktree_path.to_str().ok_or_else(|| {
+        CorvusError::Sandbox(format!(
+            "worktree_path contiene caracteres no UTF-8: {}",
+            req.worktree_path.display()
+        ))
+    })?;
+
+    let is_allowlist = proxy_url.is_some() || matches!(req.network, NetworkPolicy::Allowlist(_));
+    let mut argv = Vec::new();
+
+    for path in BASE_RO_PATHS {
+        if Path::new(path).exists() {
+            push_flag_pair(&mut argv, "--ro-bind", path, path);
+        }
+    }
+
+    for extra in extra_ro_binds {
+        let extra_str = validate_extra_ro_bind(extra)?;
+        if extra.exists() {
+            push_flag_pair(&mut argv, "--ro-bind", extra_str, extra_str);
+        }
+    }
+
+    if is_allowlist && Path::new(TLS_CERTS_PATH).exists() {
+        push_flag_pair(&mut argv, "--ro-bind", TLS_CERTS_PATH, TLS_CERTS_PATH);
+    }
+
+    argv.extend(
+        ["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"]
+            .into_iter()
+            .map(str::to_string),
+    );
+
+    // Solo montamos el directorio del worktree en `/workspace`, nunca el `.git` del repo padre.
+    push_flag_pair(&mut argv, "--bind", worktree_str, "/workspace");
+    push_flag_value(&mut argv, "--chdir", "/workspace");
+
+    argv.extend(
+        [
+            "--unshare-pid",
+            "--unshare-ipc",
+            "--cap-drop",
+            "ALL",
+            "--new-session",
+            "--die-with-parent",
+            "--clearenv",
+        ]
+        .into_iter()
+        .map(str::to_string),
+    );
+
+    push_flag_pair(&mut argv, "--setenv", "PATH", "/usr/bin:/bin");
+    push_flag_pair(&mut argv, "--setenv", "HOME", "/tmp");
+    push_flag_pair(&mut argv, "--setenv", "WORKSPACE", "/workspace");
+
+    let mut reserved_secret_names = HashSet::new();
+    if let Some(url) = proxy_url {
+        push_flag_pair(&mut argv, "--setenv", "HTTP_PROXY", url);
+        push_flag_pair(&mut argv, "--setenv", "HTTPS_PROXY", url);
+        push_flag_pair(&mut argv, "--setenv", "http_proxy", url);
+        push_flag_pair(&mut argv, "--setenv", "https_proxy", url);
+
+        for (name, placeholder) in placeholders {
+            if is_valid_env_pair(name, placeholder) {
+                push_flag_pair(&mut argv, "--setenv", name, placeholder);
+                reserved_secret_names.insert(name.clone());
+            }
+        }
+    } else {
+        argv.push("--unshare-net".to_string());
+    }
+
+    for (key, value) in filter_request_env(&req.env, &reserved_secret_names) {
+        push_flag_pair(&mut argv, "--setenv", key, value);
+    }
+
+    argv.push("--".to_string());
+    argv.push(req.command.clone());
+    argv.extend(req.args.iter().cloned());
+
+    Ok(argv)
+}
+
+fn push_flag_pair(argv: &mut Vec<String>, flag: &str, a: &str, b: &str) {
+    argv.push(flag.to_string());
+    argv.push(a.to_string());
+    argv.push(b.to_string());
+}
+
+fn push_flag_value(argv: &mut Vec<String>, flag: &str, value: &str) {
+    argv.push(flag.to_string());
+    argv.push(value.to_string());
+}
+
+fn validate_extra_ro_bind(path: &Path) -> Result<&str> {
+    let text = path.to_str().ok_or_else(|| {
+        CorvusError::PolicyDenied(format!(
+            "extra_ro_bind contiene caracteres no UTF-8: {}",
+            path.display()
+        ))
+    })?;
+    if text.trim().is_empty() || text.contains('\0') {
+        return Err(CorvusError::PolicyDenied(
+            "extra_ro_bind vacío o con byte nulo".to_string(),
+        ));
+    }
+
+    let is_top_sensitive = matches!(text, "/" | "/home" | "/root" | "/etc");
+    if is_top_sensitive || contains_sensitive_mount_path(text) || is_bare_user_home(path) {
+        return Err(CorvusError::PolicyDenied(format!(
+            "extra_ro_bind rechazado por política Zero-Trust: '{text}'"
+        )));
+    }
+
+    let has_forbidden_component = path.components().any(|comp| {
+        if let Component::Normal(os_name) = comp
+            && let Some(name) = os_name.to_str()
+        {
+            return matches!(name, ".git" | ".ssh" | ".gnupg" | ".aws" | "..");
+        }
+        matches!(comp, Component::ParentDir)
+    });
+    if has_forbidden_component {
+        return Err(CorvusError::PolicyDenied(format!(
+            "extra_ro_bind contiene componente prohibido: '{text}'"
+        )));
+    }
+
+    Ok(text)
+}
+
 fn build_bwrap_command(
     bwrap_bin: &str,
     req: &SandboxExecRequest,
-    proxy_handle: Option<&ProxyHandle>,
+    proxy_url: Option<&str>,
     placeholders: &[(String, String)],
-    is_allowlist: bool,
-) -> Command {
+) -> Result<Command> {
+    let argv = build_bwrap_argv(req, proxy_url, placeholders, &[])?;
     let mut cmd = Command::new(bwrap_bin);
     cmd.kill_on_drop(true);
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-
-    for path in BASE_RO_PATHS {
-        if Path::new(path).exists() {
-            cmd.args(["--ro-bind", path, path]);
-        }
-    }
-
-    if is_allowlist && Path::new(TLS_CERTS_PATH).exists() {
-        cmd.args(["--ro-bind", TLS_CERTS_PATH, TLS_CERTS_PATH]);
-    }
-
-    cmd.args(["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"]);
-
-    // Solo montamos el directorio del worktree en `/workspace`, nunca el `.git` del repo padre.
-    cmd.arg("--bind").arg(&req.worktree_path).arg("/workspace");
-    cmd.args(["--chdir", "/workspace"]);
-
-    cmd.args([
-        "--unshare-pid",
-        "--unshare-ipc",
-        "--cap-drop",
-        "ALL",
-        "--new-session",
-        "--die-with-parent",
-        "--clearenv",
-    ]);
-
-    cmd.args(["--setenv", "PATH", "/usr/bin:/bin"]);
-    cmd.args(["--setenv", "HOME", "/tmp"]);
-    cmd.args(["--setenv", "WORKSPACE", "/workspace"]);
-
-    let mut reserved_secret_names = HashSet::new();
-    if let Some(handle) = proxy_handle {
-        let proxy_url = handle.proxy_url();
-        cmd.args(["--setenv", "HTTP_PROXY", proxy_url.as_str()]);
-        cmd.args(["--setenv", "HTTPS_PROXY", proxy_url.as_str()]);
-        cmd.args(["--setenv", "http_proxy", proxy_url.as_str()]);
-        cmd.args(["--setenv", "https_proxy", proxy_url.as_str()]);
-
-        for (name, placeholder) in placeholders {
-            if is_valid_env_pair(name, placeholder) {
-                cmd.args(["--setenv", name.as_str(), placeholder.as_str()]);
-                reserved_secret_names.insert(name.clone());
-            }
-        }
-    } else {
-        cmd.arg("--unshare-net");
-    }
-
-    for (key, value) in filter_request_env(&req.env, &reserved_secret_names) {
-        cmd.args(["--setenv", key, value]);
-    }
-
-    cmd.arg("--").arg(&req.command).args(&req.args);
-    cmd
+    cmd.args(&argv);
+    Ok(cmd)
 }
 
 async fn run_sandboxed_child(
@@ -369,8 +470,34 @@ fn is_protected_env_key(key: &str) -> bool {
     )
 }
 
+fn contains_sensitive_mount_path(value: &str) -> bool {
+    const MOUNT_FORBIDDEN_PATTERNS: &[&str] = &[
+        "/.git",
+        "/.ssh",
+        "/.gnupg",
+        "/.aws",
+        "/etc/shadow",
+        "/.corvus",
+    ];
+    MOUNT_FORBIDDEN_PATTERNS
+        .iter()
+        .any(|pat| value.contains(pat))
+}
+
+fn is_bare_user_home(path: &Path) -> bool {
+    let parts: Vec<&str> = path
+        .components()
+        .filter_map(|c| match c {
+            Component::Normal(s) => s.to_str(),
+            _ => None,
+        })
+        .collect();
+    matches!(parts.as_slice(), ["home", _] | ["Users", _])
+}
+
 fn contains_sensitive_host_path(value: &str) -> bool {
     const SENSITIVE_PATTERNS: &[&str] = &[
+        "/.git",
         "/.ssh",
         "/.gnupg",
         "/.aws",
@@ -387,6 +514,48 @@ mod tests {
     use corvus_core::ResourceLimits;
     use std::collections::HashMap;
     use tempfile::tempdir;
+
+    #[test]
+    fn build_bwrap_argv_supports_safe_extra_ro_binds_and_blocks_sensitive_paths() {
+        let worktree = tempdir().expect("crea worktree temporal");
+        let tool_dir = tempdir().expect("crea dir seguro de binario");
+        let req = SandboxExecRequest {
+            worktree_path: worktree.path().to_path_buf(),
+            command: "/bin/sh".to_string(),
+            args: vec!["-c".to_string(), "echo ok".to_string()],
+            env: HashMap::new(),
+            network: NetworkPolicy::DenyAll,
+            limits: ResourceLimits::default(),
+        };
+
+        let argv = build_bwrap_argv(&req, None, &[], &[tool_dir.path().to_path_buf()])
+            .expect("debe permitir directorio temporal seguro");
+        let tool_str = tool_dir.path().to_str().unwrap();
+        assert!(
+            argv.windows(3)
+                .any(|w| w == ["--ro-bind", tool_str, tool_str])
+        );
+        assert!(argv.iter().any(|a| a == "--unshare-net"));
+
+        let safe_local_bin = PathBuf::from("/home/user/.local/bin");
+        assert!(validate_extra_ro_bind(&safe_local_bin).is_ok());
+
+        for forbidden in [
+            PathBuf::from("/repo/.git"),
+            PathBuf::from("/tmp/.ssh"),
+            PathBuf::from("/etc/shadow"),
+            PathBuf::from("/home/user"),
+            PathBuf::from("/"),
+        ] {
+            let err = build_bwrap_argv(&req, None, &[], std::slice::from_ref(&forbidden))
+                .expect_err("debe bloquear ruta sensible");
+            assert!(
+                matches!(err, CorvusError::PolicyDenied(_)),
+                "esperaba PolicyDenied para {}",
+                forbidden.display()
+            );
+        }
+    }
 
     #[test]
     fn filter_request_env_blocks_critical_keys_and_sensitive_paths() {

@@ -273,6 +273,33 @@ pub enum SkillStatus {
     Superseded,
 }
 
+impl fmt::Display for SkillStatus {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Quarantined => write!(f, "quarantined"),
+            Self::Active => write!(f, "active"),
+            Self::Rejected => write!(f, "rejected"),
+            Self::Superseded => write!(f, "superseded"),
+        }
+    }
+}
+
+impl FromStr for SkillStatus {
+    type Err = CorvusError;
+
+    fn from_str(s: &str) -> Result<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "quarantined" => Ok(Self::Quarantined),
+            "active" => Ok(Self::Active),
+            "rejected" => Ok(Self::Rejected),
+            "superseded" => Ok(Self::Superseded),
+            _ => Err(CorvusError::Config(format!(
+                "SkillStatus desconocido '{s}'. Usa: quarantined, active, rejected o superseded"
+            ))),
+        }
+    }
+}
+
 /// Descriptor declarativo unificado de skill (D-15, Hito 3).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SkillDescriptor {

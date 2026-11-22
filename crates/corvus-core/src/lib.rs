@@ -8,7 +8,7 @@ pub mod types;
 pub use error::{CorvusError, Result};
 pub use ipc::{
     HealthStatus, IpcPayload, IpcRequest, IpcResponse, default_db_path, default_runtime_dir,
-    default_socket_path, default_vault_path,
+    default_skills_dir, default_socket_path, default_vault_path,
 };
 pub use traits::{
     AgentBackend, AgentRunRequest, AgentRunResult, CalibratedChoice, ChatMessage, ChatRole,
@@ -18,11 +18,15 @@ pub use traits::{
     TypedDecisionQuery,
 };
 pub use types::{
-    AgentEvent, AgentEventEnvelope, CapabilityProfile, CheckpointId, CheckpointInfo,
-    CircuitBreakerConfig, DiffSummary, EdgeRelation, FileChangeStatus, FileDiffStat, GraphStats,
-    InboxProposal, InboxProposalKind, InboxProposalStatus, MemoryLayer, MemoryStatus,
-    NetworkPolicy, ProfileCapabilities, ProjectId, ProjectPolicy, ResourceLimits, SandboxPolicy,
-    SecretMetadata, SessionId, SessionStatus, SessionSummary, SystemOneMetrics, TaskId,
+    AgentEvent, AgentEventEnvelope, ByoaPreset, ByoaPresetInfo, ByoaRunResult, CapabilityProfile,
+    CheckpointId, CheckpointInfo, CircuitBreakerConfig, DagPipelineSpec, DagRunReport, DagStepKind,
+    DagStepResult, DagStepSpec, DagStepStatus, DiffAnnotation, DiffSummary, EdgeRelation,
+    FanOutCandidateResult, FanOutCandidateSpec, FanOutReport, FanOutSpec, FileChangeStatus,
+    FileDiffStat, GraphStats, InboxProposal, InboxProposalKind, InboxProposalStatus, MemoryLayer,
+    MemoryStatus, NetworkPolicy, ProfileCapabilities, ProjectId, ProjectPolicy, ResourceLimits,
+    SandboxPolicy, SecretMetadata, SessionId, SessionStatus, SessionSummary, SkillExecOutput,
+    SkillExecutionMode, SkillManifest, SkillPermissions, SkillRecord, SkillScanFinding,
+    SkillScanReport, SkillScanSeverity, SkillScanVerdict, SystemOneMetrics, TaskId,
     VaultSyncReport, WorktreeInfo,
 };
 
@@ -157,5 +161,73 @@ max_total_tokens = 32000
         let resp_json = serde_json::to_string(&resp).unwrap();
         let resp_decoded: IpcResponse = serde_json::from_str(&resp_json).unwrap();
         assert_eq!(resp, resp_decoded);
+    }
+
+    #[test]
+    fn hito3_contracts_and_ipc_roundtrip_work() {
+        assert_eq!(
+            SkillStatus::from_str("quarantined").unwrap(),
+            SkillStatus::Quarantined
+        );
+        assert_eq!(
+            SkillExecutionMode::from_str("wasm").unwrap(),
+            SkillExecutionMode::Wasm
+        );
+        assert_eq!(
+            ByoaPreset::from_str("claude").unwrap(),
+            ByoaPreset::ClaudeCode
+        );
+
+        let pipeline = DagPipelineSpec::from_toml_str(
+            r#"
+name = "verify-flow"
+[[steps]]
+id = "build"
+kind = "sandbox_command"
+command = "cargo"
+args = ["check"]
+
+[[steps]]
+id = "review"
+kind = "agent"
+depends_on = ["build"]
+prompt = "Revisa {{prev.build.output}}"
+"#,
+        )
+        .expect("debe parsear DAG TOML");
+        assert_eq!(pipeline.name, "verify-flow");
+        assert_eq!(pipeline.steps.len(), 2);
+        assert_eq!(pipeline.steps[1].kind, DagStepKind::Agent);
+
+        let req = IpcRequest::FanOutRun {
+            spec: Box::new(FanOutSpec {
+                repo_path: PathBuf::from("/tmp/repo"),
+                prompt: "Implementa test".to_string(),
+                candidates: vec![FanOutCandidateSpec {
+                    label: "compact".to_string(),
+                    model: "gemma4:e4b-it-qat".to_string(),
+                    profile: CapabilityProfile::LocalCompact,
+                    byoa_preset: Some(ByoaPreset::Codex),
+                }],
+                network_policy: NetworkPolicy::DenyAll,
+                verify_command: Some(vec!["cargo".to_string(), "test".to_string()]),
+                cleanup_worktrees: true,
+            }),
+        };
+        let encoded = serde_json::to_string(&req).unwrap();
+        let decoded: IpcRequest = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(req, decoded);
+
+        let event = AgentEventEnvelope::new(
+            SessionId::new(),
+            AgentEvent::SkillQuarantined {
+                name: "rust-audit".to_string(),
+                version: "0.1.0".to_string(),
+                risk_score: 42,
+            },
+        );
+        let ev_json = serde_json::to_string(&event).unwrap();
+        let ev_decoded: AgentEventEnvelope = serde_json::from_str(&ev_json).unwrap();
+        assert_eq!(event, ev_decoded);
     }
 }

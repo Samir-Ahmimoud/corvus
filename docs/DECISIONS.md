@@ -1,6 +1,6 @@
 # Registro Maestro de Decisiones Arquitectónicas (`DECISIONS.md`)
 
-Este documento recoge las decisiones de diseño e ingeniería validadas para **`corvus`** (**D-01 a D-19**). Funciona como la fuente única de verdad sobre *qué* se decidió, *por qué* se descartaron otras alternativas y *cómo* impacta cada decisión en el workspace de Rust y en la hoja de ruta por *vertical slices*.
+Este documento recoge las decisiones de diseño e ingeniería validadas para **`corvus`** (**D-01 a D-22**). Funciona como la fuente única de verdad sobre *qué* se decidió, *por qué* se descartaron otras alternativas y *cómo* impacta cada decisión en el workspace de Rust y en la hoja de ruta por *vertical slices*.
 
 > **Convenciones de trazabilidad**: cada decisión enlaza con los contratos y manifiestos reales del repositorio, principalmente [Cargo.toml](../Cargo.toml) y el crate núcleo [`corvus-core`](../crates/corvus-core/src/lib.rs).
 
@@ -29,6 +29,9 @@ Este documento recoge las decisiones de diseño e ingeniería validadas para **`
 | **D-17** | Hoja de Ruta por Vertical Slices (Hito 1 -> Hito 4) | Planificación | Validada | Cada hito entrega valor verificable de extremo a extremo sin bloqueos entre fases |
 | **D-18** | Nombre del proyecto: `corvus` (`corvus`, `corvusd`) | Identidad | Validada | Crates `corvus-*`, binario CLI/TUI `corvus`, binario daemon `corvusd`, política `.corvus-policy.toml` |
 | **D-19** | Proyecto privado por ahora (`publish = false`) | Distribución / Licencia | Validada | Todos los manifiestos `crates/*/Cargo.toml` declaran `publish = false` |
+| **D-20** | Runtime WASM puro (`wasmtime`) sin WASI/imports + *fuel metering* y `StoreLimits` | Seguridad Skills (Hito 3) | Validada | `WasmSkillRunner` (`consume_fuel`, límite duro de memoria/instancias, ABI memoria UTF-8 e `i32`) |
+| **D-21** | Servidor MCP JSON-RPC 2.0 unificado en `corvusd` (`corvus mcp stdio`) + BYOA PTY+`bwrap` | Interoperabilidad (Hito 3) | Validada | `McpServer`, `ByoaAgentBackend`, `build_bwrap_argv(..., extra_ro_binds)` con `validate_extra_ro_bind` |
+| **D-22** | Orquestación Fan-Out híbrida + DAG TOML validado con `toposort` + Diff Annotations en SQLite | Orquestación (Hito 3) | Validada | `FanOutRunner`, `DagEngine`, `format_review_prompt`, tabla `diff_annotations` en `EventStore` |
 
 ---
 
@@ -270,3 +273,30 @@ Este documento recoge las decisiones de diseño e ingeniería validadas para **`
   - `cargo clippy --workspace --all-targets -- -D warnings`: OK (`0` advertencias).
   - `cargo test --workspace`: **88/88 tests aprobados** (`corvus-core`: 5, `corvus-git`: 7, `corvus-sandbox`: 13, `corvus-llm`: 12, `corvus-graph`: 11, `corvus-system1`: 8, `corvus-daemon`: 12, `corvus-cli`: 20).
   - Smoke test E2E real sobre binarios compilados (`corvusd --vault` + `corvus`): `memory add` -> `memory sync` (bóveda Markdown Obsidian) -> edición manual en `.md` y re-importación (`1` actualización importada) -> `memory correct` (invalidación temporal `1` activo / `1` invalidado) -> `memory query` -> sesión real con `gemma4:e4b-it-qat` (`MemoryRetrieved`, `MemoryRecorded`, `InboxProposalCreated`) -> `inbox approve` (promoción sanitizada a `Global` + entrenamiento local de `System-One` a `v1`, `accuracy = 100.0%`, `brier = 0.000`) -> `system1 status/train` (`v2`) -> limpieza y apagado.
+
+---
+
+### D-20: Runtime WASM puro (`wasmtime`) sin WASI ni *imports* + *fuel metering* y `StoreLimits`
+- **Contexto**: Al ejecutar código de skills descargadas o generadas (D-15), exponer WASI completo o permitir *imports* hacia el sistema operativo ampliaría la superficie de ataque innecesariamente y complicaría el determinismo en compilación.
+- **Decisión tomada**: Compilar `wasmtime` (`51`) con features mínimos (`cranelift`, `runtime`, `std`), **prohibir todo *import* del host** (`module.imports().next().is_some()` devuelve `PolicyDenied`), exigir `consume_fuel(true)` (`max_fuel`) para abortar bucles infinitos, aplicar `StoreLimits` de memoria/instancias/tablas y ofrecer una ABI mínima dual (`memory`+`alloc`+`run(i32,i32)->i64` UTF-8 y fallback `run(i32)->i32`).
+- **Impacto arquitectónico**: Implementado en [`crates/corvus-skills/src/wasm_runner.rs`](../crates/corvus-skills/src/wasm_runner.rs) y testeado con módulos WAT reales (transformación UTF-8, `fuel` agotado en bucle infinito y límite de `memory.grow`).
+
+### D-21: Servidor MCP JSON-RPC 2.0 unificado (`corvus mcp stdio`) + BYOA sobre PTY y `bwrap`
+- **Contexto**: Los agentes CLI externos (Claude Code, Codex, Gemini CLI, OpenCode) requieren un terminal interactivo (PTY) para emitir salida limpia y acceder al contexto compartido sin romper el aislamiento del sandbox ni exponer la base de datos SQLite directamente.
+- **Decisión tomada**: Exponer un servidor MCP JSON-RPC 2.0 (`protocolVersion: "2024-11-05"`) dentro de `corvusd` servido por IPC y adaptado a clientes MCP estándar mediante `corvus mcp stdio` (trazas exclusivamente en `stderr`). Para ejecutar agentes BYOA, reutilizar `corvus_sandbox::build_bwrap_argv` con `validate_extra_ro_bind` (permite toolchains/binarios explícitos tipo `~/.local/bin` rechazando `.git`, `.ssh`, `.gnupg`, `.aws`, `/etc/shadow`, `/home/<user>` raíz) dentro de un PTY `portable-pty`, soltando `pair.slave` inmediatamente tras `spawn_command` para evitar bloqueos de `EOF`.
+- **Impacto arquitectónico**: [`crates/corvus-sandbox/src/linux.rs`](../crates/corvus-sandbox/src/linux.rs) expone `build_bwrap_argv`; [`crates/corvus-orchestrator/src/{byoa.rs,mcp.rs}`](../crates/corvus-orchestrator/src/mcp.rs) y [`crates/corvus-cli/src/main.rs`](../crates/corvus-cli/src/main.rs) conectan ambos flujos bajo `corvusd`.
+
+### D-22: Fan-Out híbrido (worktrees secuenciales + agentes paralelos) + DAG TOML + Diff Annotations
+- **Contexto**: Al lanzar múltiples worktrees en paralelo desde `tokio::task::JoinSet`, comandos simultáneos `git worktree add`/`remove` compiten por ficheros `.lock` dentro del `.git` padre. Asimismo, se necesitaban flujos reproducibles encadenados y revisión de código en lote.
+- **Decisión tomada**: En `FanOutRunner`, crear y limpiar los Git worktrees de manera secuencial sobre el `.git` padre, manteniendo la ejecución paralela de los agentes, verificación en sandbox y cálculo de `diff` dentro del `JoinSet`. Modelar pipelines reproducibles en TOML validados por `petgraph::algo::toposort` (con shadow checkpoints por paso e interpolación `{{prev.<step_id>.output}}`) y persistir anotaciones en línea (`diff_annotations`) en SQLite para enviar revisiones agrupadas.
+- **Impacto arquitectónico**: Implementado en [`crates/corvus-orchestrator/src/{fanout.rs,dag.rs,annotations.rs}`](../crates/corvus-orchestrator/src/lib.rs) y [`crates/corvus-daemon/src/storage.rs`](../crates/corvus-daemon/src/storage.rs).
+
+---
+
+- **Hito 3 / v0.3 (Flota, Skills Zero-Trust WASM y BYOA/MCP):** Completado y verificado el 2026-11-22:
+  - Workspace ampliado a 10 crates con [`crates/corvus-skills/`](../crates/corvus-skills/Cargo.toml) y [`crates/corvus-orchestrator/`](../crates/corvus-orchestrator/Cargo.toml).
+  - `cargo fmt --all --check`: OK (`0` diferencias).
+  - `cargo clippy --workspace --all-targets -- -D warnings`: OK (`0` advertencias).
+  - `cargo test --workspace`: **123/123 tests aprobados** (`corvus-core`: 6, `corvus-git`: 7, `corvus-sandbox`: 14, `corvus-llm`: 12, `corvus-graph`: 11, `corvus-system1`: 8, `corvus-skills`: 9, `corvus-orchestrator`: 9, `corvus-daemon`: 17, `corvus-cli`: 30).
+  - `cargo build --workspace`: OK.
+  - Smoke test E2E real con `set -euo pipefail` sobre `corvusd` + `corvus` + `bwrap` + `wasmtime` + `gemma4:e4b-it-qat`: rechazo de skill con prompt injection/Unicode oculto (`UNICODE_HIDDEN_BIDI` U+200B + `PROMPT_INJECTION`, riesgo `100`), ciclo completo de skill WASM real `double-num` (`install` -> `inbox approve` -> `System-One v1` -> `Active` -> `skill run --input 21` = `42`, `fuel=4`, `6 ms`), auto-generación `skill draft` desde grafo en cuarentena, servidor `corvus mcp stdio` (`initialize`, notificación silenciosa `notifications/initialized`, `tools/list` 6 tools, `tools/call` de skills y memoria), `byoa run` sobre PTY+`bwrap` (`BYOA_PTY_OK`, `exit=0`), pipeline `dag run` con interpolación `from=step1_ok` y shadow checkpoints `0002-dag-s1`/`0003-dag-s2`, `diff annotate`/`annotations`/`review` marcando `[RESUELTA]` la anotación, y `fanout run` paralelo con `gemma4:e4b-it-qat` (2 candidatos `OK`, `417 tok`, `--verify /bin/sh --verify-arg -c --verify-arg "test -f README.md"` con `verify=0`, `score=2000`, ganador `c1` y `--cleanup` limpiando los worktrees temporales).

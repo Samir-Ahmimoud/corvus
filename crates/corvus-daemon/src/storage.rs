@@ -8,7 +8,8 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use corvus_core::{
     AgentEvent, AgentEventEnvelope, CapabilityProfile, ChatMessage, ChatRole, CheckpointId,
-    CheckpointInfo, CorvusError, NetworkPolicy, Result, SessionId, SessionStatus, SessionSummary,
+    CheckpointInfo, CorvusError, DiffAnnotation, NetworkPolicy, Result, SessionId, SessionStatus,
+    SessionSummary,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
@@ -104,7 +105,19 @@ impl EventStore {
                  message_json TEXT NOT NULL
              );
              CREATE INDEX IF NOT EXISTS idx_messages_session_seq
-                 ON messages(session_id, seq);",
+                 ON messages(session_id, seq);
+
+             CREATE TABLE IF NOT EXISTS diff_annotations (
+                 id TEXT PRIMARY KEY,
+                 session_id TEXT NOT NULL,
+                 file_path TEXT NOT NULL,
+                 line INTEGER NOT NULL,
+                 comment TEXT NOT NULL,
+                 resolved INTEGER NOT NULL DEFAULT 0,
+                 created_at TEXT NOT NULL
+             );
+             CREATE INDEX IF NOT EXISTS idx_diff_annotations_session_resolved
+                 ON diff_annotations(session_id, resolved, created_at);",
         )
         .map_err(|e| CorvusError::Storage(format!("Error inicializando esquema SQLite: {e}")))?;
 
@@ -617,6 +630,156 @@ impl EventStore {
                 .collect()
         })
     }
+
+    /// Inserta una anotación humana asociada al diff de una sesión.
+    pub fn insert_diff_annotation(&self, ann: &DiffAnnotation) -> Result<()> {
+        let sid_str = ann.session_id.to_string();
+        let line = i64::from(ann.line);
+        let resolved = i64::from(ann.resolved);
+        let created_at = ann.created_at.to_rfc3339();
+
+        self.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO diff_annotations (
+                     id, session_id, file_path, line, comment, resolved, created_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    ann.id,
+                    sid_str,
+                    ann.file_path,
+                    line,
+                    ann.comment,
+                    resolved,
+                    created_at,
+                ],
+            )
+            .map_err(|e| {
+                CorvusError::Storage(format!(
+                    "Error insertando anotación de diff '{}': {e}",
+                    ann.id
+                ))
+            })?;
+            Ok(())
+        })
+    }
+
+    /// Lista las anotaciones de diff de una sesión (todas o solo las pendientes si `unresolved_only`).
+    pub fn list_diff_annotations(
+        &self,
+        session_id: SessionId,
+        unresolved_only: bool,
+    ) -> Result<Vec<DiffAnnotation>> {
+        let sid_str = session_id.to_string();
+        self.with_conn(|conn| {
+            let mut sql = String::from(
+                "SELECT id, session_id, file_path, line, comment, resolved, created_at
+                 FROM diff_annotations
+                 WHERE session_id = ?1",
+            );
+            if unresolved_only {
+                sql.push_str(" AND resolved = 0");
+            }
+            sql.push_str(" ORDER BY created_at ASC, id ASC");
+
+            let mut stmt = conn.prepare(&sql).map_err(|e| {
+                CorvusError::Storage(format!("Error preparando list_diff_annotations: {e}"))
+            })?;
+
+            let mapped = stmt
+                .query_map(params![sid_str], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, i64>(3)?,
+                        row.get::<_, String>(4)?,
+                        row.get::<_, i64>(5)?,
+                        row.get::<_, String>(6)?,
+                    ))
+                })
+                .map_err(|e| {
+                    CorvusError::Storage(format!("Error consultando diff_annotations: {e}"))
+                })?;
+
+            let raw = mapped
+                .collect::<std::result::Result<Vec<_>, _>>()
+                .map_err(|e| {
+                    CorvusError::Storage(format!("Error leyendo fila de diff_annotations: {e}"))
+                })?;
+
+            raw.into_iter()
+                .map(
+                    |(id, sid, file_path, line_i64, comment, resolved_i64, created_at_str)| {
+                        let parsed_sid = SessionId::from_str(&sid).map_err(|e| {
+                            CorvusError::Storage(format!(
+                                "SessionId inválido en diff_annotations '{sid}': {e}"
+                            ))
+                        })?;
+                        let line = u32::try_from(line_i64).map_err(|e| {
+                            CorvusError::Storage(format!(
+                                "Número de línea inválido en diff_annotations '{line_i64}': {e}"
+                            ))
+                        })?;
+                        let created_at = parse_rfc3339(&created_at_str)?;
+
+                        Ok(DiffAnnotation {
+                            id,
+                            session_id: parsed_sid,
+                            file_path,
+                            line,
+                            comment,
+                            resolved: resolved_i64 != 0,
+                            created_at,
+                        })
+                    },
+                )
+                .collect()
+        })
+    }
+
+    /// Marca como resueltas las anotaciones indicadas en `ids` pertenecientes a `session_id`.
+    pub fn mark_diff_annotations_resolved(
+        &self,
+        session_id: SessionId,
+        ids: &[String],
+    ) -> Result<usize> {
+        if ids.is_empty() {
+            return Ok(0);
+        }
+
+        let sid_str = session_id.to_string();
+        self.with_conn(|conn| {
+            let tx = conn.transaction().map_err(|e| {
+                CorvusError::Storage(format!(
+                    "Error iniciando transacción de diff_annotations: {e}"
+                ))
+            })?;
+
+            let mut resolved_count = 0usize;
+            for id in ids {
+                let changed = tx
+                    .execute(
+                        "UPDATE diff_annotations
+                         SET resolved = 1
+                         WHERE session_id = ?1 AND id = ?2 AND resolved = 0",
+                        params![sid_str, id],
+                    )
+                    .map_err(|e| {
+                        CorvusError::Storage(format!(
+                            "Error marcando anotación '{id}' como resuelta: {e}"
+                        ))
+                    })?;
+                resolved_count += changed;
+            }
+
+            tx.commit().map_err(|e| {
+                CorvusError::Storage(format!(
+                    "Error confirmando actualización de diff_annotations: {e}"
+                ))
+            })?;
+            Ok(resolved_count)
+        })
+    }
 }
 
 struct RawSessionRow {
@@ -855,5 +1018,62 @@ mod tests {
         assert_eq!(msgs[1].content, "Buenos días");
         assert_eq!(msgs[2].content, "Crea foo.rs");
         assert_eq!(msgs[3].content, "Hecho");
+    }
+
+    #[test]
+    fn diff_annotations_insert_list_and_resolve_roundtrip() {
+        let store = EventStore::open_in_memory().unwrap();
+        let sid_a = SessionId::new();
+        let sid_b = SessionId::new();
+        let now = Utc::now();
+
+        let ann1 = DiffAnnotation {
+            id: "ann-1".to_string(),
+            session_id: sid_a,
+            file_path: "src/lib.rs".to_string(),
+            line: 12,
+            comment: "Validar entrada".to_string(),
+            resolved: false,
+            created_at: now,
+        };
+        let ann2 = DiffAnnotation {
+            id: "ann-2".to_string(),
+            session_id: sid_a,
+            file_path: "src/main.rs".to_string(),
+            line: 4,
+            comment: "Añadir docstring".to_string(),
+            resolved: false,
+            created_at: now + ChronoDuration::seconds(1),
+        };
+        let ann_other = DiffAnnotation {
+            id: "ann-other".to_string(),
+            session_id: sid_b,
+            file_path: "README.md".to_string(),
+            line: 1,
+            comment: "Otra sesión".to_string(),
+            resolved: false,
+            created_at: now,
+        };
+
+        store.insert_diff_annotation(&ann1).unwrap();
+        store.insert_diff_annotation(&ann2).unwrap();
+        store.insert_diff_annotation(&ann_other).unwrap();
+
+        let pending = store.list_diff_annotations(sid_a, true).unwrap();
+        assert_eq!(pending, vec![ann1.clone(), ann2.clone()]);
+
+        let updated = store
+            .mark_diff_annotations_resolved(sid_a, &["ann-1".to_string(), "ann-other".to_string()])
+            .unwrap();
+        assert_eq!(updated, 1);
+
+        let still_pending = store.list_diff_annotations(sid_a, true).unwrap();
+        assert_eq!(still_pending, vec![ann2]);
+
+        let all_a = store.list_diff_annotations(sid_a, false).unwrap();
+        assert_eq!(all_a.len(), 2);
+        assert!(all_a[0].resolved);
+        assert!(!all_a[1].resolved);
+        assert_eq!(store.list_diff_annotations(sid_b, true).unwrap().len(), 1);
     }
 }

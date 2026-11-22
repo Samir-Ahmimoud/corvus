@@ -7,17 +7,19 @@ mod tui;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::str::FromStr;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use corvus_core::{
-    AgentEvent, CapabilityProfile, CheckpointId, FileChangeStatus, GraphView, InboxProposalStatus,
-    MemoryLayer, MemoryScope, NetworkPolicy, SessionId, SystemOneMetrics, default_socket_path,
+    AgentEvent, ByoaPreset, CapabilityProfile, CheckpointId, FanOutCandidateSpec, FanOutSpec,
+    FileChangeStatus, GraphView, InboxProposalStatus, MemoryLayer, MemoryScope, NetworkPolicy,
+    SessionId, SkillRecord, SkillStatus, SystemOneMetrics, default_socket_path,
 };
 use tracing_subscriber::EnvFilter;
 
-use crate::client::{IpcClient, MemoryAddInput};
+use crate::client::{IpcClient, MemoryAddInput, SkillInstallOutcome};
 
 const DEFAULT_MODEL: &str = "gemma4:e4b-it-qat";
 const DEFAULT_OLLAMA_URL: &str = "http://127.0.0.1:11434";
@@ -91,6 +93,42 @@ enum Commands {
         command: System1Command,
     },
 
+    /// Gestiona skills Zero-Trust (cuarentena, auditoría, aprobación y ejecución aislada).
+    Skill {
+        #[command(subcommand)]
+        command: SkillCommand,
+    },
+
+    /// Ejecuta y diagnostica adaptadores externos BYOA (*Bring Your Own Agent*) sobre PTY + `bwrap`.
+    Byoa {
+        #[command(subcommand)]
+        command: ByoaCommand,
+    },
+
+    /// Ejecuta carreras paralelas Fan-Out ("Best-of-N") sobre múltiples worktrees aislados.
+    Fanout {
+        #[command(subcommand)]
+        command: FanoutCommand,
+    },
+
+    /// Ejecuta pipelines DAG declarativos en TOML sobre una sesión aislada.
+    Dag {
+        #[command(subcommand)]
+        command: DagCommand,
+    },
+
+    /// Anota líneas del diff de una sesión y solicita revisión automática al agente.
+    Diff {
+        #[command(subcommand)]
+        command: DiffCommand,
+    },
+
+    /// Puente JSON-RPC 2.0 MCP (*Model Context Protocol*) sobre stdio hacia `corvusd`.
+    Mcp {
+        #[command(subcommand)]
+        command: McpCommand,
+    },
+
     /// Inicia la interfaz interactiva en terminal (TUI).
     Tui {
         /// Modelo LLM por defecto al crear sesiones nuevas desde la TUI.
@@ -109,6 +147,9 @@ enum DaemonCommand {
         /// Ruta personalizada a la bóveda Markdown Obsidian de `corvusd`.
         #[arg(long, value_name = "PATH")]
         vault: Option<PathBuf>,
+        /// Ruta personalizada del repositorio de skills Zero-Trust de `corvusd`.
+        #[arg(long, value_name = "PATH")]
+        skills_dir: Option<PathBuf>,
     },
     /// Consulta el estado de salud de `corvusd`.
     Status,
@@ -312,6 +353,183 @@ enum System1Command {
     Train,
 }
 
+#[derive(Debug, Subcommand)]
+enum SkillCommand {
+    /// Lista las skills registradas (opcionalmente filtradas por estado).
+    List {
+        /// Filtra por estado (`quarantined`, `active`, `rejected`, `superseded`).
+        #[arg(long, value_name = "STATUS")]
+        status: Option<SkillStatus>,
+    },
+    /// Instala una skill local en cuarentena desde un directorio con `skill.toml`.
+    Install {
+        /// Directorio fuente que contiene `skill.toml` y `SKILL.md`.
+        source_dir: PathBuf,
+    },
+    /// Descarga una skill remota verificando SHA-256 y lista blanca de hosts.
+    Download {
+        /// URL HTTPS de descarga del paquete de skill.
+        #[arg(long, value_name = "URL")]
+        url: String,
+        /// Huella SHA-256 esperada en hexadecimal.
+        #[arg(long, value_name = "SHA256")]
+        sha256: String,
+        /// Host permitido para la descarga (puede repetirse).
+        #[arg(long = "allow-host", value_name = "HOST")]
+        allow_hosts: Vec<String>,
+    },
+    /// Ejecuta la auditoría estática anti-prompt-injection sobre una skill.
+    Audit {
+        /// Nombre lógico de la skill.
+        name: String,
+    },
+    /// Aprueba una skill en cuarentena pasándola a estado `active`.
+    Approve {
+        /// Nombre lógico de la skill a aprobar.
+        name: String,
+        /// Nota opcional de auditoría.
+        #[arg(long, value_name = "NOTE")]
+        note: Option<String>,
+    },
+    /// Rechaza una skill en cuarentena marcándola como `rejected`.
+    Reject {
+        /// Nombre lógico de la skill a rechazar.
+        name: String,
+        /// Nota opcional de auditoría.
+        #[arg(long, value_name = "NOTE")]
+        note: Option<String>,
+    },
+    /// Ejecuta una skill activa dentro de su sandbox (`wasmtime`, `bwrap` o `prompt_only`).
+    Run {
+        /// Nombre lógico de la skill activa.
+        name: String,
+        /// Entrada JSON o texto entregada a la skill.
+        #[arg(long, default_value = "", value_name = "INPUT")]
+        input: String,
+        /// Sesión opcional cuyo worktree se expone en solo lectura/aislado.
+        #[arg(long, value_name = "SESSION_ID")]
+        session: Option<SessionId>,
+    },
+    /// Redacta un borrador de skill en cuarentena a partir del Context Graph del proyecto.
+    Draft {
+        /// Ruta del repositorio Git base.
+        #[arg(long, value_name = "PATH")]
+        repo: PathBuf,
+        /// Nombre de la skill a generar.
+        #[arg(long, value_name = "NAME")]
+        name: String,
+        /// Consulta al grafo para extraer conocimiento procedimental.
+        #[arg(long, value_name = "QUERY")]
+        query: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum ByoaCommand {
+    /// Lista los adaptadores BYOA soportados y comprueba su disponibilidad local.
+    Presets,
+    /// Ejecuta un adaptador BYOA dentro de un PTY aislado sobre el worktree de una sesión.
+    Run {
+        /// Identificador UUID de la sesión.
+        session_id: SessionId,
+        /// Preset BYOA (`claude`, `codex`, `gemini`, `opencode` o `custom`).
+        #[arg(long, default_value = "claude", value_name = "PRESET")]
+        preset: String,
+        /// Binario personalizado requerido cuando `--preset custom`.
+        #[arg(long, value_name = "BIN")]
+        binary: Option<String>,
+        /// Argumentos extra para `--preset custom` (puede repetirse).
+        #[arg(long = "arg", value_name = "ARG", allow_hyphen_values = true)]
+        args: Vec<String>,
+        /// Límite de tiempo en segundos para la ejecución PTY.
+        #[arg(long, value_name = "SECS")]
+        timeout: Option<u64>,
+        /// Prompt enviado al agente BYOA.
+        prompt: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum FanoutCommand {
+    /// Ejecuta N candidatos en paralelo sobre worktrees aislados y selecciona al ganador.
+    Run {
+        /// Ruta del repositorio Git base.
+        #[arg(long, value_name = "PATH")]
+        repo: PathBuf,
+        /// Prompt común enviado a todos los candidatos.
+        #[arg(long, value_name = "PROMPT")]
+        prompt: String,
+        /// Candidato en formato `LABEL=MODEL[@PROFILE]` (o `LABEL:MODEL[@PROFILE]`).
+        #[arg(
+            long = "candidate",
+            required = true,
+            value_name = "LABEL=MODEL[@PROFILE]"
+        )]
+        candidates: Vec<String>,
+        /// Hosts permitidos en el sandbox (si se omite, se aplica `DENY_ALL`).
+        #[arg(long = "allow-host", value_name = "HOST")]
+        allow_hosts: Vec<String>,
+        /// Comando y argumentos de verificación automática tras cada candidato.
+        #[arg(long = "verify", value_name = "ARG", num_args = 1..)]
+        verify: Vec<String>,
+        /// Argumento adicional para `--verify` que permite valores con guion (p. ej. `-c`).
+        #[arg(long = "verify-arg", value_name = "ARG", allow_hyphen_values = true)]
+        verify_args: Vec<String>,
+        /// Elimina automáticamente los worktrees temporales al finalizar la carrera.
+        #[arg(long)]
+        cleanup: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum DagCommand {
+    /// Ejecuta un pipeline DAG declarativo desde un archivo TOML sobre una sesión.
+    Run {
+        /// Identificador UUID de la sesión.
+        session_id: SessionId,
+        /// Ruta al archivo TOML que define el pipeline DAG.
+        #[arg(long, value_name = "PATH")]
+        file: PathBuf,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum DiffCommand {
+    /// Añade una anotación en línea sobre un archivo y línea del diff de una sesión.
+    Annotate {
+        /// Identificador UUID de la sesión.
+        session_id: SessionId,
+        /// Ruta relativa del archivo anotado.
+        #[arg(long, value_name = "FILE")]
+        file: String,
+        /// Número de línea en el archivo.
+        #[arg(long, value_name = "LINE")]
+        line: u32,
+        /// Comentario o instrucción de corrección.
+        #[arg(long, value_name = "COMMENT")]
+        comment: String,
+    },
+    /// Lista las anotaciones del diff de una sesión (por defecto solo las pendientes).
+    Annotations {
+        /// Identificador UUID de la sesión.
+        session_id: SessionId,
+        /// Incluye también anotaciones ya resueltas.
+        #[arg(long)]
+        all: bool,
+    },
+    /// Envía las anotaciones pendientes al agente para aplicar las correcciones en el worktree.
+    Review {
+        /// Identificador UUID de la sesión.
+        session_id: SessionId,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum McpCommand {
+    /// Inicia el servidor puente MCP JSON-RPC 2.0 sobre stdin/stdout hacia `corvusd`.
+    Stdio,
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
@@ -350,6 +568,12 @@ async fn run_cli(cli: Cli) -> Result<()> {
         Commands::Memory { command } => handle_memory_command(command, &client).await,
         Commands::Inbox { command } => handle_inbox_command(command, &client).await,
         Commands::System1 { command } => handle_system1_command(command, &client).await,
+        Commands::Skill { command } => handle_skill_command(command, &client).await,
+        Commands::Byoa { command } => handle_byoa_command(command, &client).await,
+        Commands::Fanout { command } => handle_fanout_command(command, &client).await,
+        Commands::Dag { command } => handle_dag_command(command, &client).await,
+        Commands::Diff { command } => handle_diff_command(command, &client).await,
+        Commands::Mcp { command } => handle_mcp_command(command, &client).await,
         Commands::Tui { model } => tui::run_tui(client, model).await,
     }
 }
@@ -361,7 +585,11 @@ async fn handle_daemon_command(
     explicit_ollama_url: Option<&str>,
 ) -> Result<()> {
     match command {
-        DaemonCommand::Start { db, vault } => {
+        DaemonCommand::Start {
+            db,
+            vault,
+            skills_dir,
+        } => {
             if matches!(
                 tokio::time::timeout(Duration::from_millis(250), client.ping()).await,
                 Ok(Ok(()))
@@ -383,6 +611,9 @@ async fn handle_daemon_command(
             }
             if let Some(vault_path) = vault {
                 cmd.arg("--vault").arg(vault_path);
+            }
+            if let Some(skills_path) = skills_dir {
+                cmd.arg("--skills-dir").arg(skills_path);
             }
             if let Some(url) = explicit_ollama_url {
                 cmd.arg("--ollama-url").arg(url);
@@ -462,11 +693,7 @@ async fn handle_session_command(command: SessionCommand, client: &IpcClient) -> 
             profile,
             allow_hosts,
         } => {
-            let network_policy = if allow_hosts.is_empty() {
-                NetworkPolicy::DenyAll
-            } else {
-                NetworkPolicy::Allowlist(allow_hosts)
-            };
+            let network_policy = network_policy_from_hosts(allow_hosts);
             let summary = client
                 .create_session(repo, branch, model, profile, network_policy)
                 .await?;
@@ -809,6 +1036,441 @@ async fn handle_system1_command(command: System1Command, client: &IpcClient) -> 
     }
 }
 
+async fn handle_skill_command(command: SkillCommand, client: &IpcClient) -> Result<()> {
+    match command {
+        SkillCommand::List { status } => {
+            let skills = client.skill_list(status).await?;
+            if skills.is_empty() {
+                println!("No hay skills registradas.");
+                return Ok(());
+            }
+            for skill in &skills {
+                print_skill_record(skill);
+            }
+            Ok(())
+        }
+        SkillCommand::Install { source_dir } => {
+            let outcome = client.skill_install_local(source_dir).await?;
+            print_skill_install_outcome("Skill local instalada en cuarentena", &outcome);
+            Ok(())
+        }
+        SkillCommand::Download {
+            url,
+            sha256,
+            allow_hosts,
+        } => {
+            let outcome = client.skill_download(url, sha256, allow_hosts).await?;
+            print_skill_install_outcome("Skill descargada en cuarentena", &outcome);
+            Ok(())
+        }
+        SkillCommand::Audit { name } => {
+            let skill = client.skill_audit(name).await?;
+            print_skill_record(&skill);
+            if skill.scan_report.findings.is_empty() {
+                println!("  Hallazgos: ninguno.");
+            } else {
+                println!("  Hallazgos ({}):", skill.scan_report.findings.len());
+                for finding in &skill.scan_report.findings {
+                    println!(
+                        "    - [{}] {}: {}",
+                        finding.severity, finding.code, finding.message
+                    );
+                }
+            }
+            Ok(())
+        }
+        SkillCommand::Approve { name, note } => handle_skill_decide(client, name, true, note).await,
+        SkillCommand::Reject { name, note } => handle_skill_decide(client, name, false, note).await,
+        SkillCommand::Run {
+            name,
+            input,
+            session,
+        } => {
+            let out = client.skill_run(name, input, session).await?;
+            if !out.output.is_empty() {
+                println!("{}", out.output);
+            }
+            let fuel_info = out
+                .fuel_consumed
+                .map(|f| format!(", fuel={f}"))
+                .unwrap_or_default();
+            println!(
+                "--- Skill `{}` ({}, exit={}, {} ms{fuel_info}) ---",
+                out.skill_name, out.mode, out.exit_code, out.duration_ms
+            );
+            Ok(())
+        }
+        SkillCommand::Draft { repo, name, query } => {
+            let outcome = client.skill_draft(repo, name, query).await?;
+            print_skill_install_outcome("Borrador de skill generado en cuarentena", &outcome);
+            Ok(())
+        }
+    }
+}
+
+async fn handle_skill_decide(
+    client: &IpcClient,
+    name: String,
+    approve: bool,
+    note: Option<String>,
+) -> Result<()> {
+    let outcome = client.skill_decide(name, approve, note).await?;
+    println!(
+        "Skill `{}` marcada como {}.",
+        outcome.skill.manifest.name, outcome.skill.status
+    );
+    if let Some(metrics) = &outcome.system1_metrics {
+        print_system1_metrics(metrics);
+    }
+    Ok(())
+}
+
+fn print_skill_install_outcome(heading: &str, outcome: &SkillInstallOutcome) {
+    println!("{heading}:");
+    print_skill_record(&outcome.skill);
+    if let Some(prop_id) = &outcome.proposal_id {
+        println!("  Propuesta Inbox asociada: {prop_id}");
+    }
+}
+
+fn print_skill_record(skill: &SkillRecord) {
+    let short_sha: String = skill.sha256.chars().take(12).collect();
+    println!(
+        "[{}] {} v{} | modo={} | veredicto={} (riesgo {}) | sha256={}...",
+        skill.status.to_string().to_uppercase(),
+        skill.manifest.name,
+        skill.manifest.version,
+        skill.manifest.execution_mode,
+        skill.scan_report.verdict,
+        skill.scan_report.risk_score,
+        short_sha
+    );
+    println!("  Descripción: {}", skill.manifest.description);
+    println!("  Directorio:  {}", skill.install_dir.display());
+}
+
+async fn handle_byoa_command(command: ByoaCommand, client: &IpcClient) -> Result<()> {
+    match command {
+        ByoaCommand::Presets => {
+            let presets = client.byoa_presets().await?;
+            if presets.is_empty() {
+                println!("No hay presets BYOA configurados.");
+                return Ok(());
+            }
+            for preset in presets {
+                let status = if preset.available_on_host {
+                    "DISPONIBLE"
+                } else {
+                    "NO DETECTADO"
+                };
+                println!(
+                    "[{status}] {} ({}) | bin={} | {}",
+                    preset.id, preset.display_name, preset.binary, preset.description
+                );
+            }
+            Ok(())
+        }
+        ByoaCommand::Run {
+            session_id,
+            preset,
+            binary,
+            args,
+            timeout,
+            prompt,
+        } => {
+            let resolved_preset = resolve_byoa_preset(&preset, binary, args)?;
+            let result = client
+                .byoa_run(session_id, resolved_preset, prompt, timeout)
+                .await?;
+            if !result.output.is_empty() {
+                println!("{}", result.output);
+                println!();
+            }
+            println!(
+                "--- BYOA `{}` (sesión {}, exit={}, {} ms, timeout={}, diff +{} -{}) ---",
+                result.preset,
+                result.session_id,
+                result.exit_code,
+                result.duration_ms,
+                bool_si_no(result.timed_out),
+                result.diff.total_additions,
+                result.diff.total_deletions
+            );
+            Ok(())
+        }
+    }
+}
+
+fn resolve_byoa_preset(
+    preset: &str,
+    binary: Option<String>,
+    args: Vec<String>,
+) -> Result<ByoaPreset> {
+    if preset.trim().eq_ignore_ascii_case("custom") {
+        let Some(binary) = binary
+            .map(|b| b.trim().to_string())
+            .filter(|b| !b.is_empty())
+        else {
+            bail!("El preset `custom` requiere especificar `--binary <BIN>`.");
+        };
+        return Ok(ByoaPreset::Custom {
+            binary,
+            extra_args: args,
+        });
+    }
+    if binary.is_some() || !args.is_empty() {
+        bail!("Las opciones `--binary` y `--arg` solo pueden usarse con `--preset custom`.");
+    }
+    ByoaPreset::from_str(preset).map_err(Into::into)
+}
+
+async fn handle_fanout_command(command: FanoutCommand, client: &IpcClient) -> Result<()> {
+    match command {
+        FanoutCommand::Run {
+            repo,
+            prompt,
+            candidates,
+            allow_hosts,
+            mut verify,
+            verify_args,
+            cleanup,
+        } => {
+            if verify.is_empty() && !verify_args.is_empty() {
+                bail!("`--verify-arg` requiere especificar primero `--verify <COMANDO>`.");
+            }
+            verify.extend(verify_args);
+            let parsed_candidates = candidates
+                .iter()
+                .map(|raw| parse_fanout_candidate(raw))
+                .collect::<Result<Vec<_>>>()?;
+            let spec = FanOutSpec {
+                repo_path: repo,
+                prompt,
+                candidates: parsed_candidates,
+                network_policy: network_policy_from_hosts(allow_hosts),
+                verify_command: (!verify.is_empty()).then_some(verify),
+                cleanup_worktrees: cleanup,
+            };
+            let report = client.fanout_run(spec).await?;
+            println!(
+                "Fan-Out {} completado en {} ms | Ganador: {}",
+                report.run_id,
+                report.total_duration_ms,
+                report.winner_label.as_deref().unwrap_or("ninguno")
+            );
+            for cand in &report.candidates {
+                let status = if cand.success { "OK" } else { "FALLO" };
+                let verify_str = cand
+                    .verify_exit_code
+                    .map(|code| format!(", verify={code}"))
+                    .unwrap_or_default();
+                println!(
+                    "  [{status}] {} | backend={} | score={} | sesión={} | rama={} | {} ms | {} tok | diff +{} -{}{verify_str}",
+                    cand.label,
+                    cand.backend,
+                    cand.score,
+                    cand.session_id,
+                    cand.branch_name,
+                    cand.duration_ms,
+                    cand.total_tokens,
+                    cand.diff.total_additions,
+                    cand.diff.total_deletions
+                );
+                if let Some(err) = &cand.error {
+                    println!("    Error: {err}");
+                } else if !cand.final_response.trim().is_empty() {
+                    println!("    Respuesta: {}", cand.final_response.trim());
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
+fn parse_fanout_candidate(raw: &str) -> Result<FanOutCandidateSpec> {
+    let trimmed = raw.trim();
+    let (label_raw, rest_raw) = if let Some((label, rest)) = trimmed.split_once('=') {
+        (label, rest)
+    } else if let Some((label, rest)) = trimmed.split_once(':') {
+        (label, rest)
+    } else {
+        bail!("Candidato inválido '{raw}'. Usa `LABEL=MODEL[@PROFILE]` o `LABEL:MODEL[@PROFILE]`.");
+    };
+
+    let label = label_raw.trim();
+    if label.is_empty() {
+        bail!("La etiqueta del candidato '{raw}' no puede estar vacía.");
+    }
+
+    let (model_raw, profile) = if let Some((model_part, profile_part)) = rest_raw.rsplit_once('@') {
+        let profile_trimmed = profile_part.trim();
+        if profile_trimmed.is_empty() {
+            bail!("Perfil vacío tras `@` en candidato '{raw}'.");
+        }
+        (model_part, CapabilityProfile::from_str(profile_trimmed)?)
+    } else {
+        (rest_raw, CapabilityProfile::default())
+    };
+
+    let model = model_raw.trim();
+    if model.is_empty() {
+        bail!("El modelo del candidato '{raw}' no puede estar vacío.");
+    }
+
+    Ok(FanOutCandidateSpec {
+        label: label.to_string(),
+        model: model.to_string(),
+        profile,
+        byoa_preset: None,
+    })
+}
+
+fn network_policy_from_hosts(allow_hosts: Vec<String>) -> NetworkPolicy {
+    if allow_hosts.is_empty() {
+        NetworkPolicy::DenyAll
+    } else {
+        NetworkPolicy::Allowlist(allow_hosts)
+    }
+}
+
+async fn handle_dag_command(command: DagCommand, client: &IpcClient) -> Result<()> {
+    match command {
+        DagCommand::Run { session_id, file } => {
+            let pipeline_toml = std::fs::read_to_string(&file).with_context(|| {
+                format!("No se pudo leer el archivo DAG TOML {}", file.display())
+            })?;
+            let report = client.dag_run(session_id, pipeline_toml).await?;
+            let state_label = if report.succeeded { "OK" } else { "FALLO" };
+            println!(
+                "Pipeline `{}` [{state_label}] (run {}, sesión {}, {} ms)",
+                report.pipeline_name, report.run_id, report.session_id, report.total_duration_ms
+            );
+            if !report.execution_order.is_empty() {
+                println!("  Orden: {}", report.execution_order.join(" -> "));
+            }
+            for step in &report.steps {
+                let cp = step
+                    .checkpoint_id
+                    .as_ref()
+                    .map(|c| format!(", cp={c}"))
+                    .unwrap_or_default();
+                let code = step
+                    .exit_code
+                    .map(|c| format!(", exit={c}"))
+                    .unwrap_or_default();
+                println!(
+                    "  - [{}] {} ({}, {} ms{code}{cp})",
+                    step.status, step.step_id, step.kind, step.duration_ms
+                );
+                if let Some(err) = &step.error {
+                    println!("      Error: {err}");
+                } else if !step.output.trim().is_empty() {
+                    println!("      Salida: {}", step.output.trim());
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
+async fn handle_diff_command(command: DiffCommand, client: &IpcClient) -> Result<()> {
+    match command {
+        DiffCommand::Annotate {
+            session_id,
+            file,
+            line,
+            comment,
+        } => {
+            let ann = client
+                .diff_annotate(session_id, file, line, comment)
+                .await?;
+            println!(
+                "Anotación `{}` registrada en {}:{} — {}",
+                ann.id, ann.file_path, ann.line, ann.comment
+            );
+            Ok(())
+        }
+        DiffCommand::Annotations { session_id, all } => {
+            let annotations = client.diff_annotations(session_id, !all).await?;
+            if annotations.is_empty() {
+                println!("No hay anotaciones de diff para la sesión {session_id}.");
+                return Ok(());
+            }
+            for ann in annotations {
+                let state = if ann.resolved {
+                    "RESUELTA"
+                } else {
+                    "PENDIENTE"
+                };
+                println!(
+                    "[{state}] {} | {}:{} | {}",
+                    ann.id, ann.file_path, ann.line, ann.comment
+                );
+            }
+            Ok(())
+        }
+        DiffCommand::Review { session_id } => {
+            let outcome = client.diff_review_send(session_id).await?;
+            if !outcome.response.is_empty() {
+                println!("{}", outcome.response);
+                println!();
+            }
+            println!(
+                "--- Revisión de diff completada (sesión {}, {} anotaciones resueltas, diff +{} -{}) ---",
+                outcome.session_id,
+                outcome.annotations_resolved,
+                outcome.diff.total_additions,
+                outcome.diff.total_deletions
+            );
+            Ok(())
+        }
+    }
+}
+
+async fn handle_mcp_command(command: McpCommand, client: &IpcClient) -> Result<()> {
+    match command {
+        McpCommand::Stdio => {
+            run_mcp_stdio_bridge(client, tokio::io::stdin(), tokio::io::stdout()).await
+        }
+    }
+}
+
+async fn run_mcp_stdio_bridge<R, W>(client: &IpcClient, reader: R, mut writer: W) -> Result<()>
+where
+    R: tokio::io::AsyncRead + Unpin,
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let mut lines = BufReader::new(reader).lines();
+    while let Some(line) = lines
+        .next_line()
+        .await
+        .context("Error leyendo línea JSON-RPC MCP desde stdin")?
+    {
+        if line.trim().is_empty() {
+            continue;
+        }
+        if let Some(resp_line) = client.mcp_request(line).await? {
+            writer
+                .write_all(resp_line.as_bytes())
+                .await
+                .context("Error escribiendo respuesta MCP en stdout")?;
+            if !resp_line.ends_with('\n') {
+                writer
+                    .write_all(b"\n")
+                    .await
+                    .context("Error escribiendo salto de línea MCP en stdout")?;
+            }
+            writer
+                .flush()
+                .await
+                .context("Error haciendo flush de stdout MCP")?;
+        }
+    }
+    Ok(())
+}
+
 fn print_memory_node(node: &corvus_core::MemoryNodeSummary) {
     let scope = match node.scope {
         MemoryScope::Global => "global".to_string(),
@@ -991,6 +1653,42 @@ fn describe_event(event: &AgentEvent) -> String {
             labeled_examples,
             accuracy_pct,
         } => format!("SystemOneTrained examples={labeled_examples} accuracy={accuracy_pct}%"),
+        AgentEvent::SkillQuarantined {
+            name,
+            version,
+            risk_score,
+        } => format!("SkillQuarantined name={name} version={version} risk_score={risk_score}"),
+        AgentEvent::SkillStatusChanged { name, status } => {
+            format!("SkillStatusChanged name={name} status={status}")
+        }
+        AgentEvent::SkillExecuted {
+            name,
+            mode,
+            success,
+        } => format!("SkillExecuted name={name} mode={mode} success={success}"),
+        AgentEvent::ByoaExecuted {
+            preset,
+            exit_code,
+            duration_ms,
+        } => {
+            format!("ByoaExecuted preset={preset} exit_code={exit_code} duration_ms={duration_ms}")
+        }
+        AgentEvent::FanOutCompleted {
+            run_id,
+            candidates,
+            winner,
+        } => format!(
+            "FanOutCompleted run_id={run_id} candidates={candidates} winner={}",
+            winner.as_deref().unwrap_or("none")
+        ),
+        AgentEvent::DagStepFinished {
+            pipeline,
+            step_id,
+            status,
+        } => format!("DagStepFinished pipeline={pipeline} step={step_id} status={status}"),
+        AgentEvent::DiffAnnotated { file_path, line } => {
+            format!("DiffAnnotated {file_path}:{line}")
+        }
     }
 }
 
@@ -998,7 +1696,9 @@ fn describe_event(event: &AgentEvent) -> String {
 mod tests {
     use super::*;
     use crate::doctor::{CheckItem, DoctorReport, format_doctor_report};
-    use corvus_core::InboxProposalKind;
+    use corvus_core::{
+        DagStepStatus, InboxProposalKind, IpcPayload, IpcRequest, IpcResponse, SkillExecutionMode,
+    };
 
     #[test]
     fn cli_parses_global_flags_and_daemon_subcommands() {
@@ -1014,6 +1714,8 @@ mod tests {
             "/tmp/corvusd.db",
             "--vault",
             "/tmp/corvus-vault",
+            "--skills-dir",
+            "/tmp/corvus-skills",
         ])
         .unwrap();
 
@@ -1021,13 +1723,31 @@ mod tests {
         assert_eq!(cli.ollama_url.as_deref(), Some("http://127.0.0.1:11435"));
         match cli.command {
             Commands::Daemon {
-                command: DaemonCommand::Start { db, vault },
+                command:
+                    DaemonCommand::Start {
+                        db,
+                        vault,
+                        skills_dir,
+                    },
             } => {
                 assert_eq!(db, Some(PathBuf::from("/tmp/corvusd.db")));
                 assert_eq!(vault, Some(PathBuf::from("/tmp/corvus-vault")));
+                assert_eq!(skills_dir, Some(PathBuf::from("/tmp/corvus-skills")));
             }
             other => panic!("comando inesperado: {other:?}"),
         }
+
+        let default_start = Cli::try_parse_from(["corvus", "daemon", "start"]).unwrap();
+        assert!(matches!(
+            default_start.command,
+            Commands::Daemon {
+                command: DaemonCommand::Start {
+                    db: None,
+                    vault: None,
+                    skills_dir: None,
+                }
+            }
+        ));
     }
 
     #[test]
@@ -1504,5 +2224,546 @@ mod tests {
         assert!(trained.contains("SystemOneTrained"));
         assert!(trained.contains("examples=12"));
         assert!(trained.contains("accuracy=91%"));
+    }
+
+    #[test]
+    fn cli_parses_skill_subcommands() {
+        let sid = SessionId::new();
+        let sid_str = sid.to_string();
+
+        let list =
+            Cli::try_parse_from(["corvus", "skill", "list", "--status", "quarantined"]).unwrap();
+        assert!(matches!(
+            list.command,
+            Commands::Skill {
+                command: SkillCommand::List {
+                    status: Some(SkillStatus::Quarantined)
+                }
+            }
+        ));
+
+        let install =
+            Cli::try_parse_from(["corvus", "skill", "install", "/tmp/skills/audit"]).unwrap();
+        assert!(matches!(
+            install.command,
+            Commands::Skill {
+                command: SkillCommand::Install { source_dir }
+            } if source_dir == Path::new("/tmp/skills/audit")
+        ));
+
+        let download = Cli::try_parse_from([
+            "corvus",
+            "skill",
+            "download",
+            "--url",
+            "https://example.com/skill.tgz",
+            "--sha256",
+            "abc123",
+            "--allow-host",
+            "example.com",
+            "--allow-host",
+            "cdn.example.com",
+        ])
+        .unwrap();
+        match download.command {
+            Commands::Skill {
+                command:
+                    SkillCommand::Download {
+                        url,
+                        sha256,
+                        allow_hosts,
+                    },
+            } => {
+                assert_eq!(url, "https://example.com/skill.tgz");
+                assert_eq!(sha256, "abc123");
+                assert_eq!(allow_hosts, vec!["example.com", "cdn.example.com"]);
+            }
+            other => panic!("comando inesperado: {other:?}"),
+        }
+
+        let audit = Cli::try_parse_from(["corvus", "skill", "audit", "rust-audit"]).unwrap();
+        assert!(matches!(
+            audit.command,
+            Commands::Skill {
+                command: SkillCommand::Audit { name }
+            } if name == "rust-audit"
+        ));
+
+        let approve = Cli::try_parse_from([
+            "corvus",
+            "skill",
+            "approve",
+            "rust-audit",
+            "--note",
+            "segura",
+        ])
+        .unwrap();
+        assert!(matches!(
+            approve.command,
+            Commands::Skill {
+                command: SkillCommand::Approve { name, note: Some(n) }
+            } if name == "rust-audit" && n == "segura"
+        ));
+
+        let reject =
+            Cli::try_parse_from(["corvus", "skill", "reject", "bad-skill", "--note", "riesgo"])
+                .unwrap();
+        assert!(matches!(
+            reject.command,
+            Commands::Skill {
+                command: SkillCommand::Reject { name, note: Some(n) }
+            } if name == "bad-skill" && n == "riesgo"
+        ));
+
+        let run = Cli::try_parse_from([
+            "corvus",
+            "skill",
+            "run",
+            "rust-audit",
+            "--input",
+            "{\"target\":\"src\"}",
+            "--session",
+            &sid_str,
+        ])
+        .unwrap();
+        match run.command {
+            Commands::Skill {
+                command:
+                    SkillCommand::Run {
+                        name,
+                        input,
+                        session,
+                    },
+            } => {
+                assert_eq!(name, "rust-audit");
+                assert_eq!(input, "{\"target\":\"src\"}");
+                assert_eq!(session, Some(sid));
+            }
+            other => panic!("comando inesperado: {other:?}"),
+        }
+
+        let draft = Cli::try_parse_from([
+            "corvus",
+            "skill",
+            "draft",
+            "--repo",
+            "/tmp/repo",
+            "--name",
+            "clippy-fix",
+            "--query",
+            "errores clippy",
+        ])
+        .unwrap();
+        match draft.command {
+            Commands::Skill {
+                command: SkillCommand::Draft { repo, name, query },
+            } => {
+                assert_eq!(repo, PathBuf::from("/tmp/repo"));
+                assert_eq!(name, "clippy-fix");
+                assert_eq!(query, "errores clippy");
+            }
+            other => panic!("comando inesperado: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn cli_parses_byoa_subcommands_and_custom_preset_resolution() {
+        let sid = SessionId::new();
+        let sid_str = sid.to_string();
+
+        let presets = Cli::try_parse_from(["corvus", "byoa", "presets"]).unwrap();
+        assert!(matches!(
+            presets.command,
+            Commands::Byoa {
+                command: ByoaCommand::Presets
+            }
+        ));
+
+        let run_claude = Cli::try_parse_from([
+            "corvus",
+            "byoa",
+            "run",
+            &sid_str,
+            "--preset",
+            "codex",
+            "--timeout",
+            "90",
+            "añade tests",
+        ])
+        .unwrap();
+        match run_claude.command {
+            Commands::Byoa {
+                command:
+                    ByoaCommand::Run {
+                        session_id,
+                        preset,
+                        binary,
+                        args,
+                        timeout,
+                        prompt,
+                    },
+            } => {
+                assert_eq!(session_id, sid);
+                assert_eq!(preset, "codex");
+                assert_eq!(timeout, Some(90));
+                assert_eq!(prompt, "añade tests");
+                assert_eq!(
+                    resolve_byoa_preset(&preset, binary, args).unwrap(),
+                    ByoaPreset::Codex
+                );
+            }
+            other => panic!("comando inesperado: {other:?}"),
+        }
+
+        let run_custom = Cli::try_parse_from([
+            "corvus",
+            "byoa",
+            "run",
+            &sid_str,
+            "--preset",
+            "custom",
+            "--binary",
+            "/usr/local/bin/mi-agente",
+            "--arg",
+            "--headless",
+            "--arg",
+            "--json",
+            "revisa",
+        ])
+        .unwrap();
+        match run_custom.command {
+            Commands::Byoa {
+                command:
+                    ByoaCommand::Run {
+                        preset,
+                        binary,
+                        args,
+                        prompt,
+                        ..
+                    },
+            } => {
+                assert_eq!(prompt, "revisa");
+                assert_eq!(
+                    resolve_byoa_preset(&preset, binary, args).unwrap(),
+                    ByoaPreset::Custom {
+                        binary: "/usr/local/bin/mi-agente".to_string(),
+                        extra_args: vec!["--headless".to_string(), "--json".to_string()],
+                    }
+                );
+            }
+            other => panic!("comando inesperado: {other:?}"),
+        }
+
+        assert!(resolve_byoa_preset("custom", None, vec![]).is_err());
+        assert!(resolve_byoa_preset("claude", Some("bin".to_string()), vec![]).is_err());
+    }
+
+    #[test]
+    fn cli_parses_fanout_candidates_with_colons_dag_diff_and_mcp() {
+        let sid = SessionId::new();
+        let sid_str = sid.to_string();
+
+        let fanout = Cli::try_parse_from([
+            "corvus",
+            "fanout",
+            "run",
+            "--repo",
+            "/tmp/repo",
+            "--prompt",
+            "implementa parser",
+            "--candidate",
+            "fast=gemma4:e4b-it-qat@local-compact",
+            "--candidate",
+            "med:qwen2.5-coder:14b@local-medium",
+            "--candidate",
+            "raw:llama3.2:3b",
+            "--allow-host",
+            "crates.io",
+            "--cleanup",
+            "--verify",
+            "cargo",
+            "test",
+        ])
+        .unwrap();
+        match fanout.command {
+            Commands::Fanout {
+                command:
+                    FanoutCommand::Run {
+                        repo,
+                        prompt,
+                        candidates,
+                        allow_hosts,
+                        verify,
+                        verify_args,
+                        cleanup,
+                    },
+            } => {
+                assert_eq!(repo, PathBuf::from("/tmp/repo"));
+                assert_eq!(prompt, "implementa parser");
+                assert_eq!(allow_hosts, vec!["crates.io"]);
+                assert_eq!(verify, vec!["cargo", "test"]);
+                assert!(verify_args.is_empty());
+                assert!(cleanup);
+
+                let parsed: Vec<FanOutCandidateSpec> = candidates
+                    .iter()
+                    .map(|c| parse_fanout_candidate(c).unwrap())
+                    .collect();
+                assert_eq!(
+                    parsed[0],
+                    FanOutCandidateSpec {
+                        label: "fast".to_string(),
+                        model: "gemma4:e4b-it-qat".to_string(),
+                        profile: CapabilityProfile::LocalCompact,
+                        byoa_preset: None,
+                    }
+                );
+                assert_eq!(
+                    parsed[1],
+                    FanOutCandidateSpec {
+                        label: "med".to_string(),
+                        model: "qwen2.5-coder:14b".to_string(),
+                        profile: CapabilityProfile::LocalMedium,
+                        byoa_preset: None,
+                    }
+                );
+                assert_eq!(
+                    parsed[2],
+                    FanOutCandidateSpec {
+                        label: "raw".to_string(),
+                        model: "llama3.2:3b".to_string(),
+                        profile: CapabilityProfile::LocalCompact,
+                        byoa_preset: None,
+                    }
+                );
+            }
+            other => panic!("comando inesperado: {other:?}"),
+        }
+
+        assert!(parse_fanout_candidate("sin_separador").is_err());
+        assert!(parse_fanout_candidate("=gemma4:e4b").is_err());
+        assert!(parse_fanout_candidate("fast=@local-compact").is_err());
+        assert!(parse_fanout_candidate("fast=gemma4@").is_err());
+        assert!(parse_fanout_candidate("fast=gemma4@perfil-malo").is_err());
+
+        let fanout_hyphen_verify = Cli::try_parse_from([
+            "corvus",
+            "fanout",
+            "run",
+            "--repo",
+            "/tmp/repo",
+            "--prompt",
+            "ok",
+            "--candidate",
+            "c1=gemma4:e4b-it-qat@local-compact",
+            "--verify",
+            "/bin/sh",
+            "--verify-arg",
+            "-c",
+            "--verify-arg",
+            "test -f README.md",
+            "--cleanup",
+        ])
+        .unwrap();
+        match fanout_hyphen_verify.command {
+            Commands::Fanout {
+                command:
+                    FanoutCommand::Run {
+                        verify,
+                        verify_args,
+                        cleanup,
+                        ..
+                    },
+            } => {
+                assert_eq!(verify, vec!["/bin/sh"]);
+                assert_eq!(verify_args, vec!["-c", "test -f README.md"]);
+                assert!(cleanup);
+            }
+            other => panic!("comando inesperado: {other:?}"),
+        }
+
+        let dag = Cli::try_parse_from([
+            "corvus",
+            "dag",
+            "run",
+            &sid_str,
+            "--file",
+            "/tmp/pipeline.toml",
+        ])
+        .unwrap();
+        assert!(matches!(
+            dag.command,
+            Commands::Dag {
+                command: DagCommand::Run { session_id, file }
+            } if session_id == sid && file == Path::new("/tmp/pipeline.toml")
+        ));
+
+        let annotate = Cli::try_parse_from([
+            "corvus",
+            "diff",
+            "annotate",
+            &sid_str,
+            "--file",
+            "src/lib.rs",
+            "--line",
+            "42",
+            "--comment",
+            "añadir doc",
+        ])
+        .unwrap();
+        assert!(matches!(
+            annotate.command,
+            Commands::Diff {
+                command: DiffCommand::Annotate {
+                    session_id,
+                    file,
+                    line: 42,
+                    comment,
+                }
+            } if session_id == sid && file == "src/lib.rs" && comment == "añadir doc"
+        ));
+
+        let annotations =
+            Cli::try_parse_from(["corvus", "diff", "annotations", &sid_str, "--all"]).unwrap();
+        assert!(matches!(
+            annotations.command,
+            Commands::Diff {
+                command: DiffCommand::Annotations { session_id, all: true }
+            } if session_id == sid
+        ));
+
+        let review = Cli::try_parse_from(["corvus", "diff", "review", &sid_str]).unwrap();
+        assert!(matches!(
+            review.command,
+            Commands::Diff {
+                command: DiffCommand::Review { session_id }
+            } if session_id == sid
+        ));
+
+        let mcp = Cli::try_parse_from(["corvus", "mcp", "stdio"]).unwrap();
+        assert!(matches!(
+            mcp.command,
+            Commands::Mcp {
+                command: McpCommand::Stdio
+            }
+        ));
+    }
+
+    #[test]
+    fn describe_event_formats_hito3_variants() {
+        let quarantined = describe_event(&AgentEvent::SkillQuarantined {
+            name: "rust-audit".to_string(),
+            version: "0.2.0".to_string(),
+            risk_score: 35,
+        });
+        assert!(quarantined.contains("SkillQuarantined"));
+        assert!(quarantined.contains("name=rust-audit"));
+        assert!(quarantined.contains("risk_score=35"));
+
+        let status = describe_event(&AgentEvent::SkillStatusChanged {
+            name: "rust-audit".to_string(),
+            status: SkillStatus::Active,
+        });
+        assert!(status.contains("SkillStatusChanged"));
+        assert!(status.contains("status=active"));
+
+        let executed = describe_event(&AgentEvent::SkillExecuted {
+            name: "rust-audit".to_string(),
+            mode: SkillExecutionMode::Wasm,
+            success: true,
+        });
+        assert!(executed.contains("SkillExecuted"));
+        assert!(executed.contains("mode=wasm"));
+        assert!(executed.contains("success=true"));
+
+        let byoa = describe_event(&AgentEvent::ByoaExecuted {
+            preset: "claude".to_string(),
+            exit_code: 0,
+            duration_ms: 250,
+        });
+        assert!(byoa.contains("ByoaExecuted"));
+        assert!(byoa.contains("preset=claude"));
+        assert!(byoa.contains("duration_ms=250"));
+
+        let fanout = describe_event(&AgentEvent::FanOutCompleted {
+            run_id: "fan-9".to_string(),
+            candidates: 3,
+            winner: Some("fast".to_string()),
+        });
+        assert!(fanout.contains("FanOutCompleted"));
+        assert!(fanout.contains("candidates=3"));
+        assert!(fanout.contains("winner=fast"));
+
+        let dag = describe_event(&AgentEvent::DagStepFinished {
+            pipeline: "ci".to_string(),
+            step_id: "test".to_string(),
+            status: DagStepStatus::Succeeded,
+        });
+        assert!(dag.contains("DagStepFinished"));
+        assert!(dag.contains("step=test"));
+        assert!(dag.contains("status=succeeded"));
+
+        let diff_ann = describe_event(&AgentEvent::DiffAnnotated {
+            file_path: "src/main.rs".to_string(),
+            line: 88,
+        });
+        assert!(diff_ann.contains("DiffAnnotated"));
+        assert!(diff_ann.contains("src/main.rs:88"));
+    }
+
+    #[tokio::test]
+    async fn mcp_stdio_bridge_relays_requests_and_skips_blank_lines_and_notifications() {
+        use tempfile::TempDir;
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+        use tokio::net::UnixListener;
+
+        let tmp = TempDir::new().unwrap();
+        let sock = tmp.path().join("mcp.sock");
+        let listener = UnixListener::bind(&sock).unwrap();
+
+        let _server = tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let (reader, mut writer) = stream.into_split();
+                let mut lines = BufReader::new(reader);
+                let mut raw = String::new();
+                if lines.read_line(&mut raw).await.unwrap_or(0) == 0 {
+                    continue;
+                }
+                let req: IpcRequest = serde_json::from_str(raw.trim()).unwrap();
+                let resp = match req {
+                    IpcRequest::McpRequest { raw_json } => {
+                        if raw_json.contains("notifications/initialized") {
+                            IpcResponse::ok(IpcPayload::McpResponse { raw_json: None })
+                        } else {
+                            IpcResponse::ok(IpcPayload::McpResponse {
+                                raw_json: Some(
+                                    r#"{"jsonrpc":"2.0","id":1,"result":{"ok":true}}"#.to_string(),
+                                ),
+                            })
+                        }
+                    }
+                    other => IpcResponse::err("UNHANDLED", format!("{other:?}")),
+                };
+                let mut out = serde_json::to_string(&resp).unwrap();
+                out.push('\n');
+                let _ = writer.write_all(out.as_bytes()).await;
+                let _ = writer.flush().await;
+            }
+        });
+
+        let client = IpcClient::new(sock);
+        let input = "\n   \n{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\"}\n";
+        let (mut out_read, out_write) = tokio::io::duplex(4096);
+
+        run_mcp_stdio_bridge(&client, input.as_bytes(), out_write)
+            .await
+            .expect("bridge mcp");
+
+        let mut output = String::new();
+        out_read.read_to_string(&mut output).await.unwrap();
+        assert_eq!(
+            output,
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"ok\":true}}\n"
+        );
     }
 }

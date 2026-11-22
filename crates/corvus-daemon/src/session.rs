@@ -7,17 +7,24 @@ use std::time::Duration;
 use async_trait::async_trait;
 use chrono::Utc;
 use corvus_core::{
-    AgentEvent, AgentEventEnvelope, AgentRunRequest, CapabilityProfile, CorvusError, GraphView,
-    HealthStatus, IpcPayload, IpcRequest, IpcResponse, LlmProvider, MemoryLayer, MemoryScope,
-    NetworkPolicy, ProjectId, ProjectPolicy, Result, SandboxProvider, SessionId, SessionStatus,
-    SessionSummary, ToolCallRequest, default_vault_path,
+    AgentEvent, AgentEventEnvelope, AgentRunRequest, ByoaPreset, CapabilityProfile, CheckpointInfo,
+    CorvusError, DagPipelineSpec, DiffAnnotation, DiffSummary, FanOutSpec, GraphStats, GraphView,
+    HealthStatus, InboxProposalKind, InboxProposalStatus, IpcPayload, IpcRequest, IpcResponse,
+    LlmProvider, MemoryLayer, MemoryNodeSummary, MemoryScope, NetworkPolicy, ProjectId,
+    ProjectPolicy, Result, SandboxProvider, SessionId, SessionStatus, SessionSummary,
+    SkillExecOutput, SkillRecord, ToolCallRequest, default_vault_path,
 };
 use corvus_git::{CheckpointManager, WorktreeManager, is_git_available};
 use corvus_graph::{ContextGraph, NewNodeInput};
 use corvus_llm::{
     NativeAgentLoop, OllamaProvider, ToolExecutor, WorktreeToolExecutor, default_tools,
 };
+use corvus_orchestrator::{
+    ByoaAgentBackend, DagEngine, FanOutRunner, McpBackend, McpServer, format_review_prompt,
+    list_byoa_presets,
+};
 use corvus_sandbox::{LinuxBwrapSandbox, SecretVault};
+use corvus_skills::{LocalSkillRegistry, SkillSourcePolicy};
 use corvus_system1::LocalSystemOne;
 use tokio::sync::{RwLock, mpsc, watch};
 use tracing::{debug, info, warn};
@@ -35,6 +42,7 @@ pub struct DaemonState {
     store: EventStore,
     graph: Arc<ContextGraph>,
     system1: Arc<LocalSystemOne>,
+    skills: Arc<LocalSkillRegistry>,
     vault: Arc<RwLock<SecretVault>>,
     sandbox: Arc<LinuxBwrapSandbox>,
     ollama: Arc<OllamaProvider>,
@@ -55,33 +63,35 @@ impl DaemonState {
     }
 
     /// Crea el estado del daemon configurando explícitamente la bóveda Markdown `vault_path`
-    /// y abriendo `graph.db` y `system1.db` en el mismo directorio que `db_path`.
+    /// y abriendo `graph.db`, `system1.db`, `skills.db` y `skills/` en el mismo directorio que `db_path`.
     pub fn new_with_vault(
         db_path: impl AsRef<Path>,
         vault_path: impl AsRef<Path>,
         socket_path: impl Into<PathBuf>,
         ollama_url: impl Into<String>,
     ) -> Result<Self> {
-        let db_path = db_path.as_ref();
-        let store = EventStore::open(db_path)?;
-        let graph = Arc::new(ContextGraph::open(
-            sibling_db_path(db_path, "graph.db"),
-            vault_path.as_ref(),
-        )?);
-        let system1 = Arc::new(LocalSystemOne::open(&sibling_db_path(
-            db_path,
-            "system1.db",
-        ))?);
+        let skills_dir = sibling_db_path(db_path.as_ref(), "skills");
+        Self::new_with_paths(db_path, vault_path, skills_dir, socket_path, ollama_url)
+    }
+
+    /// Crea el estado del daemon configurando explícitamente `db_path`, `vault_path` y `skills_dir`.
+    pub fn new_with_paths(
+        db_path: impl AsRef<Path>,
+        vault_path: impl AsRef<Path>,
+        skills_dir: impl AsRef<Path>,
+        socket_path: impl Into<PathBuf>,
+        ollama_url: impl Into<String>,
+    ) -> Result<Self> {
         let ollama = Arc::new(OllamaProvider::new(ollama_url));
         let llm_provider: Arc<dyn LlmProvider> = ollama.clone();
-        Ok(Self::build(
-            store,
-            graph,
-            system1,
+        Self::with_paths_and_provider(
+            db_path.as_ref(),
+            vault_path.as_ref(),
+            skills_dir.as_ref(),
             socket_path.into(),
             ollama,
             llm_provider,
-        ))
+        )
     }
 
     /// Crea el estado del daemon inyectando un [`LlmProvider`] personalizado (útil para tests).
@@ -106,23 +116,47 @@ impl DaemonState {
         provider: Arc<dyn LlmProvider>,
     ) -> Result<Self> {
         let db_path = db_path.as_ref();
+        let skills_dir = sibling_db_path(db_path, "skills");
+        let ollama = Arc::new(OllamaProvider::new(ollama_url));
+        Self::with_paths_and_provider(
+            db_path,
+            vault_path.as_ref(),
+            &skills_dir,
+            socket_path.into(),
+            ollama,
+            provider,
+        )
+    }
+
+    fn with_paths_and_provider(
+        db_path: &Path,
+        vault_path: &Path,
+        skills_dir: &Path,
+        socket_path: PathBuf,
+        ollama: Arc<OllamaProvider>,
+        llm_provider: Arc<dyn LlmProvider>,
+    ) -> Result<Self> {
         let store = EventStore::open(db_path)?;
         let graph = Arc::new(ContextGraph::open(
             sibling_db_path(db_path, "graph.db"),
-            vault_path.as_ref(),
+            vault_path,
         )?);
         let system1 = Arc::new(LocalSystemOne::open(&sibling_db_path(
             db_path,
             "system1.db",
         ))?);
-        let ollama = Arc::new(OllamaProvider::new(ollama_url));
+        let skills = Arc::new(LocalSkillRegistry::open(
+            &sibling_db_path(db_path, "skills.db"),
+            skills_dir,
+        )?);
         Ok(Self::build(
             store,
             graph,
             system1,
-            socket_path.into(),
+            skills,
+            socket_path,
             ollama,
-            provider,
+            llm_provider,
         ))
     }
 
@@ -136,6 +170,8 @@ impl DaemonState {
     ) -> Self {
         let vault_dir =
             std::env::temp_dir().join(format!("corvus-mem-vault-{}", uuid::Uuid::new_v4()));
+        let skills_dir =
+            std::env::temp_dir().join(format!("corvus-mem-skills-{}", uuid::Uuid::new_v4()));
         let graph = Arc::new(
             ContextGraph::open_in_memory(vault_dir)
                 .expect("ContextGraph en memoria no debería fallar"),
@@ -143,14 +179,27 @@ impl DaemonState {
         let system1 = Arc::new(
             LocalSystemOne::open_in_memory().expect("LocalSystemOne en memoria no debería fallar"),
         );
+        let skills = Arc::new(
+            LocalSkillRegistry::open_in_memory(&skills_dir)
+                .expect("LocalSkillRegistry en memoria no debería fallar"),
+        );
         let ollama = Arc::new(OllamaProvider::new(ollama_url));
-        Self::build(store, graph, system1, socket_path.into(), ollama, provider)
+        Self::build(
+            store,
+            graph,
+            system1,
+            skills,
+            socket_path.into(),
+            ollama,
+            provider,
+        )
     }
 
     fn build(
         store: EventStore,
         graph: Arc<ContextGraph>,
         system1: Arc<LocalSystemOne>,
+        skills: Arc<LocalSkillRegistry>,
         socket_path: PathBuf,
         ollama: Arc<OllamaProvider>,
         llm_provider: Arc<dyn LlmProvider>,
@@ -163,6 +212,7 @@ impl DaemonState {
             store,
             graph,
             system1,
+            skills,
             vault,
             sandbox,
             ollama,
@@ -208,6 +258,13 @@ impl DaemonState {
     #[allow(dead_code)]
     pub fn system1(&self) -> &Arc<LocalSystemOne> {
         &self.system1
+    }
+
+    /// Referencia al registro Zero-Trust de skills.
+    #[must_use]
+    #[allow(dead_code)]
+    pub fn skills(&self) -> &Arc<LocalSkillRegistry> {
+        &self.skills
     }
 
     /// Referencia a la bóveda *secretless* en memoria.
@@ -473,6 +530,78 @@ async fn dispatch_request(state: &Arc<DaemonState>, req: IpcRequest) -> Result<I
                 spawn_system1(Arc::clone(&state.system1), |system1| system1.retrain()).await?;
             Ok(IpcPayload::SystemOneMetrics(metrics))
         }
+        IpcRequest::SkillList { status } => {
+            let records = spawn_skills(Arc::clone(&state.skills), move |skills| {
+                skills.list_records(status)
+            })
+            .await?;
+            Ok(IpcPayload::Skills(records))
+        }
+        IpcRequest::SkillInstallLocal { source_dir } => {
+            handle_skill_install_local(state, source_dir).await
+        }
+        IpcRequest::SkillDownload {
+            url,
+            expected_sha256,
+            allow_hosts,
+        } => handle_skill_download(state, url, expected_sha256, allow_hosts).await,
+        IpcRequest::SkillAudit { name } => {
+            let skill = spawn_skills(Arc::clone(&state.skills), move |skills| {
+                skills.audit_skill(&name)
+            })
+            .await?;
+            Ok(IpcPayload::SkillAudited {
+                skill: Box::new(skill),
+            })
+        }
+        IpcRequest::SkillDecide {
+            name,
+            approve,
+            note,
+        } => handle_skill_decide(state, name, approve, note).await,
+        IpcRequest::SkillRun {
+            name,
+            input,
+            session_id,
+        } => {
+            let out = execute_skill_impl(state, name, input, session_id).await?;
+            Ok(IpcPayload::SkillExecuted(Box::new(out)))
+        }
+        IpcRequest::SkillDraftFromGraph {
+            repo_path,
+            skill_name,
+            query,
+        } => handle_skill_draft_from_graph(state, repo_path, skill_name, query).await,
+        IpcRequest::ByoaPresets => Ok(IpcPayload::ByoaPresets(list_byoa_presets())),
+        IpcRequest::ByoaRun {
+            session_id,
+            preset,
+            prompt,
+            timeout_secs,
+        } => handle_byoa_run(state, session_id, preset, prompt, timeout_secs).await,
+        IpcRequest::FanOutRun { spec } => handle_fan_out_run(state, spec).await,
+        IpcRequest::DagRun {
+            session_id,
+            pipeline_toml,
+        } => handle_dag_run(state, session_id, pipeline_toml).await,
+        IpcRequest::DiffAnnotate {
+            session_id,
+            file_path,
+            line,
+            comment,
+        } => handle_diff_annotate(state, session_id, file_path, line, comment).await,
+        IpcRequest::DiffAnnotationsList {
+            session_id,
+            unresolved_only,
+        } => handle_diff_annotations_list(state, session_id, unresolved_only).await,
+        IpcRequest::DiffReviewSend { session_id } => {
+            handle_diff_review_send(state, session_id).await
+        }
+        IpcRequest::McpRequest { raw_json } => {
+            let server = McpServer::new(Arc::new(DaemonMcpBackend(Arc::clone(state))));
+            let reply = server.handle_json_line(&raw_json).await;
+            Ok(IpcPayload::McpResponse { raw_json: reply })
+        }
         IpcRequest::Shutdown => {
             info!("Petición IPC Shutdown recibida; señalizando apagado limpio");
             state.trigger_shutdown();
@@ -654,70 +783,16 @@ async fn run_prompt_on_session(
     let session_id = session.session_id;
     let history = spawn_store(state.store.clone(), move |s| s.list_messages(session_id)).await?;
     let policy = load_project_policy(&session.repo_path).await?;
+    let ctx = retrieve_context_snippets(state, &session.repo_path, &prompt, session.profile, true)
+        .await?;
 
-    let repo_path_for_mem = session.repo_path.clone();
-    let prompt_for_mem = prompt.clone();
-    let profile = session.profile;
-    let system1_for_mem = Arc::clone(&state.system1);
-    let graph_for_mem = Arc::clone(&state.graph);
-
-    let (project_id, routing, retrieved) = tokio::task::spawn_blocking(move || -> Result<_> {
-        let project_id = ProjectId::from_repo_path(&repo_path_for_mem);
-        let routing = system1_for_mem.route_memory_views(&prompt_for_mem, profile)?;
-        let retrieved = graph_for_mem.retrieve_with_views(
-            project_id,
-            &prompt_for_mem,
-            routing.views.clone(),
-            routing.max_nodes,
-            true,
-        )?;
-        Ok((project_id, routing, retrieved))
-    })
-    .await
-    .map_err(|e| {
-        CorvusError::Storage(format!(
-            "Error en tarea bloqueante de recuperación de memoria: {e}"
-        ))
-    })??;
-
-    let used_summaries_only = profile.summary_only_memory();
-    let memory_snippets: Vec<String> = retrieved
-        .iter()
-        .map(|node| {
-            if used_summaries_only {
-                format!("[{}] {}: {}", node.view, node.title, node.short_summary)
-            } else {
-                let body = node.body.as_deref().unwrap_or("").trim();
-                if body.is_empty() {
-                    format!("[{}] {}: {}", node.view, node.title, node.short_summary)
-                } else {
-                    format!(
-                        "[{}] {}: {}\n{}",
-                        node.view, node.title, node.short_summary, body
-                    )
-                }
-            }
-        })
-        .collect();
-
-    let (event_tx, mut event_rx) = mpsc::channel::<AgentEvent>(128);
-    let store_for_events = state.store.clone();
-    let forwarder = tokio::spawn(async move {
-        while let Some(ev) = event_rx.recv().await {
-            let env = AgentEventEnvelope::new(session_id, ev);
-            if let Err(err) =
-                spawn_store(store_for_events.clone(), move |s| s.append_event(&env)).await
-            {
-                warn!(%session_id, "No se pudo persistir evento en tiempo real: {err}");
-            }
-        }
-    });
+    let (event_tx, forwarder) = spawn_event_forwarder(state.store.clone(), session_id);
 
     let _ = event_tx
         .send(AgentEvent::MemoryRetrieved {
-            nodes_count: retrieved.len(),
-            views: routing.views,
-            used_summaries_only,
+            nodes_count: ctx.nodes_count,
+            views: ctx.views,
+            used_summaries_only: ctx.used_summaries_only,
         })
         .await;
 
@@ -751,7 +826,7 @@ async fn run_prompt_on_session(
         .run(
             &req,
             DEFAULT_SYSTEM_RULES,
-            &memory_snippets,
+            &ctx.snippets,
             &history,
             &tools,
             Some(&event_tx),
@@ -787,6 +862,7 @@ async fn run_prompt_on_session(
 
     let graph_for_episode = Arc::clone(&state.graph);
     let system1_for_episode = Arc::clone(&state.system1);
+    let project_id = ctx.project_id;
     let repo_for_episode = session.repo_path.clone();
     let response_for_episode = run_result.final_response.clone();
     let files_changed = diff.files.len();
@@ -1017,7 +1093,10 @@ struct MemoryAddArgs {
     tags: Vec<String>,
 }
 
-async fn handle_memory_add(state: &Arc<DaemonState>, args: MemoryAddArgs) -> Result<IpcPayload> {
+async fn insert_memory_node(
+    state: &Arc<DaemonState>,
+    args: MemoryAddArgs,
+) -> Result<MemoryNodeSummary> {
     if !args.global && args.repo_path.is_none() {
         return Err(CorvusError::Config(
             "MemoryAdd requiere `repo_path` cuando `global = false`".to_string(),
@@ -1050,9 +1129,12 @@ async fn handle_memory_add(state: &Arc<DaemonState>, args: MemoryAddArgs) -> Res
     })
     .await?;
 
-    Ok(IpcPayload::MemoryAdded {
-        node: node.to_summary(1.0),
-    })
+    Ok(node.to_summary(1.0))
+}
+
+async fn handle_memory_add(state: &Arc<DaemonState>, args: MemoryAddArgs) -> Result<IpcPayload> {
+    let node = insert_memory_node(state, args).await?;
+    Ok(IpcPayload::MemoryAdded { node })
 }
 
 struct MemoryCorrectArgs {
@@ -1146,9 +1228,28 @@ async fn handle_inbox_decide(
 ) -> Result<IpcPayload> {
     let graph = Arc::clone(&state.graph);
     let system1 = Arc::clone(&state.system1);
+    let skills = Arc::clone(&state.skills);
 
     let (proposal, promoted_node, system1_metrics, source_session_id) =
         tokio::task::spawn_blocking(move || -> Result<_> {
+            let existing = graph.store().get_proposal(&proposal_id)?.ok_or_else(|| {
+                CorvusError::NotFound(format!("Propuesta de Inbox '{proposal_id}' no encontrada"))
+            })?;
+
+            if existing.status != InboxProposalStatus::Pending {
+                return Err(CorvusError::Config(format!(
+                    "La propuesta '{proposal_id}' ya fue decidida con estado {}",
+                    existing.status
+                )));
+            }
+
+            if existing.kind == InboxProposalKind::CandidateSkill
+                && let Some(source_id) = existing.source_node_id.as_deref()
+                && let Some(skill_name) = source_id.strip_prefix("skill:")
+            {
+                let _ = skills.decide_skill(skill_name, approve)?;
+            }
+
             let (proposal, promoted) =
                 graph.decide_inbox_proposal(&proposal_id, approve, note.as_deref())?;
             let system1_metrics = system1.record_inbox_feedback(
@@ -1206,6 +1307,684 @@ async fn handle_inbox_decide(
         promoted_node,
         system1_metrics,
     })
+}
+
+async fn handle_skill_install_local(
+    state: &Arc<DaemonState>,
+    source_dir: PathBuf,
+) -> Result<IpcPayload> {
+    let skills = Arc::clone(&state.skills);
+    let record = tokio::task::spawn_blocking(move || skills.install_local(&source_dir))
+        .await
+        .map_err(|e| {
+            CorvusError::Storage(format!(
+                "Error en tarea bloqueante de instalación local de skill: {e}"
+            ))
+        })??;
+
+    propose_skill_record(state, record).await
+}
+
+async fn handle_skill_download(
+    state: &Arc<DaemonState>,
+    url: String,
+    expected_sha256: String,
+    allow_hosts: Vec<String>,
+) -> Result<IpcPayload> {
+    let allow_loopback_http = allow_hosts
+        .iter()
+        .any(|h| matches!(h.trim(), "127.0.0.1" | "localhost" | "::1"));
+    let policy = SkillSourcePolicy {
+        allowed_hosts: allow_hosts,
+        allow_loopback_http,
+    };
+
+    let record = state
+        .skills
+        .download_pinned(&url, &expected_sha256, &policy)
+        .await?;
+    propose_skill_record(state, record).await
+}
+
+async fn handle_skill_decide(
+    state: &Arc<DaemonState>,
+    name: String,
+    approve: bool,
+    note: Option<String>,
+) -> Result<IpcPayload> {
+    let skills = Arc::clone(&state.skills);
+    let graph = Arc::clone(&state.graph);
+    let system1 = Arc::clone(&state.system1);
+
+    let (record, system1_metrics) = tokio::task::spawn_blocking(move || -> Result<_> {
+        let record = skills.decide_skill(&name, approve)?;
+        let source_tag = format!("skill:{name}");
+        let pending = graph.list_inbox(Some(InboxProposalStatus::Pending))?;
+        let matching_id = pending
+            .into_iter()
+            .find(|p| {
+                p.kind == InboxProposalKind::CandidateSkill
+                    && p.source_node_id.as_deref() == Some(source_tag.as_str())
+            })
+            .map(|p| p.id);
+
+        let metrics = if let Some(proposal_id) = matching_id {
+            let (decided, _) =
+                graph.decide_inbox_proposal(&proposal_id, approve, note.as_deref())?;
+            Some(system1.record_inbox_feedback(
+                decided.kind,
+                &decided.title,
+                &decided.sanitized_summary,
+                approve,
+            )?)
+        } else {
+            None
+        };
+
+        Ok((record, metrics))
+    })
+    .await
+    .map_err(|e| {
+        CorvusError::Storage(format!(
+            "Error en tarea bloqueante de decisión de skill: {e}"
+        ))
+    })??;
+
+    Ok(IpcPayload::SkillDecided {
+        skill: Box::new(record),
+        system1_metrics,
+    })
+}
+
+async fn execute_skill_impl(
+    state: &Arc<DaemonState>,
+    name: String,
+    input: String,
+    session_id: Option<SessionId>,
+) -> Result<SkillExecOutput> {
+    let worktree_path = match session_id {
+        Some(sid) => Some(require_session(&state.store, sid).await?.worktree_path),
+        None => None,
+    };
+
+    let out = state
+        .skills
+        .execute_skill(
+            &name,
+            &input,
+            worktree_path.as_deref(),
+            Some(state.sandbox.as_ref() as &dyn SandboxProvider),
+        )
+        .await?;
+
+    if let Some(sid) = session_id {
+        let ev = AgentEventEnvelope::new(
+            sid,
+            AgentEvent::SkillExecuted {
+                name: out.skill_name.clone(),
+                mode: out.mode,
+                success: out.exit_code == 0,
+            },
+        );
+        spawn_store(state.store.clone(), move |s| s.append_event(&ev)).await?;
+    }
+
+    Ok(out)
+}
+
+async fn handle_skill_draft_from_graph(
+    state: &Arc<DaemonState>,
+    repo_path: PathBuf,
+    skill_name: String,
+    query: String,
+) -> Result<IpcPayload> {
+    let skills = Arc::clone(&state.skills);
+    let graph = Arc::clone(&state.graph);
+
+    let record = tokio::task::spawn_blocking(move || {
+        let project_id = ProjectId::from_repo_path(&repo_path);
+        skills.draft_from_graph(&graph, project_id, &skill_name, &query)
+    })
+    .await
+    .map_err(|e| {
+        CorvusError::Storage(format!(
+            "Error en tarea bloqueante generando borrador de skill: {e}"
+        ))
+    })??;
+
+    propose_skill_record(state, record).await
+}
+
+async fn propose_skill_record(state: &Arc<DaemonState>, record: SkillRecord) -> Result<IpcPayload> {
+    let skills = Arc::clone(&state.skills);
+    let graph = Arc::clone(&state.graph);
+    let system1 = Arc::clone(&state.system1);
+    let rec_for_prop = record.clone();
+
+    let proposal_id = tokio::task::spawn_blocking(move || {
+        skills.propose_in_graph(&graph, &system1, &rec_for_prop)
+    })
+    .await
+    .map_err(|e| {
+        CorvusError::Storage(format!(
+            "Error en tarea bloqueante proponiendo skill en Inbox: {e}"
+        ))
+    })??;
+
+    Ok(IpcPayload::SkillInstalled {
+        skill: Box::new(record),
+        proposal_id,
+    })
+}
+
+async fn handle_byoa_run(
+    state: &Arc<DaemonState>,
+    session_id: SessionId,
+    preset: ByoaPreset,
+    prompt: String,
+    timeout_secs: Option<u64>,
+) -> Result<IpcPayload> {
+    if prompt.trim().is_empty() {
+        return Err(CorvusError::Config(
+            "El prompt enviado al agente BYOA no puede estar vacío".to_string(),
+        ));
+    }
+
+    let session = spawn_store(state.store.clone(), move |s| {
+        s.try_mark_session_busy(session_id)
+    })
+    .await?;
+    let guard = BusySessionGuard::new(state.store.clone(), session_id);
+
+    let outcome = run_byoa_on_session(state, &session, preset, prompt, timeout_secs).await;
+    match outcome {
+        Ok(result) => {
+            guard.finish(SessionStatus::Active).await?;
+            Ok(IpcPayload::ByoaCompleted(Box::new(result)))
+        }
+        Err(err) => {
+            let _ = guard.finish(SessionStatus::Error).await;
+            Err(err)
+        }
+    }
+}
+
+async fn run_byoa_on_session(
+    state: &Arc<DaemonState>,
+    session: &SessionSummary,
+    preset: ByoaPreset,
+    prompt: String,
+    timeout_secs: Option<u64>,
+) -> Result<corvus_core::ByoaRunResult> {
+    let policy = load_project_policy(&session.repo_path).await?;
+    let mut backend = ByoaAgentBackend::new(preset)
+        .with_vault(Arc::clone(&state.vault))
+        .with_mcp_socket(state.socket_path.clone());
+    if let Some(secs) = timeout_secs {
+        backend = backend.with_timeout_secs(secs);
+    }
+
+    let req = AgentRunRequest {
+        session_id: session.session_id,
+        worktree_path: session.worktree_path.clone(),
+        model: session.model.clone(),
+        profile: session.profile,
+        prompt,
+        network: session.network_policy.clone(),
+        circuit_breaker: policy.circuit_breaker,
+    };
+
+    let result = backend.run_byoa(&req).await?;
+    let ev = AgentEventEnvelope::new(
+        session.session_id,
+        AgentEvent::ByoaExecuted {
+            preset: result.preset.clone(),
+            exit_code: result.exit_code,
+            duration_ms: result.duration_ms,
+        },
+    );
+    spawn_store(state.store.clone(), move |s| s.append_event(&ev)).await?;
+
+    Ok(result)
+}
+
+async fn handle_fan_out_run(state: &Arc<DaemonState>, spec: Box<FanOutSpec>) -> Result<IpcPayload> {
+    let memory_snippets = if spec.prompt.trim().is_empty() || spec.candidates.is_empty() {
+        Vec::new()
+    } else {
+        let profile = if spec
+            .candidates
+            .iter()
+            .all(|c| !c.profile.summary_only_memory())
+        {
+            CapabilityProfile::Frontier
+        } else {
+            CapabilityProfile::LocalCompact
+        };
+        retrieve_context_snippets(state, &spec.repo_path, &spec.prompt, profile, false)
+            .await?
+            .snippets
+    };
+
+    let report = FanOutRunner::run(
+        *spec,
+        Arc::clone(&state.llm_provider),
+        Arc::clone(&state.sandbox) as Arc<dyn SandboxProvider>,
+        Arc::clone(&state.vault),
+        memory_snippets,
+    )
+    .await?;
+
+    Ok(IpcPayload::FanOutCompleted(Box::new(report)))
+}
+
+async fn handle_dag_run(
+    state: &Arc<DaemonState>,
+    session_id: SessionId,
+    pipeline_toml: String,
+) -> Result<IpcPayload> {
+    let spec = DagPipelineSpec::from_toml_str(&pipeline_toml)?;
+    DagEngine::topological_order(&spec)?;
+
+    let session = spawn_store(state.store.clone(), move |s| {
+        s.try_mark_session_busy(session_id)
+    })
+    .await?;
+    let guard = BusySessionGuard::new(state.store.clone(), session_id);
+
+    let outcome = run_dag_on_session(state, &session, &spec).await;
+    match outcome {
+        Ok(report) => {
+            guard.finish(SessionStatus::Active).await?;
+            Ok(IpcPayload::DagCompleted(Box::new(report)))
+        }
+        Err(err) => {
+            let _ = guard.finish(SessionStatus::Error).await;
+            Err(err)
+        }
+    }
+}
+
+async fn run_dag_on_session(
+    state: &Arc<DaemonState>,
+    session: &SessionSummary,
+    spec: &DagPipelineSpec,
+) -> Result<corvus_core::DagRunReport> {
+    let query = spec.description.as_deref().unwrap_or(&spec.name);
+    let ctx =
+        retrieve_context_snippets(state, &session.repo_path, query, session.profile, true).await?;
+    let (event_tx, forwarder) = spawn_event_forwarder(state.store.clone(), session.session_id);
+
+    let report = DagEngine::run(
+        spec,
+        session.session_id,
+        &session.worktree_path,
+        Arc::clone(&state.llm_provider),
+        Arc::clone(&state.sandbox) as Arc<dyn SandboxProvider>,
+        Arc::clone(&state.skills),
+        &session.model,
+        session.profile,
+        session.network_policy.clone(),
+        &ctx.snippets,
+        Some(&event_tx),
+    )
+    .await;
+
+    drop(event_tx);
+    let _ = forwarder.await;
+    report
+}
+
+async fn handle_diff_annotate(
+    state: &Arc<DaemonState>,
+    session_id: SessionId,
+    file_path: String,
+    line: u32,
+    comment: String,
+) -> Result<IpcPayload> {
+    let _ = require_session(&state.store, session_id).await?;
+    let clean_file = file_path.trim().to_string();
+    if clean_file.is_empty() {
+        return Err(CorvusError::Config(
+            "La ruta de archivo de la anotación no puede estar vacía".to_string(),
+        ));
+    }
+    if line < 1 {
+        return Err(CorvusError::Config(
+            "El número de línea de la anotación debe ser >= 1".to_string(),
+        ));
+    }
+    let clean_comment = comment.trim().to_string();
+    if clean_comment.is_empty() {
+        return Err(CorvusError::Config(
+            "El comentario de la anotación no puede estar vacío".to_string(),
+        ));
+    }
+
+    let ann = DiffAnnotation {
+        id: uuid::Uuid::new_v4().to_string(),
+        session_id,
+        file_path: clean_file.clone(),
+        line,
+        comment: clean_comment,
+        resolved: false,
+        created_at: Utc::now(),
+    };
+
+    let ann_for_store = ann.clone();
+    spawn_store(state.store.clone(), move |s| {
+        s.insert_diff_annotation(&ann_for_store)?;
+        s.append_event(&AgentEventEnvelope::new(
+            session_id,
+            AgentEvent::DiffAnnotated {
+                file_path: clean_file,
+                line,
+            },
+        ))?;
+        Ok(())
+    })
+    .await?;
+
+    Ok(IpcPayload::DiffAnnotationAdded(Box::new(ann)))
+}
+
+async fn handle_diff_annotations_list(
+    state: &Arc<DaemonState>,
+    session_id: SessionId,
+    unresolved_only: bool,
+) -> Result<IpcPayload> {
+    let _ = require_session(&state.store, session_id).await?;
+    let list = spawn_store(state.store.clone(), move |s| {
+        s.list_diff_annotations(session_id, unresolved_only)
+    })
+    .await?;
+    Ok(IpcPayload::DiffAnnotations(list))
+}
+
+async fn handle_diff_review_send(
+    state: &Arc<DaemonState>,
+    session_id: SessionId,
+) -> Result<IpcPayload> {
+    let _ = require_session(&state.store, session_id).await?;
+    let pending = spawn_store(state.store.clone(), move |s| {
+        s.list_diff_annotations(session_id, true)
+    })
+    .await?;
+
+    if pending.is_empty() {
+        return Err(CorvusError::Config(
+            "No hay anotaciones pendientes sobre el diff para enviar revisión".to_string(),
+        ));
+    }
+
+    let review_prompt = format_review_prompt(&pending);
+    let ids: Vec<String> = pending.into_iter().map(|ann| ann.id).collect();
+
+    let session = spawn_store(state.store.clone(), move |s| {
+        s.try_mark_session_busy(session_id)
+    })
+    .await?;
+    let guard = BusySessionGuard::new(state.store.clone(), session_id);
+
+    let outcome = run_prompt_on_session(state, &session, review_prompt).await;
+    match outcome {
+        Ok(IpcPayload::PromptCompleted { response, diff, .. }) => {
+            let resolved_res = spawn_store(state.store.clone(), move |s| {
+                s.mark_diff_annotations_resolved(session_id, &ids)
+            })
+            .await;
+            match resolved_res {
+                Ok(annotations_resolved) => {
+                    guard.finish(SessionStatus::Active).await?;
+                    Ok(IpcPayload::DiffReviewCompleted {
+                        session_id,
+                        annotations_resolved,
+                        response,
+                        diff: Box::new(diff),
+                    })
+                }
+                Err(err) => {
+                    let _ = guard.finish(SessionStatus::Error).await;
+                    Err(err)
+                }
+            }
+        }
+        Ok(_) => {
+            let _ = guard.finish(SessionStatus::Error).await;
+            Err(CorvusError::Storage(
+                "Respuesta interna inesperada al ejecutar revisión de diff".to_string(),
+            ))
+        }
+        Err(err) => {
+            let _ = guard.finish(SessionStatus::Error).await;
+            Err(err)
+        }
+    }
+}
+
+struct DaemonMcpBackend(Arc<DaemonState>);
+
+#[async_trait]
+impl McpBackend for DaemonMcpBackend {
+    async fn memory_query(
+        &self,
+        repo_path: PathBuf,
+        query: String,
+        max_nodes: usize,
+    ) -> Result<Vec<MemoryNodeSummary>> {
+        let graph = Arc::clone(&self.0.graph);
+        let system1 = Arc::clone(&self.0.system1);
+        tokio::task::spawn_blocking(move || {
+            let project_id = ProjectId::from_repo_path(&repo_path);
+            let routing = system1.route_memory_views(&query, CapabilityProfile::LocalMedium)?;
+            let effective_max = if max_nodes == 0 {
+                routing.max_nodes
+            } else {
+                max_nodes
+            };
+            graph.retrieve_with_views(project_id, &query, routing.views, effective_max, true)
+        })
+        .await
+        .map_err(|e| {
+            CorvusError::Storage(format!(
+                "Error en tarea bloqueante de consulta MCP de memoria: {e}"
+            ))
+        })?
+    }
+
+    async fn memory_add(
+        &self,
+        repo_path: Option<PathBuf>,
+        global: bool,
+        title: String,
+        summary: String,
+        body: String,
+    ) -> Result<MemoryNodeSummary> {
+        insert_memory_node(
+            &self.0,
+            MemoryAddArgs {
+                repo_path,
+                global,
+                view: GraphView::Semantic,
+                layer: MemoryLayer::Semantic,
+                title,
+                short_summary: summary,
+                body,
+                tags: vec!["mcp".to_string()],
+            },
+        )
+        .await
+    }
+
+    async fn skill_list(&self) -> Result<Vec<SkillRecord>> {
+        spawn_skills(Arc::clone(&self.0.skills), |skills| {
+            skills.list_records(None)
+        })
+        .await
+    }
+
+    async fn skill_run(
+        &self,
+        name: String,
+        input: String,
+        session_id: Option<SessionId>,
+    ) -> Result<SkillExecOutput> {
+        execute_skill_impl(&self.0, name, input, session_id).await
+    }
+
+    async fn diff_get(&self, session_id: SessionId) -> Result<DiffSummary> {
+        let session = require_session(&self.0.store, session_id).await?;
+        WorktreeManager::diff_async(session.worktree_path).await
+    }
+
+    async fn checkpoint_create(
+        &self,
+        session_id: SessionId,
+        label: String,
+    ) -> Result<CheckpointInfo> {
+        let session = require_session(&self.0.store, session_id).await?;
+        if session.status == SessionStatus::Closed {
+            return Err(CorvusError::PolicyDenied(format!(
+                "No se puede crear checkpoint sobre la sesión cerrada '{session_id}'"
+            )));
+        }
+
+        let cp =
+            CheckpointManager::create_checkpoint_async(session.worktree_path, session_id, label)
+                .await?;
+        let cp_for_store = cp.clone();
+        spawn_store(self.0.store.clone(), move |s| {
+            s.save_checkpoint(&cp_for_store)?;
+            s.append_event(&AgentEventEnvelope::new(
+                session_id,
+                AgentEvent::CheckpointCreated {
+                    checkpoint_id: cp_for_store.id,
+                    label: cp_for_store.label,
+                    tree_hash: cp_for_store.tree_hash,
+                },
+            ))?;
+            Ok(())
+        })
+        .await?;
+        Ok(cp)
+    }
+
+    async fn memory_stats(&self, repo_path: Option<PathBuf>) -> Result<GraphStats> {
+        spawn_graph(Arc::clone(&self.0.graph), move |graph| {
+            let pid = repo_path.as_deref().map(ProjectId::from_repo_path);
+            graph.stats(pid)
+        })
+        .await
+    }
+}
+
+struct RetrievedContext {
+    project_id: ProjectId,
+    views: Vec<GraphView>,
+    nodes_count: usize,
+    used_summaries_only: bool,
+    snippets: Vec<String>,
+}
+
+async fn retrieve_context_snippets(
+    state: &Arc<DaemonState>,
+    repo_path: &Path,
+    query: &str,
+    profile: CapabilityProfile,
+    include_prompt_skills: bool,
+) -> Result<RetrievedContext> {
+    let repo_path_owned = repo_path.to_path_buf();
+    let query_owned = query.to_string();
+    let system1 = Arc::clone(&state.system1);
+    let graph = Arc::clone(&state.graph);
+    let skills = Arc::clone(&state.skills);
+
+    let (project_id, routing, retrieved, prompt_skills) =
+        tokio::task::spawn_blocking(move || -> Result<_> {
+            let project_id = ProjectId::from_repo_path(&repo_path_owned);
+            let routing = system1.route_memory_views(&query_owned, profile)?;
+            let retrieved = graph.retrieve_with_views(
+                project_id,
+                &query_owned,
+                routing.views.clone(),
+                routing.max_nodes,
+                true,
+            )?;
+            let prompt_skills = if include_prompt_skills {
+                skills.active_prompt_skills_summary()?
+            } else {
+                Vec::new()
+            };
+            Ok((project_id, routing, retrieved, prompt_skills))
+        })
+        .await
+        .map_err(|e| {
+            CorvusError::Storage(format!(
+                "Error en tarea bloqueante de recuperación de contexto: {e}"
+            ))
+        })??;
+
+    let used_summaries_only = profile.summary_only_memory();
+    let mut snippets: Vec<String> = retrieved
+        .iter()
+        .map(|node| {
+            if used_summaries_only {
+                format!("[{}] {}: {}", node.view, node.title, node.short_summary)
+            } else {
+                let body = node.body.as_deref().unwrap_or("").trim();
+                if body.is_empty() {
+                    format!("[{}] {}: {}", node.view, node.title, node.short_summary)
+                } else {
+                    format!(
+                        "[{}] {}: {}\n{}",
+                        node.view, node.title, node.short_summary, body
+                    )
+                }
+            }
+        })
+        .collect();
+
+    for (skill_name, summary) in prompt_skills {
+        snippets.push(format!("[SKILL ACTIVA: {skill_name}] {summary}"));
+    }
+
+    Ok(RetrievedContext {
+        project_id,
+        views: routing.views,
+        nodes_count: retrieved.len(),
+        used_summaries_only,
+        snippets,
+    })
+}
+
+fn spawn_event_forwarder(
+    store: EventStore,
+    session_id: SessionId,
+) -> (mpsc::Sender<AgentEvent>, tokio::task::JoinHandle<()>) {
+    let (event_tx, mut event_rx) = mpsc::channel::<AgentEvent>(128);
+    let forwarder = tokio::spawn(async move {
+        while let Some(ev) = event_rx.recv().await {
+            let env = AgentEventEnvelope::new(session_id, ev);
+            if let Err(err) = spawn_store(store.clone(), move |s| s.append_event(&env)).await {
+                warn!(%session_id, "No se pudo persistir evento en tiempo real: {err}");
+            }
+        }
+    });
+    (event_tx, forwarder)
+}
+
+async fn spawn_skills<F, T>(skills: Arc<LocalSkillRegistry>, f: F) -> Result<T>
+where
+    F: FnOnce(&LocalSkillRegistry) -> Result<T> + Send + 'static,
+    T: Send + 'static,
+{
+    tokio::task::spawn_blocking(move || f(&skills))
+        .await
+        .map_err(|e| {
+            CorvusError::Storage(format!(
+                "Error en tarea bloqueante de LocalSkillRegistry: {e}"
+            ))
+        })?
 }
 
 async fn require_session(store: &EventStore, session_id: SessionId) -> Result<SessionSummary> {

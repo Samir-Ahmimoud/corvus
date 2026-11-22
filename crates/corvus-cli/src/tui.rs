@@ -6,9 +6,10 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use corvus_core::{
-    AgentEvent, AgentEventEnvelope, CapabilityProfile, CheckpointInfo, DiffSummary,
-    FileChangeStatus, HealthStatus, InboxProposal, InboxProposalStatus, NetworkPolicy, SessionId,
-    SessionStatus, SessionSummary, SystemOneMetrics,
+    AgentEvent, AgentEventEnvelope, CapabilityProfile, CheckpointInfo, DagStepStatus,
+    DiffAnnotation, DiffSummary, FileChangeStatus, HealthStatus, InboxProposal,
+    InboxProposalStatus, NetworkPolicy, SessionId, SessionStatus, SessionSummary, SkillRecord,
+    SkillStatus, SystemOneMetrics,
 };
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crossterm::execute;
@@ -25,11 +26,11 @@ use tokio::sync::mpsc;
 use tracing::{debug, warn};
 use uuid::Uuid;
 
-use crate::client::{IpcClient, PromptOutcome};
+use crate::client::{DiffReviewOutcome, IpcClient, PromptOutcome};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
 const BUSY_REFRESH_INTERVAL: Duration = Duration::from_millis(450);
-const SHORTCUTS_BAR: &str = " [i] Prompt  [n] Nueva sesión  [d] Diff/CP/Inbox  [a/x] Aprobar/Rechazar  [r] Rollback  [Tab] Panel  [R] Refrescar  [q] Salir ";
+const SHORTCUTS_BAR: &str = " [i] Prompt  [n] Nueva sesión  [d] Tabs  [a/x] Decidir  [c/v] Anotar/Revisar Diff  [r] Rollback  [R] Refrescar  [q] Salir ";
 
 /// Pestaña activa del panel derecho de la TUI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -38,6 +39,7 @@ pub enum RightTab {
     Diff,
     Checkpoints,
     Inbox,
+    Skills,
 }
 
 impl RightTab {
@@ -45,7 +47,8 @@ impl RightTab {
         match self {
             Self::Diff => Self::Checkpoints,
             Self::Checkpoints => Self::Inbox,
-            Self::Inbox => Self::Diff,
+            Self::Inbox => Self::Skills,
+            Self::Skills => Self::Diff,
         }
     }
 
@@ -54,6 +57,7 @@ impl RightTab {
             Self::Diff => FocusedPane::Diff,
             Self::Checkpoints => FocusedPane::Checkpoints,
             Self::Inbox => FocusedPane::Inbox,
+            Self::Skills => FocusedPane::Skills,
         }
     }
 }
@@ -66,6 +70,7 @@ pub enum FocusedPane {
     Diff,
     Checkpoints,
     Inbox,
+    Skills,
 }
 
 /// Modo de entrada de teclado actual en la barra inferior.
@@ -74,6 +79,7 @@ pub enum InputMode {
     Normal,
     Prompt,
     NewSessionRepo,
+    DiffAnnotation,
 }
 
 /// Estado completo y testable de la interfaz TUI.
@@ -86,10 +92,13 @@ pub struct TuiState {
     pub event_scroll: usize,
     pub diff: Option<DiffSummary>,
     pub diff_scroll: usize,
+    pub diff_annotations: Vec<DiffAnnotation>,
     pub checkpoints: Vec<CheckpointInfo>,
     pub selected_checkpoint: usize,
     pub inbox_proposals: Vec<InboxProposal>,
     pub selected_proposal: usize,
+    pub skills: Vec<SkillRecord>,
+    pub selected_skill: usize,
     pub system1_metrics: Option<SystemOneMetrics>,
     pub focused: FocusedPane,
     pub right_tab: RightTab,
@@ -109,10 +118,13 @@ impl Default for TuiState {
             event_scroll: 0,
             diff: None,
             diff_scroll: 0,
+            diff_annotations: Vec::new(),
             checkpoints: Vec::new(),
             selected_checkpoint: 0,
             inbox_proposals: Vec::new(),
             selected_proposal: 0,
+            skills: Vec::new(),
+            selected_skill: 0,
             system1_metrics: None,
             focused: FocusedPane::Sessions,
             right_tab: RightTab::Diff,
@@ -143,6 +155,12 @@ impl TuiState {
         self.inbox_proposals.get(self.selected_proposal)
     }
 
+    /// Devuelve la skill seleccionada actualmente, si existe.
+    #[must_use]
+    pub fn current_skill(&self) -> Option<&SkillRecord> {
+        self.skills.get(self.selected_skill)
+    }
+
     fn clamp_indices(&mut self) {
         if self.sessions.is_empty() {
             self.selected_session = 0;
@@ -160,6 +178,12 @@ impl TuiState {
             self.selected_proposal = 0;
         } else if self.selected_proposal >= self.inbox_proposals.len() {
             self.selected_proposal = self.inbox_proposals.len() - 1;
+        }
+
+        if self.skills.is_empty() {
+            self.selected_skill = 0;
+        } else if self.selected_skill >= self.skills.len() {
+            self.selected_skill = self.skills.len() - 1;
         }
     }
 }
@@ -197,9 +221,15 @@ impl Drop for TerminalGuard {
     }
 }
 
-struct PromptTaskResult {
-    session_id: SessionId,
-    outcome: Result<PromptOutcome>,
+enum AsyncTaskResult {
+    Prompt {
+        session_id: SessionId,
+        outcome: Result<PromptOutcome>,
+    },
+    DiffReview {
+        session_id: SessionId,
+        outcome: Result<DiffReviewOutcome>,
+    },
 }
 
 /// Renderiza por completo la interfaz TUI sobre el `Frame` proporcionado.
@@ -419,87 +449,134 @@ fn draw_right_pane(frame: &mut Frame<'_>, area: Rect, state: &TuiState) {
         RightTab::Diff => draw_diff_pane(frame, area, state),
         RightTab::Checkpoints => draw_checkpoints_pane(frame, area, state),
         RightTab::Inbox => draw_inbox_pane(frame, area, state),
+        RightTab::Skills => draw_skills_pane(frame, area, state),
     }
 }
 
 fn draw_diff_pane(frame: &mut Frame<'_>, area: Rect, state: &TuiState) {
     let focused = state.focused == FocusedPane::Diff;
-    let title = match &state.diff {
+    let pending_inbox = state
+        .inbox_proposals
+        .iter()
+        .filter(|p| p.status == InboxProposalStatus::Pending)
+        .count();
+    let skills_count = state.skills.len();
+    let pending_annotations: Vec<&DiffAnnotation> = state
+        .diff_annotations
+        .iter()
+        .filter(|a| !a.resolved)
+        .collect();
+    let annot_count = pending_annotations.len();
+    let title = format!(
+        " [Diff] | CP | Inbox ({pending_inbox}) | Skills ({skills_count}) | Anot({annot_count}) "
+    );
+    let bottom_title = match &state.diff {
         Some(diff) => format!(
-            " Diff (+{} -{}) [1:Diff 2:CP 3:Inbox] ",
+            " +{} -{} | [c] Anotar  [v] Revisar diff ",
             diff.total_additions, diff.total_deletions
         ),
-        None => " Diff [1:Diff 2:CP 3:Inbox] ".to_string(),
+        None => " [c] Anotar  [v] Revisar diff ".to_string(),
     };
     let block = Block::bordered()
         .title(title)
+        .title_bottom(Line::from(Span::styled(
+            bottom_title,
+            Style::default().fg(Color::Cyan),
+        )))
         .border_style(pane_border_style(focused));
 
-    let Some(diff) = &state.diff else {
-        let empty = Paragraph::new("Sin diff disponible.")
+    let has_diff_content = state
+        .diff
+        .as_ref()
+        .is_some_and(|d| !d.files.is_empty() || !d.unified_patch.trim().is_empty());
+
+    if !has_diff_content && pending_annotations.is_empty() {
+        let msg = if state.diff.is_some() {
+            "Worktree limpio (sin cambios pendientes)."
+        } else {
+            "Sin diff disponible."
+        };
+        let empty = Paragraph::new(msg)
             .style(Style::default().fg(Color::DarkGray))
             .block(block);
         frame.render_widget(empty, area);
         return;
-    };
-
-    if diff.files.is_empty() && diff.unified_patch.trim().is_empty() {
-        let clean = Paragraph::new("Worktree limpio (sin cambios pendientes).")
-            .style(Style::default().fg(Color::DarkGray))
-            .block(block);
-        frame.render_widget(clean, area);
-        return;
     }
 
     let mut lines: Vec<Line<'_>> = Vec::new();
-    for file in &diff.files {
-        let status_char = match file.status {
-            FileChangeStatus::Modified => "M",
-            FileChangeStatus::Added => "A",
-            FileChangeStatus::Deleted => "D",
-            FileChangeStatus::Renamed => "R",
-            FileChangeStatus::Untracked => "?",
-        };
-        lines.push(Line::from(vec![
-            Span::styled(
-                format!("[{status_char}] "),
-                Style::default()
-                    .fg(Color::Yellow)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::raw(file.path.clone()),
-            Span::styled(
-                format!(" (+{} -{})", file.additions, file.deletions),
-                Style::default().fg(Color::DarkGray),
-            ),
-        ]));
-    }
-
-    if !diff.unified_patch.trim().is_empty() {
-        if !lines.is_empty() {
+    if !pending_annotations.is_empty() {
+        lines.push(Line::from(Span::styled(
+            format!("Anotaciones pendientes ({annot_count}) — [v] enviar revisión:"),
+            Style::default()
+                .fg(Color::Magenta)
+                .add_modifier(Modifier::BOLD),
+        )));
+        for ann in &pending_annotations {
+            lines.push(Line::from(vec![
+                Span::styled(
+                    format!("  @{}:{}: ", ann.file_path, ann.line),
+                    Style::default()
+                        .fg(Color::Yellow)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::raw(ann.comment.clone()),
+            ]));
+        }
+        if has_diff_content {
             lines.push(Line::from(""));
         }
-        for raw_line in diff.unified_patch.lines() {
-            let style = if raw_line.starts_with("@@") {
-                Style::default()
-                    .fg(Color::Cyan)
-                    .add_modifier(Modifier::BOLD)
-            } else if raw_line.starts_with("+++")
-                || raw_line.starts_with("---")
-                || raw_line.starts_with("diff ")
-                || raw_line.starts_with("index ")
-            {
-                Style::default()
-                    .fg(Color::Yellow)
-                    .add_modifier(Modifier::BOLD)
-            } else if raw_line.starts_with('+') {
-                Style::default().fg(Color::Green)
-            } else if raw_line.starts_with('-') {
-                Style::default().fg(Color::Red)
-            } else {
-                Style::default().fg(Color::Gray)
+    }
+
+    if let Some(diff) = &state.diff {
+        for file in &diff.files {
+            let status_char = match file.status {
+                FileChangeStatus::Modified => "M",
+                FileChangeStatus::Added => "A",
+                FileChangeStatus::Deleted => "D",
+                FileChangeStatus::Renamed => "R",
+                FileChangeStatus::Untracked => "?",
             };
-            lines.push(Line::from(Span::styled(raw_line.to_string(), style)));
+            lines.push(Line::from(vec![
+                Span::styled(
+                    format!("[{status_char}] "),
+                    Style::default()
+                        .fg(Color::Yellow)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::raw(file.path.clone()),
+                Span::styled(
+                    format!(" (+{} -{})", file.additions, file.deletions),
+                    Style::default().fg(Color::DarkGray),
+                ),
+            ]));
+        }
+
+        if !diff.unified_patch.trim().is_empty() {
+            if !diff.files.is_empty() {
+                lines.push(Line::from(""));
+            }
+            for raw_line in diff.unified_patch.lines() {
+                let style = if raw_line.starts_with("@@") {
+                    Style::default()
+                        .fg(Color::Cyan)
+                        .add_modifier(Modifier::BOLD)
+                } else if raw_line.starts_with("+++")
+                    || raw_line.starts_with("---")
+                    || raw_line.starts_with("diff ")
+                    || raw_line.starts_with("index ")
+                {
+                    Style::default()
+                        .fg(Color::Yellow)
+                        .add_modifier(Modifier::BOLD)
+                } else if raw_line.starts_with('+') {
+                    Style::default().fg(Color::Green)
+                } else if raw_line.starts_with('-') {
+                    Style::default().fg(Color::Red)
+                } else {
+                    Style::default().fg(Color::Gray)
+                };
+                lines.push(Line::from(Span::styled(raw_line.to_string(), style)));
+            }
         }
     }
 
@@ -512,7 +589,7 @@ fn draw_checkpoints_pane(frame: &mut Frame<'_>, area: Rect, state: &TuiState) {
     let focused = state.focused == FocusedPane::Checkpoints;
     let block = Block::bordered()
         .title(format!(
-            " Checkpoints Sombra ({}) [d/1-3] ",
+            " Checkpoints Sombra ({}) [d/1-4] ",
             state.checkpoints.len()
         ))
         .border_style(pane_border_style(focused));
@@ -575,7 +652,7 @@ fn draw_inbox_pane(frame: &mut Frame<'_>, area: Rect, state: &TuiState) {
         .count();
     let block = Block::bordered()
         .title(format!(
-            " Inbox ({pending_count}/{}) [d/1-3] ",
+            " Inbox ({pending_count}/{}) [d/1-4] ",
             state.inbox_proposals.len()
         ))
         .title_bottom(Line::from(Span::styled(
@@ -663,6 +740,110 @@ fn format_proposal_status(status: InboxProposalStatus) -> (&'static str, Color) 
         InboxProposalStatus::Approved => ("APPROVED", Color::Green),
         InboxProposalStatus::Rejected => ("REJECTED", Color::Red),
     }
+}
+
+fn format_skill_status(status: SkillStatus) -> (&'static str, Color) {
+    match status {
+        SkillStatus::Active => ("ACTIVE", Color::Green),
+        SkillStatus::Quarantined => ("QUARANTINED", Color::Yellow),
+        SkillStatus::Rejected => ("REJECTED", Color::Red),
+        SkillStatus::Superseded => ("SUPERSEDED", Color::DarkGray),
+    }
+}
+
+fn draw_skills_pane(frame: &mut Frame<'_>, area: Rect, state: &TuiState) {
+    let focused = state.focused == FocusedPane::Skills;
+    let quarantined_count = state
+        .skills
+        .iter()
+        .filter(|s| s.status == SkillStatus::Quarantined)
+        .count();
+    let block = Block::bordered()
+        .title(format!(
+            " Skills ({quarantined_count}/{}) [d/1-4] ",
+            state.skills.len()
+        ))
+        .title_bottom(Line::from(Span::styled(
+            " [a] Aprobar  [x] Rechazar ",
+            Style::default().fg(Color::Cyan),
+        )))
+        .border_style(pane_border_style(focused));
+
+    if state.skills.is_empty() {
+        let empty = Paragraph::new(
+            "Sin skills registradas.\nUsa `corvus skill install` o `corvus skill draft`.",
+        )
+        .style(Style::default().fg(Color::DarkGray))
+        .wrap(Wrap { trim: false })
+        .block(block);
+        frame.render_widget(empty, area);
+        return;
+    }
+
+    let inner_width = area.width.saturating_sub(6).max(16) as usize;
+    let items: Vec<ListItem<'_>> = state
+        .skills
+        .iter()
+        .map(|skill| {
+            let (status_tag, status_color) = format_skill_status(skill.status);
+            let mut lines = vec![
+                Line::from(vec![
+                    Span::styled(
+                        format!("[{status_tag}] "),
+                        Style::default()
+                            .fg(status_color)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled(
+                        skill.manifest.name.clone(),
+                        Style::default().add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled(
+                        format!(" v{}", skill.manifest.version),
+                        Style::default().fg(Color::Cyan),
+                    ),
+                ]),
+                Line::from(Span::styled(
+                    format!(
+                        "  {} · risk={} ({})",
+                        skill.manifest.execution_mode,
+                        skill.scan_report.risk_score,
+                        skill.scan_report.verdict
+                    ),
+                    Style::default().fg(Color::Gray),
+                )),
+            ];
+
+            if !skill.manifest.description.trim().is_empty() {
+                for chunk in wrap_text(&skill.manifest.description, inner_width) {
+                    lines.push(Line::from(Span::styled(
+                        format!("  {chunk}"),
+                        Style::default().fg(Color::DarkGray),
+                    )));
+                }
+            }
+
+            ListItem::new(lines)
+        })
+        .collect();
+
+    let mut list_state = ListState::default();
+    list_state.select(Some(
+        state
+            .selected_skill
+            .min(state.skills.len().saturating_sub(1)),
+    ));
+
+    // Mantener highlight sin `fg` para preservar el color semántico de los badges.
+    let list = List::new(items)
+        .block(block)
+        .highlight_symbol("▶ ")
+        .highlight_style(
+            Style::default()
+                .bg(Color::DarkGray)
+                .add_modifier(Modifier::BOLD),
+        );
+    frame.render_stateful_widget(list, area, &mut list_state);
 }
 
 fn wrap_text(text: &str, max_chars: usize) -> Vec<String> {
@@ -759,6 +940,20 @@ fn draw_bottom_bar(frame: &mut Frame<'_>, area: Rect, state: &TuiState) {
                 Span::styled("_", Style::default().fg(Color::Yellow)),
             ]),
             Color::Yellow,
+        ),
+        InputMode::DiffAnnotation => (
+            " Anotar diff: archivo:linea comentario (Enter: guardar | Esc: cancelar) ",
+            Line::from(vec![
+                Span::styled(
+                    "anotar> ",
+                    Style::default()
+                        .fg(Color::Magenta)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::raw(state.input_buffer.clone()),
+                Span::styled("_", Style::default().fg(Color::Magenta)),
+            ]),
+            Color::Magenta,
         ),
     };
 
@@ -941,6 +1136,72 @@ fn format_event_line(env: &AgentEventEnvelope) -> Line<'static> {
             Color::LightMagenta,
             format!("entrenado: {labeled_examples} ej. ({accuracy_pct}% acc)"),
         ),
+        AgentEvent::SkillQuarantined {
+            name,
+            version,
+            risk_score,
+        } => (
+            "SKILL?",
+            Color::Yellow,
+            format!("{name} v{version} en cuarentena (riesgo {risk_score})"),
+        ),
+        AgentEvent::SkillStatusChanged { name, status } => {
+            let status_color = format_skill_status(*status).1;
+            ("SKILL", status_color, format!("{name} -> {status}"))
+        }
+        AgentEvent::SkillExecuted {
+            name,
+            mode,
+            success,
+        } => (
+            if *success { "SKILL OK" } else { "SKILL ERR" },
+            if *success { Color::Green } else { Color::Red },
+            format!("{name} ({mode})"),
+        ),
+        AgentEvent::ByoaExecuted {
+            preset,
+            exit_code,
+            duration_ms,
+        } => (
+            "BYOA",
+            if *exit_code == 0 {
+                Color::Cyan
+            } else {
+                Color::Red
+            },
+            format!("{preset} exit={exit_code} ({duration_ms} ms)"),
+        ),
+        AgentEvent::FanOutCompleted {
+            run_id,
+            candidates,
+            winner,
+        } => (
+            "FANOUT",
+            Color::LightBlue,
+            format!(
+                "{run_id}: {candidates} cand., ganador={}",
+                winner.as_deref().unwrap_or("ninguno")
+            ),
+        ),
+        AgentEvent::DagStepFinished {
+            pipeline,
+            step_id,
+            status,
+        } => {
+            let step_color = match status {
+                DagStepStatus::Succeeded => Color::Green,
+                DagStepStatus::Failed => Color::Red,
+                DagStepStatus::Skipped => Color::DarkGray,
+            };
+            (
+                "DAG",
+                step_color,
+                format!("{pipeline}/{step_id} -> {status}"),
+            )
+        }
+        AgentEvent::DiffAnnotated { file_path, line } => {
+            ("ANOT", Color::Magenta, format!("{file_path}:{line}"))
+        }
     };
 
     Line::from(vec![
@@ -959,43 +1220,14 @@ pub async fn run_tui(client: IpcClient, default_model: String) -> Result<()> {
     let mut state = TuiState::default();
     refresh_all(&client, &mut state).await;
 
-    let (prompt_tx, mut prompt_rx) = mpsc::unbounded_channel::<PromptTaskResult>();
+    let (task_tx, mut task_rx) = mpsc::unbounded_channel::<AsyncTaskResult>();
     let mut last_busy_refresh = Instant::now();
 
     loop {
         guard.terminal.draw(|frame| draw_tui(frame, &state))?;
 
-        while let Ok(done) = prompt_rx.try_recv() {
-            state.busy = false;
-            match done.outcome {
-                Ok(outcome) => {
-                    state.status_line = if let Some(breaker) = outcome.tripped_breaker {
-                        format!(
-                            "Circuit breaker ({breaker}) tras {} iteraciones",
-                            outcome.iterations
-                        )
-                    } else {
-                        format!(
-                            "Turno completado ({} iter, {} tok, +{} -{})",
-                            outcome.iterations,
-                            outcome.total_tokens,
-                            outcome.diff.total_additions,
-                            outcome.diff.total_deletions
-                        )
-                    };
-                    if state
-                        .current_session()
-                        .is_some_and(|s| s.session_id == done.session_id)
-                    {
-                        state.diff = Some(outcome.diff);
-                    }
-                }
-                Err(err) => {
-                    state.status_line = format!("Error ejecutando prompt: {err}");
-                }
-            }
-            refresh_selected_session(&client, &mut state).await;
-            refresh_inbox_and_system1(&client, &mut state).await;
+        while let Ok(done) = task_rx.try_recv() {
+            apply_async_task_result(done, &client, &mut state).await;
         }
 
         if state.busy && last_busy_refresh.elapsed() >= BUSY_REFRESH_INTERVAL {
@@ -1009,7 +1241,7 @@ pub async fn run_tui(client: IpcClient, default_model: String) -> Result<()> {
             if key.kind != KeyEventKind::Press {
                 continue;
             }
-            if handle_key_event(key, &client, &default_model, &prompt_tx, &mut state).await {
+            if handle_key_event(key, &client, &default_model, &task_tx, &mut state).await {
                 break;
             }
         }
@@ -1018,11 +1250,72 @@ pub async fn run_tui(client: IpcClient, default_model: String) -> Result<()> {
     Ok(())
 }
 
+async fn apply_async_task_result(done: AsyncTaskResult, client: &IpcClient, state: &mut TuiState) {
+    state.busy = false;
+    match done {
+        AsyncTaskResult::Prompt {
+            session_id,
+            outcome,
+        } => match outcome {
+            Ok(outcome) => {
+                state.status_line = if let Some(breaker) = outcome.tripped_breaker {
+                    format!(
+                        "Circuit breaker ({breaker}) tras {} iteraciones",
+                        outcome.iterations
+                    )
+                } else {
+                    format!(
+                        "Turno completado ({} iter, {} tok, +{} -{})",
+                        outcome.iterations,
+                        outcome.total_tokens,
+                        outcome.diff.total_additions,
+                        outcome.diff.total_deletions
+                    )
+                };
+                if state
+                    .current_session()
+                    .is_some_and(|s| s.session_id == session_id)
+                {
+                    state.diff = Some(outcome.diff);
+                }
+            }
+            Err(err) => {
+                state.status_line = format!("Error ejecutando prompt: {err}");
+            }
+        },
+        AsyncTaskResult::DiffReview {
+            session_id,
+            outcome,
+        } => match outcome {
+            Ok(outcome) => {
+                state.status_line = format!(
+                    "Revisión completada ({} anot. resueltas, +{} -{})",
+                    outcome.annotations_resolved,
+                    outcome.diff.total_additions,
+                    outcome.diff.total_deletions
+                );
+                if state
+                    .current_session()
+                    .is_some_and(|s| s.session_id == session_id)
+                {
+                    state.diff = Some(outcome.diff);
+                }
+            }
+            Err(err) => {
+                state.status_line = format!("Error revisando diff: {err}");
+            }
+        },
+    }
+    refresh_selected_session(client, state).await;
+    refresh_inbox_and_system1(client, state).await;
+    refresh_skills(client, state).await;
+}
+
 async fn handle_key_event(
     key: KeyEvent,
     client: &IpcClient,
     default_model: &str,
-    prompt_tx: &mpsc::UnboundedSender<PromptTaskResult>,
+    task_tx: &mpsc::UnboundedSender<AsyncTaskResult>,
     state: &mut TuiState,
 ) -> bool {
     if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
@@ -1030,20 +1323,32 @@ async fn handle_key_event(
     }
 
     match state.input_mode {
-        InputMode::Normal => handle_normal_key(key.code, client, state).await,
-        InputMode::Prompt | InputMode::NewSessionRepo => {
-            handle_input_key(key.code, client, default_model, prompt_tx, state).await;
+        InputMode::Normal => {
+            handle_normal_key_with_tasks(key.code, client, Some(task_tx), state).await
+        }
+        InputMode::Prompt | InputMode::NewSessionRepo | InputMode::DiffAnnotation => {
+            handle_input_key(key.code, client, default_model, task_tx, state).await;
             false
         }
     }
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 async fn handle_normal_key(code: KeyCode, client: &IpcClient, state: &mut TuiState) -> bool {
+    handle_normal_key_with_tasks(code, client, None, state).await
+}
+
+async fn handle_normal_key_with_tasks(
+    code: KeyCode,
+    client: &IpcClient,
+    task_tx: Option<&mpsc::UnboundedSender<AsyncTaskResult>>,
+    state: &mut TuiState,
+) -> bool {
     match code {
         KeyCode::Char('q') => return true,
         KeyCode::Char('i') => {
             if state.busy {
-                state.status_line = "Sesión ocupada ejecutando prompt actual...".to_string();
+                state.status_line = "Sesión ocupada ejecutando tarea actual...".to_string();
             } else if state.current_session().is_some() {
                 state.input_mode = InputMode::Prompt;
                 state.input_buffer.clear();
@@ -1058,12 +1363,32 @@ async fn handle_normal_key(code: KeyCode, client: &IpcClient, state: &mut TuiSta
             state.input_buffer.clear();
             state.status_line = "Introduce la ruta al repositorio Git...".to_string();
         }
+        KeyCode::Char('c') => {
+            if state.busy {
+                state.status_line = "Sesión ocupada ejecutando tarea actual...".to_string();
+            } else if state.current_session().is_some() {
+                state.input_mode = InputMode::DiffAnnotation;
+                state.input_buffer.clear();
+                state.status_line =
+                    "Anotar diff (formato: archivo:linea comentario)...".to_string();
+            } else {
+                state.status_line =
+                    "No hay sesiones activas para anotar diff. Pulsa [n] para crear una."
+                        .to_string();
+            }
+        }
+        KeyCode::Char('v') => {
+            trigger_diff_review(client, task_tx, state).await;
+        }
         KeyCode::Char('d') => {
             let next_tab = state.right_tab.next();
             state.right_tab = next_tab;
             if matches!(
                 state.focused,
-                FocusedPane::Diff | FocusedPane::Checkpoints | FocusedPane::Inbox
+                FocusedPane::Diff
+                    | FocusedPane::Checkpoints
+                    | FocusedPane::Inbox
+                    | FocusedPane::Skills
             ) {
                 state.focused = next_tab.focused_pane();
             }
@@ -1080,22 +1405,12 @@ async fn handle_normal_key(code: KeyCode, client: &IpcClient, state: &mut TuiSta
             state.right_tab = RightTab::Inbox;
             state.focused = FocusedPane::Inbox;
         }
-        KeyCode::Char('a') => {
-            if state.right_tab == RightTab::Inbox {
-                decide_selected_proposal(client, state, true).await;
-            } else {
-                state.status_line =
-                    "Abre la pestaña Inbox ([d] o [3]) para aprobar propuestas".to_string();
-            }
+        KeyCode::Char('4') => {
+            state.right_tab = RightTab::Skills;
+            state.focused = FocusedPane::Skills;
         }
-        KeyCode::Char('x') => {
-            if state.right_tab == RightTab::Inbox {
-                decide_selected_proposal(client, state, false).await;
-            } else {
-                state.status_line =
-                    "Abre la pestaña Inbox ([d] o [3]) para rechazar propuestas".to_string();
-            }
-        }
+        KeyCode::Char('a') => handle_approve_or_reject(client, state, true).await,
+        KeyCode::Char('x') => handle_approve_or_reject(client, state, false).await,
         KeyCode::Tab => {
             state.focused = match state.focused {
                 FocusedPane::Sessions => FocusedPane::Events,
@@ -1111,12 +1426,20 @@ async fn handle_normal_key(code: KeyCode, client: &IpcClient, state: &mut TuiSta
                     state.right_tab = RightTab::Inbox;
                     FocusedPane::Inbox
                 }
-                FocusedPane::Inbox => FocusedPane::Sessions,
+                FocusedPane::Inbox => {
+                    state.right_tab = RightTab::Skills;
+                    FocusedPane::Skills
+                }
+                FocusedPane::Skills => FocusedPane::Sessions,
             };
         }
         KeyCode::BackTab => {
             state.focused = match state.focused {
                 FocusedPane::Sessions => {
+                    state.right_tab = RightTab::Skills;
+                    FocusedPane::Skills
+                }
+                FocusedPane::Skills => {
                     state.right_tab = RightTab::Inbox;
                     FocusedPane::Inbox
                 }
@@ -1155,11 +1478,75 @@ async fn handle_normal_key(code: KeyCode, client: &IpcClient, state: &mut TuiSta
     false
 }
 
+async fn handle_approve_or_reject(client: &IpcClient, state: &mut TuiState, approve: bool) {
+    match state.right_tab {
+        RightTab::Inbox => decide_selected_proposal(client, state, approve).await,
+        RightTab::Skills => decide_selected_skill(client, state, approve).await,
+        RightTab::Diff | RightTab::Checkpoints => {
+            let verb = if approve { "aprobar" } else { "rechazar" };
+            state.status_line = format!("Abre Inbox ([3]) o Skills ([4]) para {verb}");
+        }
+    }
+}
+
+async fn trigger_diff_review(
+    client: &IpcClient,
+    task_tx: Option<&mpsc::UnboundedSender<AsyncTaskResult>>,
+    state: &mut TuiState,
+) {
+    if state.busy {
+        state.status_line = "Sesión ocupada ejecutando tarea actual...".to_string();
+        return;
+    }
+    let Some(session) = state.current_session() else {
+        state.status_line = "No hay sesión seleccionada.".to_string();
+        return;
+    };
+    let pending_count = state
+        .diff_annotations
+        .iter()
+        .filter(|a| !a.resolved)
+        .count();
+    if pending_count == 0 {
+        state.status_line = "No hay anotaciones pendientes para revisar.".to_string();
+        return;
+    }
+
+    let session_id = session.session_id;
+    let branch_name = session.branch_name.clone();
+    if let Some(tx) = task_tx {
+        let client_clone = client.clone();
+        let tx = tx.clone();
+        state.busy = true;
+        state.status_line =
+            format!("Enviando {pending_count} anotaciones de diff a {branch_name}...");
+        tokio::spawn(async move {
+            let outcome = client_clone.diff_review_send(session_id).await;
+            let _ = tx.send(AsyncTaskResult::DiffReview {
+                session_id,
+                outcome,
+            });
+        });
+    } else {
+        state.busy = true;
+        let outcome = client.diff_review_send(session_id).await;
+        apply_async_task_result(
+            AsyncTaskResult::DiffReview {
+                session_id,
+                outcome,
+            },
+            client,
+            state,
+        )
+        .await;
+    }
+}
+
 async fn handle_input_key(
     code: KeyCode,
     client: &IpcClient,
     default_model: &str,
-    prompt_tx: &mpsc::UnboundedSender<PromptTaskResult>,
+    task_tx: &mpsc::UnboundedSender<AsyncTaskResult>,
     state: &mut TuiState,
 ) {
     match code {
@@ -1194,12 +1581,12 @@ async fn handle_input_key(
                     let session_id = session.session_id;
                     let branch_name = session.branch_name.clone();
                     let client_clone = client.clone();
-                    let tx = prompt_tx.clone();
+                    let tx = task_tx.clone();
                     state.busy = true;
                     state.status_line = format!("Ejecutando prompt en {branch_name}...");
                     tokio::spawn(async move {
                         let outcome = client_clone.send_prompt(session_id, text).await;
-                        let _ = tx.send(PromptTaskResult {
+                        let _ = tx.send(AsyncTaskResult::Prompt {
                             session_id,
                             outcome,
                         });
@@ -1233,11 +1620,66 @@ async fn handle_input_key(
                         }
                     }
                 }
+                InputMode::DiffAnnotation => {
+                    let Some(session_id) = state.current_session().map(|s| s.session_id) else {
+                        state.status_line = "No hay sesión seleccionada".to_string();
+                        return;
+                    };
+                    match parse_diff_annotation_input(&text) {
+                        Ok((file_path, line, comment)) => {
+                            match client
+                                .diff_annotate(session_id, file_path, line, comment)
+                                .await
+                            {
+                                Ok(ann) => {
+                                    refresh_selected_session(client, state).await;
+                                    state.status_line = format!(
+                                        "Anotación guardada en {}:{}",
+                                        ann.file_path, ann.line
+                                    );
+                                }
+                                Err(err) => {
+                                    state.status_line = format!("Error guardando anotación: {err}");
+                                }
+                            }
+                        }
+                        Err(msg) => {
+                            state.status_line = msg.to_string();
+                        }
+                    }
+                }
                 InputMode::Normal => {}
             }
         }
         _ => {}
     }
+}
+
+fn parse_diff_annotation_input(
+    raw: &str,
+) -> std::result::Result<(String, u32, String), &'static str> {
+    let Some((loc, rest)) = raw.trim().split_once(char::is_whitespace) else {
+        return Err("Formato inválido. Usa: archivo:linea comentario");
+    };
+    let comment = rest.trim();
+    if comment.is_empty() {
+        return Err("Debes escribir un comentario tras archivo:linea");
+    }
+    let Some((file_part, line_part)) = loc.rsplit_once(':') else {
+        return Err("Falta `:linea`. Usa: archivo:linea comentario");
+    };
+    let file_path = file_part.trim();
+    if file_path.is_empty() {
+        return Err("La ruta del archivo no puede estar vacía");
+    }
+    let line: u32 = line_part
+        .trim()
+        .parse()
+        .map_err(|_| "Número de línea inválido (usa un entero positivo)")?;
+    if line == 0 {
+        return Err("El número de línea debe ser mayor que 0");
+    }
+    Ok((file_path.to_string(), line, comment.to_string()))
 }
 
 async fn move_selection_up(client: &IpcClient, state: &mut TuiState, step: usize) {
@@ -1262,6 +1704,9 @@ async fn move_selection_up(client: &IpcClient, state: &mut TuiState, step: usize
         }
         FocusedPane::Inbox => {
             state.selected_proposal = state.selected_proposal.saturating_sub(step);
+        }
+        FocusedPane::Skills => {
+            state.selected_skill = state.selected_skill.saturating_sub(step);
         }
     }
 }
@@ -1297,6 +1742,12 @@ async fn move_selection_down(client: &IpcClient, state: &mut TuiState, step: usi
             if !state.inbox_proposals.is_empty() {
                 let max_idx = state.inbox_proposals.len() - 1;
                 state.selected_proposal = (state.selected_proposal + step).min(max_idx);
+            }
+        }
+        FocusedPane::Skills => {
+            if !state.skills.is_empty() {
+                let max_idx = state.skills.len() - 1;
+                state.selected_skill = (state.selected_skill + step).min(max_idx);
             }
         }
     }
@@ -1362,6 +1813,32 @@ async fn decide_selected_proposal(client: &IpcClient, state: &mut TuiState, appr
     }
 }
 
+async fn decide_selected_skill(client: &IpcClient, state: &mut TuiState, approve: bool) {
+    let Some(skill) = state.current_skill().cloned() else {
+        state.status_line = "No hay skill seleccionada".to_string();
+        return;
+    };
+
+    let name = skill.manifest.name;
+    match client.skill_decide(name.clone(), approve, None).await {
+        Ok(outcome) => {
+            if let Some(metrics) = outcome.system1_metrics {
+                state.system1_metrics = Some(metrics);
+            }
+            let action = if approve { "aprobada" } else { "rechazada" };
+            state.status_line = format!(
+                "Skill `{}` {action} (estado: {})",
+                outcome.skill.manifest.name, outcome.skill.status
+            );
+            refresh_skills(client, state).await;
+            refresh_inbox_and_system1(client, state).await;
+        }
+        Err(err) => {
+            state.status_line = format!("Error decidiendo skill `{name}`: {err}");
+        }
+    }
+}
+
 async fn refresh_all(client: &IpcClient, state: &mut TuiState) {
     debug!("Refrescando estado completo de la TUI");
     match client.health().await {
@@ -1382,8 +1859,10 @@ async fn refresh_all(client: &IpcClient, state: &mut TuiState) {
             state.sessions.clear();
             state.events.clear();
             state.diff = None;
+            state.diff_annotations.clear();
             state.checkpoints.clear();
             state.inbox_proposals.clear();
+            state.skills.clear();
             state.system1_metrics = None;
             state.status_line = err.to_string();
             return;
@@ -1392,12 +1871,14 @@ async fn refresh_all(client: &IpcClient, state: &mut TuiState) {
 
     refresh_selected_session(client, state).await;
     refresh_inbox_and_system1(client, state).await;
+    refresh_skills(client, state).await;
 }
 
 async fn refresh_selected_session(client: &IpcClient, state: &mut TuiState) {
     let Some(session_id) = state.current_session().map(|s| s.session_id) else {
         state.events.clear();
         state.diff = None;
+        state.diff_annotations.clear();
         state.checkpoints.clear();
         return;
     };
@@ -1412,6 +1893,9 @@ async fn refresh_selected_session(client: &IpcClient, state: &mut TuiState) {
         state.checkpoints = checkpoints;
         state.clamp_indices();
     }
+    if let Ok(annotations) = client.diff_annotations(session_id, true).await {
+        state.diff_annotations = annotations;
+    }
 }
 
 async fn refresh_inbox_and_system1(client: &IpcClient, state: &mut TuiState) {
@@ -1424,13 +1908,21 @@ async fn refresh_inbox_and_system1(client: &IpcClient, state: &mut TuiState) {
     }
 }
 
+async fn refresh_skills(client: &IpcClient, state: &mut TuiState) {
+    if let Ok(skills) = client.skill_list(None).await {
+        state.skills = skills;
+        state.clamp_indices();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use chrono::Utc;
     use corvus_core::{
         CheckpointId, FileDiffStat, GraphView, InboxProposalKind, IpcPayload, IpcRequest,
-        IpcResponse, MemoryLayer, MemoryNodeSummary, MemoryScope, ProjectId,
+        IpcResponse, MemoryLayer, MemoryNodeSummary, MemoryScope, ProjectId, SkillExecutionMode,
+        SkillManifest, SkillPermissions, SkillScanReport, SkillScanVerdict,
     };
     use ratatui::backend::TestBackend;
     use tempfile::TempDir;
@@ -1569,6 +2061,7 @@ mod tests {
                 unified_patch: "@@ -1,2 +1,2 @@\n-linea_antigua\n+linea_nueva\n".to_string(),
             }),
             diff_scroll: 0,
+            diff_annotations: Vec::new(),
             checkpoints: vec![CheckpointInfo {
                 id: CheckpointId::new("0001-init"),
                 session_id,
@@ -1615,6 +2108,8 @@ mod tests {
                 },
             ],
             selected_proposal: 0,
+            skills: Vec::new(),
+            selected_skill: 0,
             system1_metrics: Some(SystemOneMetrics {
                 total_decisions: 12,
                 labeled_examples: 8,
@@ -1726,8 +2221,9 @@ mod tests {
         assert!(screen.contains("[APPROVED]"));
         assert!(screen.contains("candidate_rule"));
         assert!(screen.contains("[a] Aprobar  [x] Rechazar"));
-        assert!(screen.contains("[d] Diff/CP/Inbox"));
-        assert!(screen.contains("[a/x] Aprobar/Rechazar"));
+        assert!(screen.contains("[d] Tabs"));
+        assert!(screen.contains("[a/x] Decidir"));
+        assert!(screen.contains("[c/v] Anotar/Revisar Diff"));
 
         assert_eq!(
             find_text_cell_fg(terminal.backend(), "[PENDING]"),
@@ -1948,12 +2444,14 @@ mod tests {
         refresh_inbox_and_system1(&client, &mut state).await;
         assert_eq!(state.inbox_proposals.len(), 2);
 
-        // `d` rota Diff -> Checkpoints -> Inbox -> Diff
+        // `d` rota Diff -> Checkpoints -> Inbox -> Skills -> Diff
         assert_eq!(state.right_tab, RightTab::Diff);
         handle_normal_key(KeyCode::Char('d'), &client, &mut state).await;
         assert_eq!(state.right_tab, RightTab::Checkpoints);
         handle_normal_key(KeyCode::Char('d'), &client, &mut state).await;
         assert_eq!(state.right_tab, RightTab::Inbox);
+        handle_normal_key(KeyCode::Char('d'), &client, &mut state).await;
+        assert_eq!(state.right_tab, RightTab::Skills);
         handle_normal_key(KeyCode::Char('d'), &client, &mut state).await;
         assert_eq!(state.right_tab, RightTab::Diff);
 
@@ -1983,5 +2481,508 @@ mod tests {
             InboxProposalStatus::Rejected
         );
         assert_eq!(state.system1_metrics.as_ref().unwrap().labeled_examples, 6);
+    }
+
+    fn make_test_skill(
+        name: &str,
+        status: SkillStatus,
+        mode: SkillExecutionMode,
+        risk_score: u8,
+    ) -> SkillRecord {
+        let now = Utc::now();
+        SkillRecord {
+            manifest: SkillManifest {
+                name: name.to_string(),
+                version: "0.1.0".to_string(),
+                description: format!("Skill {name}"),
+                author: Some("corvus".to_string()),
+                execution_mode: mode,
+                entrypoint: None,
+                sha256: Some("abc".to_string()),
+                source_url: None,
+                permissions: SkillPermissions::default(),
+                tags: vec![],
+            },
+            instructions_md: "# Skill".to_string(),
+            sha256: "abc".to_string(),
+            status,
+            scan_report: SkillScanReport {
+                verdict: if risk_score >= 50 {
+                    SkillScanVerdict::Review
+                } else {
+                    SkillScanVerdict::Safe
+                },
+                risk_score,
+                findings: vec![],
+            },
+            install_dir: PathBuf::from(format!("/tmp/skills/{name}")),
+            installed_at: now,
+            updated_at: now,
+        }
+    }
+
+    #[test]
+    fn draw_tui_renders_skills_tab_with_semantic_badges_and_shortcuts() {
+        let backend = TestBackend::new(160, 40);
+        let mut terminal = Terminal::new(backend).unwrap();
+        let mut state = sample_state();
+        state.skills = vec![
+            make_test_skill("audit-rs", SkillStatus::Active, SkillExecutionMode::Wasm, 5),
+            make_test_skill(
+                "net-fetch",
+                SkillStatus::Quarantined,
+                SkillExecutionMode::SandboxCommand,
+                42,
+            ),
+            make_test_skill(
+                "unsafe-op",
+                SkillStatus::Rejected,
+                SkillExecutionMode::PromptOnly,
+                85,
+            ),
+            make_test_skill(
+                "old-lint",
+                SkillStatus::Superseded,
+                SkillExecutionMode::Wasm,
+                10,
+            ),
+        ];
+        state.right_tab = RightTab::Skills;
+        state.focused = FocusedPane::Skills;
+
+        terminal.draw(|frame| draw_tui(frame, &state)).unwrap();
+        let screen = buffer_to_string(terminal.backend());
+
+        assert!(screen.contains("Skills (1/4)"));
+        assert!(screen.contains("[ACTIVE]"));
+        assert!(screen.contains("[QUARANTINED]"));
+        assert!(screen.contains("[REJECTED]"));
+        assert!(screen.contains("[SUPERSEDED]"));
+        assert!(screen.contains("audit-rs v0.1.0"));
+        assert!(screen.contains("wasm · risk=5 (safe)"));
+        assert!(screen.contains("sandbox_command · risk=42 (safe)"));
+        assert!(screen.contains("prompt_only · risk=85 (review)"));
+        assert!(screen.contains("[a] Aprobar  [x] Rechazar"));
+
+        assert_eq!(
+            find_text_cell_fg(terminal.backend(), "[ACTIVE]"),
+            Some(Color::Green)
+        );
+        assert_eq!(
+            find_text_cell_fg(terminal.backend(), "[QUARANTINED]"),
+            Some(Color::Yellow)
+        );
+        assert_eq!(
+            find_text_cell_fg(terminal.backend(), "[REJECTED]"),
+            Some(Color::Red)
+        );
+        assert_eq!(
+            find_text_cell_fg(terminal.backend(), "[SUPERSEDED]"),
+            Some(Color::DarkGray)
+        );
+    }
+
+    #[tokio::test]
+    async fn tui_skills_tab_one_key_approval_and_rejection_work() {
+        use std::sync::{Arc, Mutex};
+
+        let tmp = TempDir::new().unwrap();
+        let sock = tmp.path().join("tui-skills.sock");
+        let skills_store = Arc::new(Mutex::new(vec![
+            make_test_skill(
+                "skill-one",
+                SkillStatus::Quarantined,
+                SkillExecutionMode::Wasm,
+                18,
+            ),
+            make_test_skill(
+                "skill-two",
+                SkillStatus::Quarantined,
+                SkillExecutionMode::SandboxCommand,
+                70,
+            ),
+        ]));
+
+        let listener = UnixListener::bind(&sock).unwrap();
+        let store_srv = Arc::clone(&skills_store);
+        let _server = tokio::spawn(async move {
+            let mut labeled = 2usize;
+            while let Ok((stream, _)) = listener.accept().await {
+                let (reader, mut writer) = stream.into_split();
+                let mut lines = BufReader::new(reader);
+                let mut raw = String::new();
+                if lines.read_line(&mut raw).await.unwrap_or(0) == 0 {
+                    continue;
+                }
+                let req: IpcRequest = serde_json::from_str(raw.trim()).unwrap();
+                let resp = match req {
+                    IpcRequest::SkillList { .. } => {
+                        let list = store_srv.lock().unwrap().clone();
+                        IpcResponse::ok(IpcPayload::Skills(list))
+                    }
+                    IpcRequest::SkillDecide { name, approve, .. } => {
+                        let mut guard = store_srv.lock().unwrap();
+                        let updated = guard
+                            .iter_mut()
+                            .find(|s| s.manifest.name == name)
+                            .expect("skill existente");
+                        updated.status = if approve {
+                            SkillStatus::Active
+                        } else {
+                            SkillStatus::Rejected
+                        };
+                        let copy = updated.clone();
+                        drop(guard);
+                        labeled += 1;
+                        IpcResponse::ok(IpcPayload::SkillDecided {
+                            skill: Box::new(copy),
+                            system1_metrics: Some(SystemOneMetrics {
+                                total_decisions: labeled,
+                                labeled_examples: labeled,
+                                accuracy: 0.9,
+                                brier_score: 0.08,
+                                model_version: 3,
+                                last_trained_at: Some(Utc::now()),
+                            }),
+                        })
+                    }
+                    IpcRequest::InboxList { .. } => {
+                        IpcResponse::ok(IpcPayload::InboxProposals(vec![]))
+                    }
+                    IpcRequest::SystemOneStatus => {
+                        IpcResponse::ok(IpcPayload::SystemOneMetrics(SystemOneMetrics {
+                            total_decisions: labeled,
+                            labeled_examples: labeled,
+                            accuracy: 0.9,
+                            brier_score: 0.08,
+                            model_version: 3,
+                            last_trained_at: Some(Utc::now()),
+                        }))
+                    }
+                    other => IpcResponse::err("UNHANDLED", format!("{other:?}")),
+                };
+                let mut out = serde_json::to_string(&resp).unwrap();
+                out.push('\n');
+                let _ = writer.write_all(out.as_bytes()).await;
+                let _ = writer.flush().await;
+            }
+        });
+
+        let client = IpcClient::new(sock);
+        let mut state = sample_state();
+        refresh_skills(&client, &mut state).await;
+        assert_eq!(state.skills.len(), 2);
+
+        handle_normal_key(KeyCode::Char('4'), &client, &mut state).await;
+        assert_eq!(state.right_tab, RightTab::Skills);
+        assert_eq!(state.focused, FocusedPane::Skills);
+
+        handle_normal_key(KeyCode::Char('a'), &client, &mut state).await;
+        assert!(state.status_line.contains("`skill-one` aprobada"));
+        assert_eq!(state.skills[0].status, SkillStatus::Active);
+        assert_eq!(state.system1_metrics.as_ref().unwrap().labeled_examples, 3);
+
+        handle_normal_key(KeyCode::Down, &client, &mut state).await;
+        assert_eq!(state.selected_skill, 1);
+        handle_normal_key(KeyCode::Char('x'), &client, &mut state).await;
+        assert!(state.status_line.contains("`skill-two` rechazada"));
+        assert_eq!(state.skills[1].status, SkillStatus::Rejected);
+        assert_eq!(state.system1_metrics.as_ref().unwrap().labeled_examples, 4);
+    }
+
+    #[tokio::test]
+    async fn draw_tui_renders_diff_annotations_and_annotation_review_flow_works() {
+        use std::sync::{Arc, Mutex};
+
+        assert!(parse_diff_annotation_input("sin_espacio").is_err());
+        assert!(parse_diff_annotation_input("src/lib.rs falta_linea").is_err());
+        assert!(parse_diff_annotation_input("src/lib.rs:0 comentario").is_err());
+        assert_eq!(
+            parse_diff_annotation_input("src/lib.rs:12 Añadir test"),
+            Ok(("src/lib.rs".to_string(), 12, "Añadir test".to_string()))
+        );
+
+        let tmp = TempDir::new().unwrap();
+        let sock = tmp.path().join("tui-diff-annot.sock");
+        let annotations_store = Arc::new(Mutex::new(Vec::<DiffAnnotation>::new()));
+
+        let listener = UnixListener::bind(&sock).unwrap();
+        let store_srv = Arc::clone(&annotations_store);
+        let _server = tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let (reader, mut writer) = stream.into_split();
+                let mut lines = BufReader::new(reader);
+                let mut raw = String::new();
+                if lines.read_line(&mut raw).await.unwrap_or(0) == 0 {
+                    continue;
+                }
+                let req: IpcRequest = serde_json::from_str(raw.trim()).unwrap();
+                let resp = match req {
+                    IpcRequest::DiffAnnotate {
+                        session_id,
+                        file_path,
+                        line,
+                        comment,
+                    } => {
+                        let ann = DiffAnnotation {
+                            id: "ann-1".to_string(),
+                            session_id,
+                            file_path,
+                            line,
+                            comment,
+                            resolved: false,
+                            created_at: Utc::now(),
+                        };
+                        store_srv.lock().unwrap().push(ann.clone());
+                        IpcResponse::ok(IpcPayload::DiffAnnotationAdded(Box::new(ann)))
+                    }
+                    IpcRequest::DiffAnnotationsList {
+                        unresolved_only, ..
+                    } => {
+                        let list: Vec<DiffAnnotation> = store_srv
+                            .lock()
+                            .unwrap()
+                            .iter()
+                            .filter(|a| !unresolved_only || !a.resolved)
+                            .cloned()
+                            .collect();
+                        IpcResponse::ok(IpcPayload::DiffAnnotations(list))
+                    }
+                    IpcRequest::DiffReviewSend { session_id } => {
+                        let mut guard = store_srv.lock().unwrap();
+                        let mut count = 0usize;
+                        for ann in guard.iter_mut() {
+                            if !ann.resolved {
+                                ann.resolved = true;
+                                count += 1;
+                            }
+                        }
+                        IpcResponse::ok(IpcPayload::DiffReviewCompleted {
+                            session_id,
+                            annotations_resolved: count,
+                            response: "Test añadido".to_string(),
+                            diff: Box::new(DiffSummary {
+                                files: vec![],
+                                total_additions: 5,
+                                total_deletions: 1,
+                                unified_patch: "@@ -1,2 +1,5 @@\n+test\n".to_string(),
+                            }),
+                        })
+                    }
+                    IpcRequest::GetEvents { .. } => IpcResponse::ok(IpcPayload::Events(vec![])),
+                    IpcRequest::GetDiff { .. } => {
+                        IpcResponse::ok(IpcPayload::Diff(DiffSummary::default()))
+                    }
+                    IpcRequest::ListCheckpoints { .. } => {
+                        IpcResponse::ok(IpcPayload::Checkpoints(vec![]))
+                    }
+                    IpcRequest::InboxList { .. } => {
+                        IpcResponse::ok(IpcPayload::InboxProposals(vec![]))
+                    }
+                    IpcRequest::SystemOneStatus => {
+                        IpcResponse::ok(IpcPayload::SystemOneMetrics(SystemOneMetrics {
+                            total_decisions: 1,
+                            labeled_examples: 1,
+                            accuracy: 1.0,
+                            brier_score: 0.0,
+                            model_version: 1,
+                            last_trained_at: None,
+                        }))
+                    }
+                    IpcRequest::SkillList { .. } => IpcResponse::ok(IpcPayload::Skills(vec![])),
+                    other => IpcResponse::err("UNHANDLED", format!("{other:?}")),
+                };
+                let mut out = serde_json::to_string(&resp).unwrap();
+                out.push('\n');
+                let _ = writer.write_all(out.as_bytes()).await;
+                let _ = writer.flush().await;
+            }
+        });
+
+        let client = IpcClient::new(sock);
+        let mut state = sample_state();
+        let (task_tx, mut task_rx) = mpsc::unbounded_channel::<AsyncTaskResult>();
+
+        // Pulsa `c` para abrir modo DiffAnnotation
+        handle_key_event(
+            KeyEvent::from(KeyCode::Char('c')),
+            &client,
+            "gemma4:e4b-it-qat",
+            &task_tx,
+            &mut state,
+        )
+        .await;
+        assert_eq!(state.input_mode, InputMode::DiffAnnotation);
+
+        for ch in "src/lib.rs:12 Añadir test".chars() {
+            handle_key_event(
+                KeyEvent::from(KeyCode::Char(ch)),
+                &client,
+                "gemma4:e4b-it-qat",
+                &task_tx,
+                &mut state,
+            )
+            .await;
+        }
+
+        // Renderizar barra en modo DiffAnnotation antes de Enter
+        let backend = TestBackend::new(160, 40);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|frame| draw_tui(frame, &state)).unwrap();
+        let input_screen = buffer_to_string(terminal.backend());
+        assert!(input_screen.contains("anotar> src/lib.rs:12 Añadir test"));
+
+        // Confirmar con Enter
+        handle_key_event(
+            KeyEvent::from(KeyCode::Enter),
+            &client,
+            "gemma4:e4b-it-qat",
+            &task_tx,
+            &mut state,
+        )
+        .await;
+        assert_eq!(state.input_mode, InputMode::Normal);
+        assert_eq!(state.diff_annotations.len(), 1);
+        assert!(state.status_line.contains("src/lib.rs:12"));
+
+        // Restaurar diff de sample_state para renderizar anotaciones junto al diff coloreado
+        state.diff = sample_state().diff;
+        terminal.draw(|frame| draw_tui(frame, &state)).unwrap();
+        let diff_screen = buffer_to_string(terminal.backend());
+        assert!(diff_screen.contains("[Diff] | CP | Inbox (1) | Skills (0) | Anot(1)"));
+        assert!(diff_screen.contains("Anotaciones pendientes (1)"));
+        assert!(diff_screen.contains("@src/lib.rs:12: Añadir test"));
+        assert_eq!(
+            find_text_cell_fg(terminal.backend(), "@src/lib.rs:12:"),
+            Some(Color::Yellow)
+        );
+
+        // Pulsar `v` para lanzar revisión asíncrona
+        handle_key_event(
+            KeyEvent::from(KeyCode::Char('v')),
+            &client,
+            "gemma4:e4b-it-qat",
+            &task_tx,
+            &mut state,
+        )
+        .await;
+        assert!(state.busy);
+
+        let done = task_rx.recv().await.expect("resultado DiffReview");
+        apply_async_task_result(done, &client, &mut state).await;
+        assert!(!state.busy);
+        assert!(state.diff_annotations.is_empty());
+        assert!(state.status_line.contains("1 anot. resueltas"));
+    }
+
+    #[test]
+    fn draw_tui_renders_hito3_events_with_distinct_colors() {
+        let backend = TestBackend::new(160, 40);
+        let mut terminal = Terminal::new(backend).unwrap();
+        let mut state = sample_state();
+        let session_id = state.sessions[0].session_id;
+        state.events = vec![
+            AgentEventEnvelope::new(
+                session_id,
+                AgentEvent::SkillQuarantined {
+                    name: "rust-audit".to_string(),
+                    version: "0.1.0".to_string(),
+                    risk_score: 30,
+                },
+            ),
+            AgentEventEnvelope::new(
+                session_id,
+                AgentEvent::SkillStatusChanged {
+                    name: "rust-audit".to_string(),
+                    status: SkillStatus::Active,
+                },
+            ),
+            AgentEventEnvelope::new(
+                session_id,
+                AgentEvent::SkillExecuted {
+                    name: "rust-audit".to_string(),
+                    mode: SkillExecutionMode::Wasm,
+                    success: true,
+                },
+            ),
+            AgentEventEnvelope::new(
+                session_id,
+                AgentEvent::ByoaExecuted {
+                    preset: "claude".to_string(),
+                    exit_code: 0,
+                    duration_ms: 140,
+                },
+            ),
+            AgentEventEnvelope::new(
+                session_id,
+                AgentEvent::FanOutCompleted {
+                    run_id: "fan-1".to_string(),
+                    candidates: 2,
+                    winner: Some("fast".to_string()),
+                },
+            ),
+            AgentEventEnvelope::new(
+                session_id,
+                AgentEvent::DagStepFinished {
+                    pipeline: "ci".to_string(),
+                    step_id: "build".to_string(),
+                    status: DagStepStatus::Succeeded,
+                },
+            ),
+            AgentEventEnvelope::new(
+                session_id,
+                AgentEvent::DiffAnnotated {
+                    file_path: "src/lib.rs".to_string(),
+                    line: 12,
+                },
+            ),
+        ];
+
+        terminal.draw(|frame| draw_tui(frame, &state)).unwrap();
+        let screen = buffer_to_string(terminal.backend());
+
+        assert!(screen.contains("[SKILL?]"));
+        assert!(screen.contains("rust-audit v0.1.0 en cuarentena (riesgo 30)"));
+        assert!(screen.contains("[SKILL]"));
+        assert!(screen.contains("rust-audit -> active"));
+        assert!(screen.contains("[SKILL OK]"));
+        assert!(screen.contains("rust-audit (wasm)"));
+        assert!(screen.contains("[BYOA]"));
+        assert!(screen.contains("claude exit=0 (140 ms)"));
+        assert!(screen.contains("[FANOUT]"));
+        assert!(screen.contains("fan-1: 2 cand., ganador=fast"));
+        assert!(screen.contains("[DAG]"));
+        assert!(screen.contains("ci/build -> succeeded"));
+        assert!(screen.contains("[ANOT]"));
+        assert!(screen.contains("src/lib.rs:12"));
+
+        assert_eq!(
+            find_text_cell_fg(terminal.backend(), "[SKILL?]"),
+            Some(Color::Yellow)
+        );
+        assert_eq!(
+            find_text_cell_fg(terminal.backend(), "[SKILL]"),
+            Some(Color::Green)
+        );
+        assert_eq!(
+            find_text_cell_fg(terminal.backend(), "[SKILL OK]"),
+            Some(Color::Green)
+        );
+        assert_eq!(
+            find_text_cell_fg(terminal.backend(), "[BYOA]"),
+            Some(Color::Cyan)
+        );
+        assert_eq!(
+            find_text_cell_fg(terminal.backend(), "[FANOUT]"),
+            Some(Color::LightBlue)
+        );
+        assert_eq!(
+            find_text_cell_fg(terminal.backend(), "[DAG]"),
+            Some(Color::Green)
+        );
+        assert_eq!(
+            find_text_cell_fg(terminal.backend(), "[ANOT]"),
+            Some(Color::Magenta)
+        );
     }
 }

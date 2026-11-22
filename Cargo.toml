@@ -7,6 +7,8 @@ members = [
     "crates/corvus-llm",
     "crates/corvus-graph",
     "crates/corvus-system1",
+    "crates/corvus-skills",
+    "crates/corvus-orchestrator",
     "crates/corvus-daemon",
     "crates/corvus-cli",
 ]
@@ -40,6 +42,9 @@ libc = "0.2"
 tempfile = "3"
 petgraph = "0.7"
 sha2 = "0.10"
+wasmtime = { version = "51", default-features = false, features = ["cranelift", "runtime", "std"] }
+wat = { version = "1.263", default-features = false }
+portable-pty = "0.9"
 
 corvus-core = { path = "crates/corvus-core" }
 corvus-git = { path = "crates/corvus-git" }
@@ -47,3 +52,5 @@ corvus-sandbox = { path = "crates/corvus-sandbox" }
 corvus-llm = { path = "crates/corvus-llm" }
 corvus-graph = { path = "crates/corvus-graph" }
 corvus-system1 = { path = "crates/corvus-system1" }
+corvus-skills = { path = "crates/corvus-skills" }
+corvus-orchestrator = { path = "crates/corvus-orchestrator" }

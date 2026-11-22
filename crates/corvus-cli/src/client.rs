@@ -5,10 +5,12 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow};
 use corvus_core::{
-    AgentEventEnvelope, CapabilityProfile, CheckpointId, CheckpointInfo, DiffSummary, GraphStats,
-    GraphView, HealthStatus, InboxProposal, InboxProposalStatus, IpcPayload, IpcRequest,
-    IpcResponse, MemoryLayer, MemoryNodeSummary, NetworkPolicy, SecretMetadata, SessionId,
-    SessionSummary, SystemOneMetrics, VaultSyncReport, default_socket_path,
+    AgentEventEnvelope, ByoaPreset, ByoaPresetInfo, ByoaRunResult, CapabilityProfile, CheckpointId,
+    CheckpointInfo, DagRunReport, DiffAnnotation, DiffSummary, FanOutReport, FanOutSpec,
+    GraphStats, GraphView, HealthStatus, InboxProposal, InboxProposalStatus, IpcPayload,
+    IpcRequest, IpcResponse, MemoryLayer, MemoryNodeSummary, NetworkPolicy, SecretMetadata,
+    SessionId, SessionSummary, SkillExecOutput, SkillRecord, SkillStatus, SystemOneMetrics,
+    VaultSyncReport, default_socket_path,
 };
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
@@ -51,6 +53,29 @@ pub struct InboxDecisionOutcome {
     pub proposal: InboxProposal,
     pub promoted_node: Option<MemoryNodeSummary>,
     pub system1_metrics: SystemOneMetrics,
+}
+
+/// Resultado de instalar, descargar o generar desde el grafo una skill en cuarentena.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkillInstallOutcome {
+    pub skill: SkillRecord,
+    pub proposal_id: Option<String>,
+}
+
+/// Resultado de aprobar o rechazar una skill junto con las métricas de System-One actualizadas.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SkillDecideOutcome {
+    pub skill: SkillRecord,
+    pub system1_metrics: Option<SystemOneMetrics>,
+}
+
+/// Resultado de enviar anotaciones de diff al agente para su revisión automática.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiffReviewOutcome {
+    pub session_id: SessionId,
+    pub annotations_resolved: usize,
+    pub response: String,
+    pub diff: DiffSummary,
 }
 
 /// Cliente JSON-lines sobre Unix Domain Socket para el daemon `corvusd`.
@@ -450,6 +475,230 @@ impl IpcClient {
         }
     }
 
+    async fn send_skill_install(&self, op: &str, req: &IpcRequest) -> Result<SkillInstallOutcome> {
+        match self.send(req).await? {
+            IpcPayload::SkillInstalled { skill, proposal_id } => Ok(SkillInstallOutcome {
+                skill: *skill,
+                proposal_id,
+            }),
+            other => Err(unexpected_payload(op, other)),
+        }
+    }
+
+    /// Lista las skills registradas filtradas opcionalmente por estado.
+    pub async fn skill_list(&self, status: Option<SkillStatus>) -> Result<Vec<SkillRecord>> {
+        match self.send(&IpcRequest::SkillList { status }).await? {
+            IpcPayload::Skills(skills) => Ok(skills),
+            other => Err(unexpected_payload("SkillList", other)),
+        }
+    }
+
+    /// Instala una skill local en cuarentena tras escanear su manifiesto e instrucciones.
+    pub async fn skill_install_local(&self, source_dir: PathBuf) -> Result<SkillInstallOutcome> {
+        let req = IpcRequest::SkillInstallLocal { source_dir };
+        self.send_skill_install("SkillInstallLocal", &req).await
+    }
+
+    /// Descarga una skill remota verificando SHA-256 y lista blanca de hosts.
+    pub async fn skill_download(
+        &self,
+        url: String,
+        expected_sha256: String,
+        allow_hosts: Vec<String>,
+    ) -> Result<SkillInstallOutcome> {
+        let req = IpcRequest::SkillDownload {
+            url,
+            expected_sha256,
+            allow_hosts,
+        };
+        self.send_skill_install("SkillDownload", &req).await
+    }
+
+    /// Ejecuta una auditoría estática bajo demanda sobre una skill instalada.
+    pub async fn skill_audit(&self, name: String) -> Result<SkillRecord> {
+        match self.send(&IpcRequest::SkillAudit { name }).await? {
+            IpcPayload::SkillAudited { skill } => Ok(*skill),
+            other => Err(unexpected_payload("SkillAudit", other)),
+        }
+    }
+
+    /// Aprueba o rechaza una skill en el registro Zero-Trust.
+    pub async fn skill_decide(
+        &self,
+        name: String,
+        approve: bool,
+        note: Option<String>,
+    ) -> Result<SkillDecideOutcome> {
+        let req = IpcRequest::SkillDecide {
+            name,
+            approve,
+            note,
+        };
+        match self.send(&req).await? {
+            IpcPayload::SkillDecided {
+                skill,
+                system1_metrics,
+            } => Ok(SkillDecideOutcome {
+                skill: *skill,
+                system1_metrics,
+            }),
+            other => Err(unexpected_payload("SkillDecide", other)),
+        }
+    }
+
+    /// Ejecuta una skill activa de forma aislada (`wasmtime`, `bwrap` o `prompt_only`).
+    pub async fn skill_run(
+        &self,
+        name: String,
+        input: String,
+        session_id: Option<SessionId>,
+    ) -> Result<SkillExecOutput> {
+        let req = IpcRequest::SkillRun {
+            name,
+            input,
+            session_id,
+        };
+        match self.send(&req).await? {
+            IpcPayload::SkillExecuted(output) => Ok(*output),
+            other => Err(unexpected_payload("SkillRun", other)),
+        }
+    }
+
+    /// Genera un borrador de skill en cuarentena a partir del Context Graph del proyecto.
+    pub async fn skill_draft(
+        &self,
+        repo_path: PathBuf,
+        skill_name: String,
+        query: String,
+    ) -> Result<SkillInstallOutcome> {
+        let req = IpcRequest::SkillDraftFromGraph {
+            repo_path,
+            skill_name,
+            query,
+        };
+        self.send_skill_install("SkillDraftFromGraph", &req).await
+    }
+
+    /// Lista los adaptadores BYOA soportados y su disponibilidad en el host.
+    pub async fn byoa_presets(&self) -> Result<Vec<ByoaPresetInfo>> {
+        match self.send(&IpcRequest::ByoaPresets).await? {
+            IpcPayload::ByoaPresets(presets) => Ok(presets),
+            other => Err(unexpected_payload("ByoaPresets", other)),
+        }
+    }
+
+    /// Ejecuta un agente BYOA sobre PTY + `bwrap` dentro del worktree de la sesión.
+    pub async fn byoa_run(
+        &self,
+        session_id: SessionId,
+        preset: ByoaPreset,
+        prompt: String,
+        timeout_secs: Option<u64>,
+    ) -> Result<ByoaRunResult> {
+        let req = IpcRequest::ByoaRun {
+            session_id,
+            preset,
+            prompt,
+            timeout_secs,
+        };
+        match self.send(&req).await? {
+            IpcPayload::ByoaCompleted(result) => Ok(*result),
+            other => Err(unexpected_payload("ByoaRun", other)),
+        }
+    }
+
+    /// Lanza una carrera paralela Fan-Out ("Best-of-N") sobre múltiples worktrees.
+    pub async fn fanout_run(&self, spec: FanOutSpec) -> Result<FanOutReport> {
+        let req = IpcRequest::FanOutRun {
+            spec: Box::new(spec),
+        };
+        match self.send(&req).await? {
+            IpcPayload::FanOutCompleted(report) => Ok(*report),
+            other => Err(unexpected_payload("FanOutRun", other)),
+        }
+    }
+
+    /// Ejecuta un pipeline DAG declarativo en TOML sobre una sesión existente.
+    pub async fn dag_run(
+        &self,
+        session_id: SessionId,
+        pipeline_toml: String,
+    ) -> Result<DagRunReport> {
+        let req = IpcRequest::DagRun {
+            session_id,
+            pipeline_toml,
+        };
+        match self.send(&req).await? {
+            IpcPayload::DagCompleted(report) => Ok(*report),
+            other => Err(unexpected_payload("DagRun", other)),
+        }
+    }
+
+    /// Añade una anotación humana en línea sobre una línea del diff de una sesión.
+    pub async fn diff_annotate(
+        &self,
+        session_id: SessionId,
+        file_path: String,
+        line: u32,
+        comment: String,
+    ) -> Result<DiffAnnotation> {
+        let req = IpcRequest::DiffAnnotate {
+            session_id,
+            file_path,
+            line,
+            comment,
+        };
+        match self.send(&req).await? {
+            IpcPayload::DiffAnnotationAdded(annotation) => Ok(*annotation),
+            other => Err(unexpected_payload("DiffAnnotate", other)),
+        }
+    }
+
+    /// Lista las anotaciones del diff de una sesión (todas o solo pendientes).
+    pub async fn diff_annotations(
+        &self,
+        session_id: SessionId,
+        unresolved_only: bool,
+    ) -> Result<Vec<DiffAnnotation>> {
+        let req = IpcRequest::DiffAnnotationsList {
+            session_id,
+            unresolved_only,
+        };
+        match self.send(&req).await? {
+            IpcPayload::DiffAnnotations(annotations) => Ok(annotations),
+            other => Err(unexpected_payload("DiffAnnotationsList", other)),
+        }
+    }
+
+    /// Envía las anotaciones pendientes del diff al agente para corregir el worktree.
+    pub async fn diff_review_send(&self, session_id: SessionId) -> Result<DiffReviewOutcome> {
+        match self
+            .send(&IpcRequest::DiffReviewSend { session_id })
+            .await?
+        {
+            IpcPayload::DiffReviewCompleted {
+                session_id,
+                annotations_resolved,
+                response,
+                diff,
+            } => Ok(DiffReviewOutcome {
+                session_id,
+                annotations_resolved,
+                response,
+                diff: *diff,
+            }),
+            other => Err(unexpected_payload("DiffReviewSend", other)),
+        }
+    }
+
+    /// Reenvía una línea JSON-RPC 2.0 MCP hacia `corvusd` devolviendo la respuesta opcional.
+    pub async fn mcp_request(&self, raw_json: String) -> Result<Option<String>> {
+        match self.send(&IpcRequest::McpRequest { raw_json }).await? {
+            IpcPayload::McpResponse { raw_json } => Ok(raw_json),
+            other => Err(unexpected_payload("McpRequest", other)),
+        }
+    }
+
     /// Solicita el apagado ordenado del daemon `corvusd`.
     pub async fn shutdown(&self) -> Result<()> {
         match self.send(&IpcRequest::Shutdown).await? {
@@ -823,5 +1072,372 @@ mod tests {
 
         let trained = client.system1_train().await.expect("system1_train");
         assert_eq!(trained.model_version, 4);
+    }
+
+    #[tokio::test]
+    async fn hito3_skills_byoa_fanout_dag_diff_and_mcp_roundtrip_works() {
+        use corvus_core::{
+            DagStepKind, DagStepResult, DagStepStatus, FanOutCandidateResult, FanOutCandidateSpec,
+            SkillExecutionMode, SkillManifest, SkillPermissions, SkillScanFinding, SkillScanReport,
+            SkillScanSeverity, SkillScanVerdict,
+        };
+
+        let tmp = TempDir::new().unwrap();
+        let sock = tmp.path().join("hito3.sock");
+        let session_id = SessionId::new();
+        let repo_path = PathBuf::from("/tmp/repo-hito3");
+
+        let _server = spawn_mock_server(sock.clone(), move |req| async move {
+            let now = Utc::now();
+            let make_skill = |name: &str, status: SkillStatus| SkillRecord {
+                manifest: SkillManifest {
+                    name: name.to_string(),
+                    version: "0.1.0".to_string(),
+                    description: "Audita crates Rust".to_string(),
+                    author: Some("corvus".to_string()),
+                    execution_mode: SkillExecutionMode::Wasm,
+                    entrypoint: Some("plugin.wasm".to_string()),
+                    sha256: Some("abc123".to_string()),
+                    source_url: None,
+                    permissions: SkillPermissions::default(),
+                    tags: vec!["rust".to_string()],
+                },
+                instructions_md: "# Instrucciones".to_string(),
+                sha256: "abc123".to_string(),
+                status,
+                scan_report: SkillScanReport {
+                    verdict: SkillScanVerdict::Safe,
+                    risk_score: 12,
+                    findings: vec![SkillScanFinding {
+                        code: "OK_01".to_string(),
+                        severity: SkillScanSeverity::Info,
+                        message: "Sin inyecciones".to_string(),
+                    }],
+                },
+                install_dir: PathBuf::from(format!("/tmp/skills/{name}")),
+                installed_at: now,
+                updated_at: now,
+            };
+
+            match req {
+                IpcRequest::SkillList { status } => {
+                    let st = status.unwrap_or(SkillStatus::Active);
+                    IpcResponse::ok(IpcPayload::Skills(vec![make_skill("rust-audit", st)]))
+                }
+                IpcRequest::SkillInstallLocal { .. } => {
+                    IpcResponse::ok(IpcPayload::SkillInstalled {
+                        skill: Box::new(make_skill("local-skill", SkillStatus::Quarantined)),
+                        proposal_id: Some("prop-skill-1".to_string()),
+                    })
+                }
+                IpcRequest::SkillDownload {
+                    expected_sha256, ..
+                } => {
+                    let mut sk = make_skill("remote-skill", SkillStatus::Quarantined);
+                    sk.sha256 = expected_sha256;
+                    IpcResponse::ok(IpcPayload::SkillInstalled {
+                        skill: Box::new(sk),
+                        proposal_id: Some("prop-skill-2".to_string()),
+                    })
+                }
+                IpcRequest::SkillAudit { name } => IpcResponse::ok(IpcPayload::SkillAudited {
+                    skill: Box::new(make_skill(&name, SkillStatus::Quarantined)),
+                }),
+                IpcRequest::SkillDecide { name, approve, .. } => {
+                    let st = if approve {
+                        SkillStatus::Active
+                    } else {
+                        SkillStatus::Rejected
+                    };
+                    IpcResponse::ok(IpcPayload::SkillDecided {
+                        skill: Box::new(make_skill(&name, st)),
+                        system1_metrics: Some(SystemOneMetrics {
+                            total_decisions: 5,
+                            labeled_examples: 5,
+                            accuracy: 0.8,
+                            brier_score: 0.14,
+                            model_version: 2,
+                            last_trained_at: Some(now),
+                        }),
+                    })
+                }
+                IpcRequest::SkillRun { name, input, .. } => {
+                    IpcResponse::ok(IpcPayload::SkillExecuted(Box::new(SkillExecOutput {
+                        skill_name: name,
+                        mode: SkillExecutionMode::Wasm,
+                        output: format!("exec:{input}"),
+                        exit_code: 0,
+                        fuel_consumed: Some(4200),
+                        duration_ms: 15,
+                    })))
+                }
+                IpcRequest::SkillDraftFromGraph { skill_name, .. } => {
+                    IpcResponse::ok(IpcPayload::SkillInstalled {
+                        skill: Box::new(make_skill(&skill_name, SkillStatus::Quarantined)),
+                        proposal_id: None,
+                    })
+                }
+                IpcRequest::ByoaPresets => {
+                    IpcResponse::ok(IpcPayload::ByoaPresets(vec![ByoaPresetInfo {
+                        id: "claude".to_string(),
+                        display_name: "Claude Code".to_string(),
+                        binary: "claude".to_string(),
+                        available_on_host: true,
+                        description: "CLI oficial".to_string(),
+                    }]))
+                }
+                IpcRequest::ByoaRun {
+                    session_id,
+                    preset,
+                    prompt,
+                    ..
+                } => IpcResponse::ok(IpcPayload::ByoaCompleted(Box::new(ByoaRunResult {
+                    preset: preset.to_string(),
+                    session_id,
+                    exit_code: 0,
+                    output: format!("byoa:{prompt}"),
+                    timed_out: false,
+                    duration_ms: 120,
+                    diff: DiffSummary::default(),
+                }))),
+                IpcRequest::FanOutRun { spec } => {
+                    IpcResponse::ok(IpcPayload::FanOutCompleted(Box::new(FanOutReport {
+                        run_id: "fanout-01".to_string(),
+                        prompt: spec.prompt,
+                        winner_label: Some(spec.candidates[0].label.clone()),
+                        candidates: vec![FanOutCandidateResult {
+                            label: spec.candidates[0].label.clone(),
+                            session_id,
+                            branch_name: "corvus/fanout-01".to_string(),
+                            worktree_path: PathBuf::from("/tmp/wt-fanout"),
+                            backend: spec.candidates[0].model.clone(),
+                            success: true,
+                            final_response: "parche listo".to_string(),
+                            total_tokens: 210,
+                            duration_ms: 450,
+                            verify_exit_code: Some(0),
+                            verify_output: Some("ok".to_string()),
+                            diff: DiffSummary::default(),
+                            score: 100,
+                            error: None,
+                        }],
+                        total_duration_ms: 460,
+                    })))
+                }
+                IpcRequest::DagRun { session_id, .. } => {
+                    IpcResponse::ok(IpcPayload::DagCompleted(Box::new(DagRunReport {
+                        run_id: "dag-01".to_string(),
+                        pipeline_name: "verify-flow".to_string(),
+                        session_id,
+                        succeeded: true,
+                        execution_order: vec!["build".to_string()],
+                        steps: vec![DagStepResult {
+                            step_id: "build".to_string(),
+                            kind: DagStepKind::SandboxCommand,
+                            status: DagStepStatus::Succeeded,
+                            checkpoint_id: Some(CheckpointId::new("0002-dag")),
+                            output: "build ok".to_string(),
+                            exit_code: Some(0),
+                            duration_ms: 88,
+                            error: None,
+                        }],
+                        total_duration_ms: 90,
+                    })))
+                }
+                IpcRequest::DiffAnnotate {
+                    session_id,
+                    file_path,
+                    line,
+                    comment,
+                } => IpcResponse::ok(IpcPayload::DiffAnnotationAdded(Box::new(DiffAnnotation {
+                    id: "ann-1".to_string(),
+                    session_id,
+                    file_path,
+                    line,
+                    comment,
+                    resolved: false,
+                    created_at: now,
+                }))),
+                IpcRequest::DiffAnnotationsList {
+                    session_id,
+                    unresolved_only,
+                } => IpcResponse::ok(IpcPayload::DiffAnnotations(vec![DiffAnnotation {
+                    id: "ann-1".to_string(),
+                    session_id,
+                    file_path: "src/lib.rs".to_string(),
+                    line: 12,
+                    comment: "Añadir test".to_string(),
+                    resolved: !unresolved_only,
+                    created_at: now,
+                }])),
+                IpcRequest::DiffReviewSend { session_id } => {
+                    IpcResponse::ok(IpcPayload::DiffReviewCompleted {
+                        session_id,
+                        annotations_resolved: 1,
+                        response: "Corregido según anotación".to_string(),
+                        diff: Box::new(DiffSummary {
+                            files: vec![],
+                            total_additions: 4,
+                            total_deletions: 1,
+                            unified_patch: String::new(),
+                        }),
+                    })
+                }
+                IpcRequest::McpRequest { raw_json } => {
+                    if raw_json.contains("notifications/initialized") {
+                        IpcResponse::ok(IpcPayload::McpResponse { raw_json: None })
+                    } else {
+                        IpcResponse::ok(IpcPayload::McpResponse {
+                            raw_json: Some(r#"{"jsonrpc":"2.0","id":1,"result":{}}"#.to_string()),
+                        })
+                    }
+                }
+                other => IpcResponse::err("UNHANDLED", format!("{other:?}")),
+            }
+        })
+        .await;
+
+        let client = IpcClient::new(sock);
+
+        let skills = client
+            .skill_list(Some(SkillStatus::Quarantined))
+            .await
+            .expect("skill_list");
+        assert_eq!(skills.len(), 1);
+        assert_eq!(skills[0].status, SkillStatus::Quarantined);
+
+        let installed = client
+            .skill_install_local(PathBuf::from("/tmp/my-skill"))
+            .await
+            .expect("skill_install_local");
+        assert_eq!(installed.skill.manifest.name, "local-skill");
+        assert_eq!(installed.proposal_id.as_deref(), Some("prop-skill-1"));
+
+        let downloaded = client
+            .skill_download(
+                "https://example.com/skill.tar.gz".to_string(),
+                "deadbeef".to_string(),
+                vec!["example.com".to_string()],
+            )
+            .await
+            .expect("skill_download");
+        assert_eq!(downloaded.skill.sha256, "deadbeef");
+
+        let audited = client
+            .skill_audit("rust-audit".to_string())
+            .await
+            .expect("skill_audit");
+        assert_eq!(audited.scan_report.risk_score, 12);
+
+        let decided = client
+            .skill_decide("rust-audit".to_string(), true, Some("ok".to_string()))
+            .await
+            .expect("skill_decide");
+        assert_eq!(decided.skill.status, SkillStatus::Active);
+        assert_eq!(decided.system1_metrics.unwrap().labeled_examples, 5);
+
+        let exec_out = client
+            .skill_run(
+                "rust-audit".to_string(),
+                "check".to_string(),
+                Some(session_id),
+            )
+            .await
+            .expect("skill_run");
+        assert_eq!(exec_out.output, "exec:check");
+        assert_eq!(exec_out.fuel_consumed, Some(4200));
+
+        let drafted = client
+            .skill_draft(
+                repo_path.clone(),
+                "auto-clippy".to_string(),
+                "clippy lints".to_string(),
+            )
+            .await
+            .expect("skill_draft");
+        assert_eq!(drafted.skill.manifest.name, "auto-clippy");
+        assert_eq!(drafted.proposal_id, None);
+
+        let presets = client.byoa_presets().await.expect("byoa_presets");
+        assert_eq!(presets.len(), 1);
+        assert_eq!(presets[0].id, "claude");
+
+        let byoa_res = client
+            .byoa_run(
+                session_id,
+                ByoaPreset::Custom {
+                    binary: "my-cli".to_string(),
+                    extra_args: vec!["--fast".to_string()],
+                },
+                "corrige".to_string(),
+                Some(30),
+            )
+            .await
+            .expect("byoa_run");
+        assert_eq!(byoa_res.preset, "custom:my-cli");
+        assert_eq!(byoa_res.output, "byoa:corrige");
+
+        let fanout = client
+            .fanout_run(FanOutSpec {
+                repo_path,
+                prompt: "mejora test".to_string(),
+                candidates: vec![FanOutCandidateSpec {
+                    label: "fast".to_string(),
+                    model: "gemma4:e4b-it-qat".to_string(),
+                    profile: CapabilityProfile::LocalCompact,
+                    byoa_preset: None,
+                }],
+                network_policy: NetworkPolicy::DenyAll,
+                verify_command: Some(vec!["cargo".to_string(), "test".to_string()]),
+                cleanup_worktrees: true,
+            })
+            .await
+            .expect("fanout_run");
+        assert_eq!(fanout.winner_label.as_deref(), Some("fast"));
+
+        let dag = client
+            .dag_run(session_id, "name = \"verify-flow\"\nsteps = []".to_string())
+            .await
+            .expect("dag_run");
+        assert!(dag.succeeded);
+        assert_eq!(dag.pipeline_name, "verify-flow");
+
+        let ann = client
+            .diff_annotate(
+                session_id,
+                "src/lib.rs".to_string(),
+                12,
+                "Añadir test".to_string(),
+            )
+            .await
+            .expect("diff_annotate");
+        assert_eq!(ann.id, "ann-1");
+        assert!(!ann.resolved);
+
+        let anns = client
+            .diff_annotations(session_id, true)
+            .await
+            .expect("diff_annotations");
+        assert_eq!(anns.len(), 1);
+        assert!(!anns[0].resolved);
+
+        let review = client
+            .diff_review_send(session_id)
+            .await
+            .expect("diff_review_send");
+        assert_eq!(review.annotations_resolved, 1);
+        assert_eq!(review.diff.total_additions, 4);
+
+        let mcp_resp = client
+            .mcp_request(r#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#.to_string())
+            .await
+            .expect("mcp_request");
+        assert!(mcp_resp.unwrap().contains("\"id\":1"));
+
+        let mcp_notif = client
+            .mcp_request(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.to_string())
+            .await
+            .expect("mcp_notification");
+        assert_eq!(mcp_notif, None);
     }
 }

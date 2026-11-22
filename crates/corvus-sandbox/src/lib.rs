@@ -4,7 +4,7 @@ pub mod linux;
 pub mod proxy;
 pub mod vault;
 
-pub use linux::LinuxBwrapSandbox;
+pub use linux::{LinuxBwrapSandbox, build_bwrap_argv, resolve_bwrap_binary_path};
 pub use proxy::{EgressProxy, ProxyAuditEntry, ProxyHandle};
 pub use vault::SecretVault;
 

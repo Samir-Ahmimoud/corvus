@@ -390,11 +390,15 @@ mod tests {
 
     use async_trait::async_trait;
     use corvus_core::{
-        AgentEvent, CapabilityProfile, ChatRole, CheckpointId, CompiledLlmRequest, GraphView,
-        InboxProposalKind, InboxProposalStatus, IpcPayload, LlmProvider, LlmResponse, LlmUsage,
-        MemoryLayer, MemoryScope, ModelInfo, NetworkPolicy, SessionStatus, ToolCallRequest,
+        AgentEvent, CapabilityProfile, ChatRole, CheckpointId, CompiledLlmRequest, DagStepStatus,
+        FanOutCandidateSpec, FanOutSpec, GraphView, InboxProposalKind, InboxProposalStatus,
+        IpcPayload, LlmProvider, LlmResponse, LlmUsage, MemoryLayer, MemoryNodeSummary,
+        MemoryScope, ModelInfo, NetworkPolicy, SessionStatus, SkillExecutionMode, SkillRecord,
+        SkillScanVerdict, SkillStatus, ToolCallRequest,
     };
-    use serde_json::json;
+    use corvus_git::WorktreeManager;
+    use corvus_sandbox::resolve_bwrap_binary_path;
+    use serde_json::{Value, json};
     use tempfile::TempDir;
 
     struct MockLlmProvider {
@@ -1327,6 +1331,950 @@ max_iterations = 1
                 .any(|p| p.to_string_lossy().contains("global")),
             "debe existir al menos una nota .md en global/: {md_files:?}"
         );
+
+        let _ = send_ipc(&mut reader, &mut write_half, &IpcRequest::Shutdown).await;
+        server_task.await.unwrap().unwrap();
+    }
+
+    async fn spawn_test_ipc_server(
+        tmp: &Path,
+        mock_llm: Arc<MockLlmProvider>,
+    ) -> (
+        Arc<DaemonState>,
+        tokio::task::JoinHandle<Result<()>>,
+        BufReader<tokio::net::unix::OwnedReadHalf>,
+        OwnedWriteHalf,
+    ) {
+        let sock_path = tmp.join("run/corvusd.sock");
+        let db_path = tmp.join("db/corvusd.db");
+        let vault_path = tmp.join("vault");
+        let state = Arc::new(
+            DaemonState::with_vault_and_provider(
+                &db_path,
+                &vault_path,
+                &sock_path,
+                "http://127.0.0.1:11434",
+                mock_llm,
+            )
+            .unwrap(),
+        );
+        let server = UnixIpcServer::bind(Arc::clone(&state)).await.unwrap();
+        let server_task = tokio::spawn(server.run());
+        let stream = UnixStream::connect(&sock_path).await.unwrap();
+        let (read_half, write_half) = stream.into_split();
+        (state, server_task, BufReader::new(read_half), write_half)
+    }
+
+    fn echo_wasm_bytes() -> Vec<u8> {
+        wat::parse_str(
+            r#"
+            (module
+              (memory (export "memory") 1)
+              (global $heap (mut i32) (i32.const 1024))
+              (data (i32.const 0) "ok:")
+
+              (func $alloc (export "alloc") (param $size i32) (result i32)
+                (local $ptr i32)
+                (local.set $ptr (global.get $heap))
+                (global.set $heap (i32.add (global.get $heap) (local.get $size)))
+                (local.get $ptr)
+              )
+
+              (func (export "run") (param $ptr i32) (param $len i32) (result i64)
+                (local $out_ptr i32)
+                (local $i i32)
+                (local $total_len i32)
+                (local.set $total_len (i32.add (i32.const 3) (local.get $len)))
+                (local.set $out_ptr (call $alloc (local.get $total_len)))
+                (i32.store8 (local.get $out_ptr) (i32.load8_u (i32.const 0)))
+                (i32.store8 (i32.add (local.get $out_ptr) (i32.const 1)) (i32.load8_u (i32.const 1)))
+                (i32.store8 (i32.add (local.get $out_ptr) (i32.const 2)) (i32.load8_u (i32.const 2)))
+                (local.set $i (i32.const 0))
+                (block $break
+                  (loop $copy
+                    (br_if $break (i32.ge_u (local.get $i) (local.get $len)))
+                    (i32.store8
+                      (i32.add (i32.add (local.get $out_ptr) (i32.const 3)) (local.get $i))
+                      (i32.load8_u (i32.add (local.get $ptr) (local.get $i)))
+                    )
+                    (local.set $i (i32.add (local.get $i) (i32.const 1)))
+                    (br $copy)
+                  )
+                )
+                (i64.or
+                  (i64.shl (i64.extend_i32_u (local.get $out_ptr)) (i64.const 32))
+                  (i64.extend_i32_u (local.get $total_len))
+                )
+              )
+            )
+            "#,
+        )
+        .expect("WAT de eco UTF-8 debe compilar")
+    }
+
+    #[tokio::test]
+    async fn ipc_skill_install_inbox_decide_and_wasm_run() {
+        let tmp = TempDir::new().unwrap();
+        let mock_llm = Arc::new(MockLlmProvider::new(vec![]));
+        let (state, server_task, mut reader, mut write_half) =
+            spawn_test_ipc_server(tmp.path(), mock_llm).await;
+
+        let skill_src = tmp.path().join("echo-wasm-src");
+        fs::create_dir_all(&skill_src).unwrap();
+        fs::write(
+            skill_src.join("skill.toml"),
+            r#"
+name = "echo-wasm"
+version = "0.1.0"
+description = "Skill WASM determinista de eco"
+execution_mode = "wasm"
+entrypoint = "echo.wasm"
+"#,
+        )
+        .unwrap();
+        fs::write(
+            skill_src.join("SKILL.md"),
+            "# Echo WASM\nEjecución aislada con fuel limitado.\n",
+        )
+        .unwrap();
+        fs::write(skill_src.join("echo.wasm"), echo_wasm_bytes()).unwrap();
+
+        // 1. Instalar localmente -> queda en Quarantined y propone al Inbox.
+        let (resp, _) = send_ipc(
+            &mut reader,
+            &mut write_half,
+            &IpcRequest::SkillInstallLocal {
+                source_dir: skill_src,
+            },
+        )
+        .await;
+        let expected_proposal_id = match resp {
+            IpcResponse::Ok {
+                payload: IpcPayload::SkillInstalled { skill, proposal_id },
+            } => {
+                assert_eq!(skill.manifest.name, "echo-wasm");
+                assert_eq!(skill.status, SkillStatus::Quarantined);
+                assert_eq!(skill.scan_report.verdict, SkillScanVerdict::Safe);
+                proposal_id.expect("debe crear propuesta CandidateSkill en Inbox")
+            }
+            other => panic!("esperaba SkillInstalled, obtenido: {other:?}"),
+        };
+
+        // En cuarentena no puede ejecutarse.
+        let (quarantined_err, _) = send_ipc(
+            &mut reader,
+            &mut write_half,
+            &IpcRequest::SkillRun {
+                name: "echo-wasm".to_string(),
+                input: "bloqueado".to_string(),
+                session_id: None,
+            },
+        )
+        .await;
+        assert!(matches!(
+            quarantined_err,
+            IpcResponse::Err { code, .. } if code == "policy_denied"
+        ));
+
+        // 2. Aparece en InboxList.
+        let (resp, _) = send_ipc(
+            &mut reader,
+            &mut write_half,
+            &IpcRequest::InboxList {
+                status: Some(InboxProposalStatus::Pending),
+            },
+        )
+        .await;
+        match resp {
+            IpcResponse::Ok {
+                payload: IpcPayload::InboxProposals(list),
+            } => {
+                assert!(list.iter().any(|p| {
+                    p.id == expected_proposal_id
+                        && p.kind == InboxProposalKind::CandidateSkill
+                        && p.source_node_id.as_deref() == Some("skill:echo-wasm")
+                }));
+            }
+            other => panic!("esperaba InboxProposals, obtenido: {other:?}"),
+        }
+
+        // 3. InboxDecide(approve: true) -> promueve a Global y activa la skill.
+        let (resp, _) = send_ipc(
+            &mut reader,
+            &mut write_half,
+            &IpcRequest::InboxDecide {
+                proposal_id: expected_proposal_id,
+                approve: true,
+                note: Some("Aprobada en test IPC".to_string()),
+            },
+        )
+        .await;
+        match resp {
+            IpcResponse::Ok {
+                payload:
+                    IpcPayload::InboxDecided {
+                        proposal,
+                        promoted_node,
+                        system1_metrics,
+                    },
+            } => {
+                assert_eq!(proposal.status, InboxProposalStatus::Approved);
+                let global = promoted_node.expect("debe promover a memoria Global");
+                assert_eq!(global.scope, MemoryScope::Global);
+                assert!(system1_metrics.labeled_examples >= 1);
+            }
+            other => panic!("esperaba InboxDecided, obtenido: {other:?}"),
+        }
+
+        // Verificar que la skill pasó a Active en el registro.
+        let (resp, _) = send_ipc(
+            &mut reader,
+            &mut write_half,
+            &IpcRequest::SkillList {
+                status: Some(SkillStatus::Active),
+            },
+        )
+        .await;
+        match resp {
+            IpcResponse::Ok {
+                payload: IpcPayload::Skills(skills),
+            } => {
+                assert_eq!(skills.len(), 1);
+                assert_eq!(skills[0].manifest.name, "echo-wasm");
+                assert_eq!(skills[0].status, SkillStatus::Active);
+            }
+            other => panic!("esperaba Skills activas, obtenido: {other:?}"),
+        }
+        assert_eq!(
+            state
+                .skills()
+                .get_record("echo-wasm")
+                .unwrap()
+                .unwrap()
+                .status,
+            SkillStatus::Active
+        );
+
+        // 4. SkillRun -> ejecuta WASM y consume fuel > 0.
+        let (resp, _) = send_ipc(
+            &mut reader,
+            &mut write_half,
+            &IpcRequest::SkillRun {
+                name: "echo-wasm".to_string(),
+                input: "hito3".to_string(),
+                session_id: None,
+            },
+        )
+        .await;
+        match resp {
+            IpcResponse::Ok {
+                payload: IpcPayload::SkillExecuted(out),
+            } => {
+                assert_eq!(out.skill_name, "echo-wasm");
+                assert_eq!(out.mode, SkillExecutionMode::Wasm);
+                assert_eq!(out.exit_code, 0);
+                assert_eq!(out.output, "ok:hito3");
+                assert!(out.fuel_consumed.is_some_and(|fuel| fuel > 0));
+            }
+            other => panic!("esperaba SkillExecuted, obtenido: {other:?}"),
+        }
+
+        let _ = send_ipc(&mut reader, &mut write_half, &IpcRequest::Shutdown).await;
+        server_task.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn ipc_diff_annotate_list_and_review_send() {
+        let tmp = TempDir::new().unwrap();
+        let repo = init_git_repo();
+        let mock_llm = Arc::new(MockLlmProvider::new(vec![
+            Ok(LlmResponse {
+                content: r#"<tool_call>{"name": "write_file", "arguments": {"path": "src/lib.rs", "content": "pub fn answer() -> i32 { 1 }\n"}}</tool_call>"#.to_string(),
+                tool_calls: vec![],
+                usage: LlmUsage {
+                    prompt_tokens: 40,
+                    completion_tokens: 15,
+                    total_tokens: 55,
+                },
+                raw_finish_reason: Some("stop".to_string()),
+            }),
+            Ok(LlmResponse {
+                content: "Archivo src/lib.rs creado.".to_string(),
+                tool_calls: vec![],
+                usage: LlmUsage {
+                    prompt_tokens: 55,
+                    completion_tokens: 10,
+                    total_tokens: 65,
+                },
+                raw_finish_reason: Some("stop".to_string()),
+            }),
+            Ok(LlmResponse {
+                content: r#"<tool_call>{"name": "write_file", "arguments": {"path": "src/lib.rs", "content": "pub fn answer() -> i32 { 42 }\n"}}</tool_call>"#.to_string(),
+                tool_calls: vec![],
+                usage: LlmUsage {
+                    prompt_tokens: 70,
+                    completion_tokens: 18,
+                    total_tokens: 88,
+                },
+                raw_finish_reason: Some("stop".to_string()),
+            }),
+            Ok(LlmResponse {
+                content: "Anotaciones aplicadas en src/lib.rs.".to_string(),
+                tool_calls: vec![],
+                usage: LlmUsage {
+                    prompt_tokens: 85,
+                    completion_tokens: 12,
+                    total_tokens: 97,
+                },
+                raw_finish_reason: Some("stop".to_string()),
+            }),
+        ]));
+        let (_state, server_task, mut reader, mut write_half) =
+            spawn_test_ipc_server(tmp.path(), mock_llm.clone()).await;
+
+        let (resp, _) = send_ipc(
+            &mut reader,
+            &mut write_half,
+            &IpcRequest::CreateSession {
+                repo_path: repo.path().to_path_buf(),
+                branch_name: None,
+                model: "mock-coder:7b".to_string(),
+                profile: CapabilityProfile::LocalCompact,
+                network_policy: NetworkPolicy::DenyAll,
+            },
+        )
+        .await;
+        let session = match resp {
+            IpcResponse::Ok {
+                payload: IpcPayload::SessionCreated(s),
+            } => s,
+            other => panic!("esperaba SessionCreated, obtenido: {other:?}"),
+        };
+
+        let (resp, _) = send_ipc(
+            &mut reader,
+            &mut write_half,
+            &IpcRequest::SendPrompt {
+                session_id: session.session_id,
+                prompt: "Crea src/lib.rs".to_string(),
+            },
+        )
+        .await;
+        assert!(matches!(
+            resp,
+            IpcResponse::Ok {
+                payload: IpcPayload::PromptCompleted { .. }
+            }
+        ));
+
+        // Validación de línea >= 1.
+        let (bad_ann, _) = send_ipc(
+            &mut reader,
+            &mut write_half,
+            &IpcRequest::DiffAnnotate {
+                session_id: session.session_id,
+                file_path: "src/lib.rs".to_string(),
+                line: 0,
+                comment: "Inválida".to_string(),
+            },
+        )
+        .await;
+        assert!(matches!(
+            bad_ann,
+            IpcResponse::Err { code, .. } if code == "config_error"
+        ));
+
+        // Registrar 2 anotaciones sobre src/lib.rs.
+        for comment in ["Devolver 42 en lugar de 1", "Mantener firma pública"] {
+            let (resp, _) = send_ipc(
+                &mut reader,
+                &mut write_half,
+                &IpcRequest::DiffAnnotate {
+                    session_id: session.session_id,
+                    file_path: "src/lib.rs".to_string(),
+                    line: 1,
+                    comment: comment.to_string(),
+                },
+            )
+            .await;
+            match resp {
+                IpcResponse::Ok {
+                    payload: IpcPayload::DiffAnnotationAdded(ann),
+                } => {
+                    assert_eq!(ann.session_id, session.session_id);
+                    assert_eq!(ann.file_path, "src/lib.rs");
+                    assert_eq!(ann.line, 1);
+                    assert!(!ann.resolved);
+                }
+                other => panic!("esperaba DiffAnnotationAdded, obtenido: {other:?}"),
+            }
+        }
+
+        let (resp, _) = send_ipc(
+            &mut reader,
+            &mut write_half,
+            &IpcRequest::DiffAnnotationsList {
+                session_id: session.session_id,
+                unresolved_only: true,
+            },
+        )
+        .await;
+        match resp {
+            IpcResponse::Ok {
+                payload: IpcPayload::DiffAnnotations(list),
+            } => {
+                assert_eq!(list.len(), 2);
+                assert!(list.iter().all(|a| !a.resolved));
+            }
+            other => panic!("esperaba DiffAnnotations, obtenido: {other:?}"),
+        }
+
+        // Enviar revisión agrupada -> ejecuta prompt y marca ambas anotaciones como resueltas.
+        let (resp, _) = send_ipc(
+            &mut reader,
+            &mut write_half,
+            &IpcRequest::DiffReviewSend {
+                session_id: session.session_id,
+            },
+        )
+        .await;
+        match resp {
+            IpcResponse::Ok {
+                payload:
+                    IpcPayload::DiffReviewCompleted {
+                        session_id,
+                        annotations_resolved,
+                        response,
+                        diff,
+                    },
+            } => {
+                assert_eq!(session_id, session.session_id);
+                assert_eq!(annotations_resolved, 2);
+                assert_eq!(response, "Anotaciones aplicadas en src/lib.rs.");
+                assert!(diff.files.iter().any(|f| f.path == "src/lib.rs"));
+            }
+            other => panic!("esperaba DiffReviewCompleted, obtenido: {other:?}"),
+        }
+
+        let recorded = mock_llm.recorded_requests();
+        assert_eq!(recorded.len(), 4);
+        let review_user_msg = recorded[2]
+            .messages
+            .iter()
+            .rfind(|m| m.role == ChatRole::User)
+            .expect("debe incluir mensaje de usuario con revisión agrupada");
+        assert!(review_user_msg.content.contains("### `src/lib.rs`"));
+        assert!(
+            review_user_msg
+                .content
+                .contains("Línea 1: Devolver 42 en lugar de 1")
+        );
+        assert!(
+            review_user_msg
+                .content
+                .contains("Línea 1: Mantener firma pública")
+        );
+
+        let (resp, _) = send_ipc(
+            &mut reader,
+            &mut write_half,
+            &IpcRequest::DiffAnnotationsList {
+                session_id: session.session_id,
+                unresolved_only: true,
+            },
+        )
+        .await;
+        match resp {
+            IpcResponse::Ok {
+                payload: IpcPayload::DiffAnnotations(pending),
+            } => assert!(pending.is_empty()),
+            other => panic!("esperaba DiffAnnotations vacío, obtenido: {other:?}"),
+        }
+
+        let (resp, _) = send_ipc(
+            &mut reader,
+            &mut write_half,
+            &IpcRequest::DiffAnnotationsList {
+                session_id: session.session_id,
+                unresolved_only: false,
+            },
+        )
+        .await;
+        match resp {
+            IpcResponse::Ok {
+                payload: IpcPayload::DiffAnnotations(all),
+            } => {
+                assert_eq!(all.len(), 2);
+                assert!(all.iter().all(|a| a.resolved));
+            }
+            other => panic!("esperaba DiffAnnotations resueltas, obtenido: {other:?}"),
+        }
+
+        let (empty_review, _) = send_ipc(
+            &mut reader,
+            &mut write_half,
+            &IpcRequest::DiffReviewSend {
+                session_id: session.session_id,
+            },
+        )
+        .await;
+        assert!(matches!(
+            empty_review,
+            IpcResponse::Err { code, .. } if code == "config_error"
+        ));
+
+        let (resp, _) = send_ipc(
+            &mut reader,
+            &mut write_half,
+            &IpcRequest::GetEvents {
+                session_id: session.session_id,
+                limit: None,
+            },
+        )
+        .await;
+        match resp {
+            IpcResponse::Ok {
+                payload: IpcPayload::Events(events),
+            } => {
+                assert!(events.iter().any(|e| matches!(
+                    &e.event,
+                    AgentEvent::DiffAnnotated { file_path, line }
+                        if file_path == "src/lib.rs" && *line == 1
+                )));
+            }
+            other => panic!("esperaba Events, obtenido: {other:?}"),
+        }
+
+        let _ = send_ipc(&mut reader, &mut write_half, &IpcRequest::Shutdown).await;
+        server_task.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn ipc_dag_run_and_fanout_run_over_git_repo() {
+        assert!(
+            resolve_bwrap_binary_path().is_some(),
+            "bubblewrap (bwrap) debe estar disponible para DagRun y FanOutRun"
+        );
+
+        let tmp = TempDir::new().unwrap();
+        let repo = init_git_repo();
+        let mock_llm = Arc::new(MockLlmProvider::new(vec![
+            Ok(LlmResponse {
+                content: "Candidato A completado".to_string(),
+                tool_calls: vec![],
+                usage: LlmUsage {
+                    prompt_tokens: 30,
+                    completion_tokens: 10,
+                    total_tokens: 40,
+                },
+                raw_finish_reason: Some("stop".to_string()),
+            }),
+            Ok(LlmResponse {
+                content: "Candidato B completado".to_string(),
+                tool_calls: vec![],
+                usage: LlmUsage {
+                    prompt_tokens: 30,
+                    completion_tokens: 10,
+                    total_tokens: 40,
+                },
+                raw_finish_reason: Some("stop".to_string()),
+            }),
+        ]));
+        let (_state, server_task, mut reader, mut write_half) =
+            spawn_test_ipc_server(tmp.path(), mock_llm.clone()).await;
+
+        let (resp, _) = send_ipc(
+            &mut reader,
+            &mut write_half,
+            &IpcRequest::CreateSession {
+                repo_path: repo.path().to_path_buf(),
+                branch_name: None,
+                model: "mock-coder:7b".to_string(),
+                profile: CapabilityProfile::LocalCompact,
+                network_policy: NetworkPolicy::DenyAll,
+            },
+        )
+        .await;
+        let session = match resp {
+            IpcResponse::Ok {
+                payload: IpcPayload::SessionCreated(s),
+            } => s,
+            other => panic!("esperaba SessionCreated, obtenido: {other:?}"),
+        };
+
+        // 1. DagRun con pasos sandbox_command encadenados por interpolación.
+        let pipeline_toml = r#"
+name = "verify-hito3"
+description = "Pipeline DAG de verificación en sandbox"
+
+[[steps]]
+id = "build"
+kind = "sandbox_command"
+command = "/bin/sh"
+args = ["-c", "echo token-hito3"]
+
+[[steps]]
+id = "verify"
+kind = "sandbox_command"
+depends_on = ["build"]
+command = "/bin/sh"
+args = ["-c", "echo ok:{{prev.build.output}}"]
+"#;
+        let (resp, _) = send_ipc(
+            &mut reader,
+            &mut write_half,
+            &IpcRequest::DagRun {
+                session_id: session.session_id,
+                pipeline_toml: pipeline_toml.to_string(),
+            },
+        )
+        .await;
+        match resp {
+            IpcResponse::Ok {
+                payload: IpcPayload::DagCompleted(report),
+            } => {
+                assert!(report.succeeded);
+                assert_eq!(report.pipeline_name, "verify-hito3");
+                assert_eq!(report.session_id, session.session_id);
+                assert_eq!(report.execution_order, vec!["build", "verify"]);
+                assert_eq!(report.steps.len(), 2);
+                assert!(
+                    report
+                        .steps
+                        .iter()
+                        .all(|s| s.status == DagStepStatus::Succeeded && s.checkpoint_id.is_some())
+                );
+                assert_eq!(report.steps[1].output, "ok:token-hito3");
+            }
+            other => panic!("esperaba DagCompleted, obtenido: {other:?}"),
+        }
+
+        let (resp, _) = send_ipc(
+            &mut reader,
+            &mut write_half,
+            &IpcRequest::GetEvents {
+                session_id: session.session_id,
+                limit: None,
+            },
+        )
+        .await;
+        match resp {
+            IpcResponse::Ok {
+                payload: IpcPayload::Events(events),
+            } => {
+                let dag_events = events
+                    .iter()
+                    .filter(|e| {
+                        matches!(
+                            &e.event,
+                            AgentEvent::DagStepFinished {
+                                pipeline,
+                                status: DagStepStatus::Succeeded,
+                                ..
+                            } if pipeline == "verify-hito3"
+                        )
+                    })
+                    .count();
+                assert_eq!(dag_events, 2);
+            }
+            other => panic!("esperaba Events del DAG, obtenido: {other:?}"),
+        }
+
+        // 2. Añadir memoria para comprobar su inyección en FanOutRun.
+        let (resp, _) = send_ipc(
+            &mut reader,
+            &mut write_half,
+            &IpcRequest::MemoryAdd {
+                repo_path: Some(repo.path().to_path_buf()),
+                global: false,
+                view: GraphView::Semantic,
+                layer: MemoryLayer::Semantic,
+                title: "Regla FanOut".to_string(),
+                short_summary: "MEMORIA_FANOUT_INYECTADA".to_string(),
+                body: "Comprobar README.md antes de responder.".to_string(),
+                tags: vec!["fanout".to_string()],
+            },
+        )
+        .await;
+        assert!(matches!(resp, IpcResponse::Ok { .. }));
+
+        // 3. FanOutRun con 2 candidatos paralelos y limpieza automática de worktrees.
+        let (resp, _) = send_ipc(
+            &mut reader,
+            &mut write_half,
+            &IpcRequest::FanOutRun {
+                spec: Box::new(FanOutSpec {
+                    repo_path: repo.path().to_path_buf(),
+                    prompt: "Aplica Regla FanOut sobre README.md".to_string(),
+                    candidates: vec![
+                        FanOutCandidateSpec {
+                            label: "cand-1".to_string(),
+                            model: "mock-a".to_string(),
+                            profile: CapabilityProfile::LocalCompact,
+                            byoa_preset: None,
+                        },
+                        FanOutCandidateSpec {
+                            label: "cand-2".to_string(),
+                            model: "mock-b".to_string(),
+                            profile: CapabilityProfile::LocalCompact,
+                            byoa_preset: None,
+                        },
+                    ],
+                    network_policy: NetworkPolicy::DenyAll,
+                    verify_command: Some(vec![
+                        "/bin/sh".to_string(),
+                        "-c".to_string(),
+                        "test -f README.md".to_string(),
+                    ]),
+                    cleanup_worktrees: true,
+                }),
+            },
+        )
+        .await;
+        match resp {
+            IpcResponse::Ok {
+                payload: IpcPayload::FanOutCompleted(report),
+            } => {
+                assert_eq!(report.candidates.len(), 2);
+                assert!(
+                    report
+                        .candidates
+                        .iter()
+                        .all(|c| c.success && c.verify_exit_code == Some(0))
+                );
+                assert_eq!(report.winner_label.as_deref(), Some("cand-1"));
+            }
+            other => panic!("esperaba FanOutCompleted, obtenido: {other:?}"),
+        }
+
+        let recorded = mock_llm.recorded_requests();
+        assert_eq!(recorded.len(), 2);
+        assert!(
+            recorded
+                .iter()
+                .all(|req| req.messages[0].content.contains("MEMORIA_FANOUT_INYECTADA"))
+        );
+
+        let worktrees = WorktreeManager::list_worktrees(repo.path()).unwrap();
+        assert_eq!(
+            worktrees.len(),
+            1,
+            "solo debe permanecer el worktree de la sesión principal tras limpiar FanOut"
+        );
+
+        let _ = send_ipc(&mut reader, &mut write_half, &IpcRequest::Shutdown).await;
+        server_task.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn ipc_mcp_requests_over_unix_socket() {
+        let tmp = TempDir::new().unwrap();
+        let repo = init_git_repo();
+        let mock_llm = Arc::new(MockLlmProvider::new(vec![]));
+        let (_state, server_task, mut reader, mut write_half) =
+            spawn_test_ipc_server(tmp.path(), mock_llm).await;
+
+        // Preparar una skill activa y una memoria para consultarlas vía MCP.
+        let skill_src = tmp.path().join("rust-guide-src");
+        fs::create_dir_all(&skill_src).unwrap();
+        fs::write(
+            skill_src.join("skill.toml"),
+            "name = \"rust-guide\"\nversion = \"0.1.0\"\ndescription = \"Guía limpia\"\n",
+        )
+        .unwrap();
+        fs::write(
+            skill_src.join("SKILL.md"),
+            "# Rust Guide\nUsa Result tipado con thiserror.\n",
+        )
+        .unwrap();
+
+        let (resp, _) = send_ipc(
+            &mut reader,
+            &mut write_half,
+            &IpcRequest::SkillInstallLocal {
+                source_dir: skill_src,
+            },
+        )
+        .await;
+        assert!(matches!(
+            resp,
+            IpcResponse::Ok {
+                payload: IpcPayload::SkillInstalled { .. }
+            }
+        ));
+
+        let (resp, _) = send_ipc(
+            &mut reader,
+            &mut write_half,
+            &IpcRequest::SkillDecide {
+                name: "rust-guide".to_string(),
+                approve: true,
+                note: Some("Activar para MCP".to_string()),
+            },
+        )
+        .await;
+        match resp {
+            IpcResponse::Ok {
+                payload:
+                    IpcPayload::SkillDecided {
+                        skill,
+                        system1_metrics,
+                    },
+            } => {
+                assert_eq!(skill.status, SkillStatus::Active);
+                assert!(system1_metrics.is_some());
+            }
+            other => panic!("esperaba SkillDecided, obtenido: {other:?}"),
+        }
+
+        let (resp, _) = send_ipc(
+            &mut reader,
+            &mut write_half,
+            &IpcRequest::MemoryAdd {
+                repo_path: Some(repo.path().to_path_buf()),
+                global: false,
+                view: GraphView::Semantic,
+                layer: MemoryLayer::Semantic,
+                title: "Patrón MCP".to_string(),
+                short_summary: "Responder JSON-RPC 2.0 sobre Unix socket".to_string(),
+                body: "Mantener protocolo estándar MCP 2024-11-05.".to_string(),
+                tags: vec!["mcp".to_string()],
+            },
+        )
+        .await;
+        assert!(matches!(resp, IpcResponse::Ok { .. }));
+
+        // 1. initialize.
+        let (resp, _) = send_ipc(
+            &mut reader,
+            &mut write_half,
+            &IpcRequest::McpRequest {
+                raw_json: r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#
+                    .to_string(),
+            },
+        )
+        .await;
+        match resp {
+            IpcResponse::Ok {
+                payload: IpcPayload::McpResponse { raw_json },
+            } => {
+                let parsed: Value =
+                    serde_json::from_str(&raw_json.expect("respuesta init")).unwrap();
+                assert_eq!(parsed["id"], 1);
+                assert_eq!(parsed["result"]["protocolVersion"], "2024-11-05");
+                assert_eq!(parsed["result"]["serverInfo"]["name"], "corvus-mcp");
+            }
+            other => panic!("esperaba McpResponse initialize, obtenido: {other:?}"),
+        }
+
+        // 2. notifications/initialized -> raw_json: None.
+        let (resp, _) = send_ipc(
+            &mut reader,
+            &mut write_half,
+            &IpcRequest::McpRequest {
+                raw_json: r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.to_string(),
+            },
+        )
+        .await;
+        assert_eq!(
+            resp,
+            IpcResponse::ok(IpcPayload::McpResponse { raw_json: None })
+        );
+
+        // 3. tools/list.
+        let (resp, _) = send_ipc(
+            &mut reader,
+            &mut write_half,
+            &IpcRequest::McpRequest {
+                raw_json: r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#.to_string(),
+            },
+        )
+        .await;
+        match resp {
+            IpcResponse::Ok {
+                payload: IpcPayload::McpResponse { raw_json },
+            } => {
+                let parsed: Value =
+                    serde_json::from_str(&raw_json.expect("respuesta tools/list")).unwrap();
+                let tools = parsed["result"]["tools"].as_array().unwrap();
+                assert!(tools.iter().any(|t| t["name"] == "corvus_skill_list"));
+                assert!(tools.iter().any(|t| t["name"] == "corvus_memory_query"));
+            }
+            other => panic!("esperaba McpResponse tools/list, obtenido: {other:?}"),
+        }
+
+        // 4. tools/call corvus_skill_list.
+        let (resp, _) = send_ipc(
+            &mut reader,
+            &mut write_half,
+            &IpcRequest::McpRequest {
+                raw_json: json!({
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "corvus_skill_list",
+                        "arguments": {}
+                    }
+                })
+                .to_string(),
+            },
+        )
+        .await;
+        match resp {
+            IpcResponse::Ok {
+                payload: IpcPayload::McpResponse { raw_json },
+            } => {
+                let parsed: Value =
+                    serde_json::from_str(&raw_json.expect("respuesta corvus_skill_list")).unwrap();
+                assert_eq!(parsed["result"]["isError"], false);
+                let text = parsed["result"]["content"][0]["text"].as_str().unwrap();
+                let skills: Vec<SkillRecord> = serde_json::from_str(text).unwrap();
+                assert!(
+                    skills
+                        .iter()
+                        .any(|s| s.manifest.name == "rust-guide" && s.status == SkillStatus::Active)
+                );
+            }
+            other => panic!("esperaba McpResponse corvus_skill_list, obtenido: {other:?}"),
+        }
+
+        // 5. tools/call corvus_memory_query.
+        let (resp, _) = send_ipc(
+            &mut reader,
+            &mut write_half,
+            &IpcRequest::McpRequest {
+                raw_json: json!({
+                    "jsonrpc": "2.0",
+                    "id": 4,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "corvus_memory_query",
+                        "arguments": {
+                            "repo_path": repo.path(),
+                            "query": "Patrón MCP JSON-RPC",
+                            "max_nodes": 4
+                        }
+                    }
+                })
+                .to_string(),
+            },
+        )
+        .await;
+        match resp {
+            IpcResponse::Ok {
+                payload: IpcPayload::McpResponse { raw_json },
+            } => {
+                let parsed: Value =
+                    serde_json::from_str(&raw_json.expect("respuesta corvus_memory_query"))
+                        .unwrap();
+                assert_eq!(parsed["result"]["isError"], false);
+                let text = parsed["result"]["content"][0]["text"].as_str().unwrap();
+                let nodes: Vec<MemoryNodeSummary> = serde_json::from_str(text).unwrap();
+                assert!(nodes.iter().any(|n| n.title == "Patrón MCP"));
+            }
+            other => panic!("esperaba McpResponse corvus_memory_query, obtenido: {other:?}"),
+        }
 
         let _ = send_ipc(&mut reader, &mut write_half, &IpcRequest::Shutdown).await;
         server_task.await.unwrap().unwrap();

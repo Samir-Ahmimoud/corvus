@@ -6,18 +6,20 @@ Este documento describe la arquitectura del workspace Rust **`corvus`** (Edition
 
 ## 1. Mapa del Workspace y Crates
 
-El proyecto está organizado en 8 crates privados (`publish = false`, D-19) dentro de [Cargo.toml](../Cargo.toml):
+El proyecto está organizado en 10 crates privados (`publish = false`, D-19) dentro de [Cargo.toml](../Cargo.toml):
 
 | Crate / Binario | Tipo | Ruta | Responsabilidad arquitectónica | Dependencias clave declaradas |
 | :--- | :--- | :--- | :--- | :--- |
-| **`corvus-core`** | Librería | [`crates/corvus-core/`](../crates/corvus-core/Cargo.toml) | Fuente única de verdad: errores, tipos de dominio, políticas, protocolo IPC y `traits` portables | `serde`, `serde_json`, `toml`, `thiserror`, `uuid`, `chrono`, `async-trait`, `libc` |
+| **`corvus-core`** | Librería | [`crates/corvus-core/`](../crates/corvus-core/Cargo.toml) | Fuente única de verdad: errores, tipos de dominio, políticas, protocolo IPC (`default_skills_dir`, `default_vault_path`) y `traits` portables | `serde`, `serde_json`, `toml`, `thiserror`, `uuid`, `chrono`, `async-trait`, `libc` |
 | **`corvus-git`** | Librería | [`crates/corvus-git/`](../crates/corvus-git/Cargo.toml) | Creación y limpieza de Git *worktrees* aislados (`WorktreeInfo`), *checkpoints* sombra (`CheckpointInfo`), cálculo de *diffs* (`DiffSummary`) y *rollback* sin ensuciar `git log` | `corvus-core`, `tokio`, `thiserror`, `tracing`, `uuid`, `chrono` |
-| **`corvus-sandbox`** | Librería | [`crates/corvus-sandbox/`](../crates/corvus-sandbox/Cargo.toml) | Implementación Linux-first de `SandboxProvider` (`bwrap`/namespaces), proxy HTTP *allowlist* según `NetworkPolicy` y bóveda *Secretless* con borrado de RAM (`zeroize`) | `corvus-core`, `tokio`, `serde`, `serde_json`, `zeroize`, `async-trait`, `libc`, `thiserror` |
+| **`corvus-sandbox`** | Librería | [`crates/corvus-sandbox/`](../crates/corvus-sandbox/Cargo.toml) | Implementación Linux-first de `SandboxProvider` (`bwrap`/namespaces + `build_bwrap_argv` reutilizable), proxy HTTP *allowlist* y bóveda *Secretless* (`zeroize`) | `corvus-core`, `tokio`, `serde`, `serde_json`, `zeroize`, `async-trait`, `libc`, `thiserror` |
 | **`corvus-llm`** | Librería | [`crates/corvus-llm/`](../crates/corvus-llm/Cargo.toml) | Compilador de Contexto por `CapabilityProfile`, adaptador de `LlmProvider` para Ollama (`gemma4:e4b-it-qat`, etc.) y runtime nativo de agente en Rust | `corvus-core`, `tokio`, `reqwest`, `serde`, `serde_json`, `async-trait`, `thiserror` |
 | **`corvus-graph`** | Librería | [`crates/corvus-graph/`](../crates/corvus-graph/Cargo.toml) | Context Graph Temporal embebido (SQLite FTS5 + `petgraph`/PPR), 4 vistas `Jev-Mem`, invalidación temporal, evolución A-MEM, aislamiento 2 capas (`MemoryScope`), sanitizador y bóveda Obsidian bidireccional | `corvus-core`, `rusqlite`, `petgraph`, `sha2`, `serde`, `serde_json`, `chrono`, `uuid`, `thiserror`, `tokio`, `async-trait` |
 | **`corvus-system1`** | Librería | [`crates/corvus-system1/`](../crates/corvus-system1/Cargo.toml) | Plano `DecisionPlane` 100% local y offline entrenable (Feature Hashing FNV-1a + SGD + Brier Score) para enrutamiento de memoria, triaje de Inbox y seguridad | `corvus-core`, `rusqlite`, `serde`, `serde_json`, `chrono`, `uuid`, `thiserror`, `async-trait` |
-| **`corvus-daemon`** (`corvusd`) | Binario | [`crates/corvus-daemon/`](../crates/corvus-daemon/Cargo.toml) | Daemon persistente en segundo plano: servidor Unix Domain Socket (`SO_PEERCRED`), persistencia SQLite (`corvusd.db`, `graph.db`, `system1.db`), bóveda Obsidian, sesiones y bus de eventos | `corvus-core`, `corvus-git`, `corvus-sandbox`, `corvus-llm`, `corvus-graph`, `corvus-system1`, `tokio`, `rusqlite`, `toml`, `anyhow`, `libc`, `clap` |
-| **`corvus-cli`** (`corvus`) | Binario | [`crates/corvus-cli/`](../crates/corvus-cli/Cargo.toml) | Cliente de terminal (`corvus`, `corvus memory`, `corvus inbox`, `corvus system1`) + TUI `ratatui` con pestaña Inbox de 1 tecla (`[a]`/`[x]`) conectado a `corvusd` por Unix Socket | `corvus-core`, `tokio`, `clap`, `ratatui`, `crossterm`, `serde_json`, `anyhow`, `reqwest` |
+| **`corvus-skills`** | Librería | [`crates/corvus-skills/`](../crates/corvus-skills/Cargo.toml) | Registro Zero-Trust (`LocalSkillRegistry`), formato `skill.toml`+`SKILL.md`, descarga con pinning SHA-256, escáner anti-*prompt-injection*, generador desde grafo y runtime WASM `wasmtime` con *fuel metering* | `corvus-core`, `corvus-graph`, `corvus-system1`, `wasmtime`, `rusqlite`, `sha2`, `reqwest`, `toml`, `serde`, `tempfile`, `tokio` |
+| **`corvus-orchestrator`** | Librería | [`crates/corvus-orchestrator/`](../crates/corvus-orchestrator/Cargo.toml) | Adaptadores BYOA vía PTY + `bwrap` (`ByoaAgentBackend`), servidor MCP JSON-RPC 2.0 (`McpServer`), carreras paralelas Fan-Out (`FanOutRunner`), pipelines DAG TOML (`DagEngine`) y revisión agrupada (`format_review_prompt`) | `corvus-core`, `corvus-git`, `corvus-sandbox`, `corvus-llm`, `corvus-graph`, `corvus-system1`, `corvus-skills`, `portable-pty`, `petgraph`, `tokio`, `toml`, `serde_json` |
+| **`corvus-daemon`** (`corvusd`) | Binario | [`crates/corvus-daemon/`](../crates/corvus-daemon/Cargo.toml) | Daemon persistente: servidor Unix Domain Socket (`SO_PEERCRED`), persistencia SQLite (`corvusd.db`, `graph.db`, `system1.db`, `skills.db`), bóveda Obsidian, MCP/BYOA, Fan-Out, DAGs y anotaciones de diff | `corvus-core`, `corvus-git`, `corvus-sandbox`, `corvus-llm`, `corvus-graph`, `corvus-system1`, `corvus-skills`, `corvus-orchestrator`, `tokio`, `rusqlite`, `toml`, `anyhow`, `libc`, `clap` |
+| **`corvus-cli`** (`corvus`) | Binario | [`crates/corvus-cli/`](../crates/corvus-cli/Cargo.toml) | Cliente CLI (`skill`, `byoa`, `fanout`, `dag`, `diff`, `mcp stdio`, `memory`, `inbox`, `system1`) + TUI `ratatui` de 4 pestañas (`Diff`+anotaciones, `Checkpoints`, `Inbox`, `Skills`) | `corvus-core`, `tokio`, `clap`, `ratatui`, `crossterm`, `serde_json`, `anyhow`, `reqwest` |
 
 ### Estructura interna de `corvus-core`
 
@@ -44,6 +46,8 @@ flowchart TD
     Daemon --> Sandbox["corvus-sandbox (SandboxProvider bwrap y Proxy)"]
     Daemon --> Graph["corvus-graph (Context Graph FTS5 y petgraph PPR)"]
     Daemon --> Sys1["corvus-system1 (DecisionPlane local entrenable offline)"]
+    Daemon --> Skills["corvus-skills (SHA-256, escáner, cuarentena y wasmtime)"]
+    Daemon --> Orch["corvus-orchestrator (FanOut, DAG TOML, BYOA PTY y MCP)"]
 
     Graph -->|"2 capas sanitizadas y Markdown bidireccional"| VaultObsidian["Boveda Obsidian (global y projects)"]
     Git -->|"opera en host fuera del sandbox"| Repo["Repositorio Git padre y .corvus-worktrees"]
@@ -52,8 +56,8 @@ flowchart TD
     Sandbox --> Vault["Boveda Secretless (zeroize en RAM)"]
     Sandbox -->|"NetworkPolicy Allowlist"| Proxy["Proxy HTTP Allowlist (inyecta secretos)"]
     Proxy -->|"Solo hosts permitidos"| ExtNet["Hosts externos autorizados"]
-
-    Daemon -.->|"Hito 3 (traits en corvus-core)"| Hito3["SkillRegistry (skill.toml, SHA-256, WASM) + AgentBackend (BYOA)"]
+    Orch -->|"portable-pty + build_bwrap_argv"| BYOA["Agentes CLI externos (Claude, Codex, Gemini, OpenCode)"]
+    CLI -->|"corvus mcp stdio sobre JSON-RPC 2.0"| Daemon
 ```
 
 ---
@@ -198,18 +202,22 @@ Para cumplir la hoja de ruta por *vertical slices* (D-17) sin tener que rediseñ
    ```
    - Diseñado para el clasificador local offline (**System-One**): recibe un `TypedDecisionQuery { state_summary, question, choices }` y devuelve únicamente una elección tipada y calibrada `CalibratedChoice { choice_index, choice, confidence }`, evitando generación libre de texto y entrenándose con las respuestas de 1 tecla del Inbox TUI.
 
-### Hito 3: Skills Zero-Trust y Adaptadores BYOA
+### Hito 3 (Implementado): Skills Zero-Trust (`corvus-skills`), BYOA PTY/MCP y Orquestación (`corvus-orchestrator`)
 
-3. **`SkillRegistry`** (D-04, D-15):
+3. **`SkillRegistry`** (D-04, D-15, D-20):
    ```rust
    #[async_trait]
    pub trait SkillRegistry: Send + Sync {
        async fn list_skills(&self) -> Result<Vec<SkillDescriptor>>;
    }
    ```
-   - `SkillDescriptor` (`name`, `version`, `sha256`, `status`, `source_url`) y `SkillStatus` (`Quarantined`, `Active`, `Rejected`, `Superseded`) sientan la base del pipeline de admisión (`skill.toml`, verificación SHA-256, cuarentena anti-injection y ejecución confinada en `wasmtime`/sandbox).
+   - Implementado en [`crates/corvus-skills/src/registry.rs`](../crates/corvus-skills/src/registry.rs) (`LocalSkillRegistry` sobre SQLite WAL + almacenamiento aislado en `default_skills_dir()`).
+   - Formato único declarativo `skill.toml` + `SKILL.md` con verificación criptográfica determinista **SHA-256** del paquete completo y descarga controlada exclusivamente con pinning SHA-256 (sin etiquetas mutables como `latest`).
+   - Escáner estático anti-*prompt-injection* (`UNICODE_HIDDEN_BIDI`, `PROMPT_INJECTION`, `SECRET_EXFILTRATION_OR_RCE`, `UNDECLARED_URL`, `WILDCARD_NETWORK`, límites de memoria/fuel) y cuarentena obligatoria (`SkillStatus::Quarantined`) conectada al Inbox (`InboxProposalKind::CandidateSkill`) + System-One antes de pasar a `Active`.
+   - Ejecución confinada en tres modos (`SkillExecutionMode`): `PromptOnly` (inyectado al compilador de contexto), `Wasm` en `wasmtime` (`consume_fuel(true)`, `StoreLimits` de memoria/instancias/tablas, cero *imports* de host, ABI memoria UTF-8 o fallback `i32`), y `SandboxCommand` sobre `LinuxBwrapSandbox`.
+   - Generador automático de borradores (`draft_skill_from_graph`) sanitizado con `corvus_graph::sanitize_for_global` antes de entrar en cuarentena.
 
-4. **`AgentBackend`** (D-08):
+4. **`AgentBackend`** (D-08, D-21):
    ```rust
    #[async_trait]
    pub trait AgentBackend: Send + Sync {
@@ -217,4 +225,20 @@ Para cumplir la hoja de ruta por *vertical slices* (D-17) sin tener que rediseñ
        fn backend_name(&self) -> &'static str;
    }
    ```
-   - Permite que `corvusd` orqueste tanto el runtime nativo en Rust (Hito 1) como futuros adaptadores **BYOA** vía MCP o PTY (Hito 3) compartiendo `AgentRunRequest`, `AgentRunResult`, el event log (`AgentEvent`) y los *circuit breakers* (`CircuitBreakerConfig`).
+   - Implementado en [`crates/corvus-orchestrator/src/byoa.rs`](../crates/corvus-orchestrator/src/byoa.rs) (`ByoaAgentBackend`) para orquestar `ClaudeCode`, `Codex`, `GeminiCli`, `OpenCode` o binarios `Custom` sobre un **PTY real (`portable-pty`)** envuelto dentro de **`bwrap`** (`corvus_sandbox::build_bwrap_argv` + `EgressProxy` secretless), soltando `pair.slave` inmediatamente tras `spawn_command` para garantizar lectura limpia hasta `EOF` y matando procesos por timeout con `clone_killer()`.
+
+---
+
+## 7. Arquitectura Hito 3: Servidor MCP Interno, Fan-Out, DAG TOML y Revisión de Diffs
+
+1. **Servidor MCP JSON-RPC 2.0 (`McpServer` + `corvus mcp stdio`)**:
+   - [`crates/corvus-orchestrator/src/mcp.rs`](../crates/corvus-orchestrator/src/mcp.rs) implementa `McpServer<B: McpBackend>` (versión de protocolo `"2024-11-05"`), conectado en `corvusd` mediante `DaemonMcpBackend`.
+   - Expone **6 herramientas** (`corvus_memory_query`, `corvus_memory_add`, `corvus_skill_list`, `corvus_skill_run`, `corvus_diff_get`, `corvus_checkpoint_create`) y **2 recursos** (`corvus://memory/stats`, `corvus://skills/active`) para que tanto agentes BYOA externos como herramientas del usuario operen sobre el mismo Context Graph y skills activas.
+   - `corvus mcp stdio` actúa como puente puro `stdin`/`stdout` (trazas enviadas siempre a `stderr` para no contaminar JSON-RPC).
+
+2. **Fan-Out Paralelo ("Best-of-N") (`FanOutRunner`)**:
+   - [`crates/corvus-orchestrator/src/fanout.rs`](../crates/corvus-orchestrator/src/fanout.rs) prepara hasta 8 worktrees de manera secuencial (evitando carreras sobre `.git/*.lock` en el repo padre), ejecuta en paralelo todos los candidatos nativos o BYOA mediante `tokio::task::JoinSet` junto a un comando opcional `verify_command` en `LinuxBwrapSandbox`, puntúa por éxito/verificación/diff/tokens, selecciona determinísticamente `winner_label` y limpia los worktrees temporalmente de forma secuencial si `cleanup_worktrees = true`.
+
+3. **Pipelines DAG en TOML (`DagEngine`) y Anotaciones de Diff (`DiffAnnotation`)**:
+   - [`crates/corvus-orchestrator/src/dag.rs`](../crates/corvus-orchestrator/src/dag.rs) valida dependencias en `DagPipelineSpec` con `petgraph::algo::toposort` (rechazando ciclos e IDs faltantes antes de ejecutar), crea shadow Git checkpoints `dag-<step_id>` antes de cada paso, soporta interpolación `{{prev.<step_id>.output}}` entre pasos `agent`, `sandbox_command` y `skill`, y propaga `Skipped` si falla un paso padre.
+   - [`crates/corvus-daemon/src/storage.rs`](../crates/corvus-daemon/src/storage.rs) persiste anotaciones en línea (`diff_annotations`) y [`crates/corvus-orchestrator/src/annotations.rs`](../crates/corvus-orchestrator/src/annotations.rs) compila el feedback agrupado por archivo y línea (`format_review_prompt`) para reenviarlo en lote al agente desde CLI (`corvus diff review`) o TUI (`[c]`/`[v]`).

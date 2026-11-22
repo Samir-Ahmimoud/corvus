@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::error::{CorvusError, Result};
-use crate::traits::GraphView;
+use crate::traits::{GraphView, SkillStatus};
 
 /// Identificador único de proyecto.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -533,6 +533,39 @@ pub enum AgentEvent {
         labeled_examples: usize,
         accuracy_pct: u8,
     },
+    SkillQuarantined {
+        name: String,
+        version: String,
+        risk_score: u8,
+    },
+    SkillStatusChanged {
+        name: String,
+        status: SkillStatus,
+    },
+    SkillExecuted {
+        name: String,
+        mode: SkillExecutionMode,
+        success: bool,
+    },
+    ByoaExecuted {
+        preset: String,
+        exit_code: i32,
+        duration_ms: u64,
+    },
+    FanOutCompleted {
+        run_id: String,
+        candidates: usize,
+        winner: Option<String>,
+    },
+    DagStepFinished {
+        pipeline: String,
+        step_id: String,
+        status: DagStepStatus,
+    },
+    DiffAnnotated {
+        file_path: String,
+        line: u32,
+    },
 }
 
 /// Capa cognitiva de un nodo en el Context Graph (Hito 2, D-10).
@@ -777,4 +810,398 @@ pub struct VaultSyncReport {
     pub exported_files: usize,
     pub imported_updates: usize,
     pub vault_path: PathBuf,
+}
+
+// --- Contratos Hito 3: Skills Zero-Trust, BYOA, Fan-Out, DAG y Diff Annotations ---
+
+/// Modo de ejecución permitido para una skill (Hito 3, D-15).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SkillExecutionMode {
+    #[default]
+    PromptOnly,
+    Wasm,
+    SandboxCommand,
+}
+
+impl fmt::Display for SkillExecutionMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::PromptOnly => write!(f, "prompt_only"),
+            Self::Wasm => write!(f, "wasm"),
+            Self::SandboxCommand => write!(f, "sandbox_command"),
+        }
+    }
+}
+
+impl FromStr for SkillExecutionMode {
+    type Err = CorvusError;
+
+    fn from_str(s: &str) -> Result<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "prompt_only" | "prompt" => Ok(Self::PromptOnly),
+            "wasm" => Ok(Self::Wasm),
+            "sandbox_command" | "sandbox" | "command" => Ok(Self::SandboxCommand),
+            _ => Err(CorvusError::Config(format!(
+                "SkillExecutionMode desconocido '{s}'. Usa: prompt_only, wasm o sandbox_command"
+            ))),
+        }
+    }
+}
+
+/// Permisos declarativos y límites duros de recursos para una skill (D-15).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SkillPermissions {
+    pub allow_network_hosts: Vec<String>,
+    pub max_fuel: u64,
+    pub max_memory_mb: u64,
+    pub allowed_tools: Vec<String>,
+}
+
+impl Default for SkillPermissions {
+    fn default() -> Self {
+        Self {
+            allow_network_hosts: Vec::new(),
+            max_fuel: 5_000_000,
+            max_memory_mb: 32,
+            allowed_tools: Vec::new(),
+        }
+    }
+}
+
+/// Manifiesto declarativo único (`skill.toml`) de una skill en Corvus (D-15).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillManifest {
+    pub name: String,
+    pub version: String,
+    pub description: String,
+    #[serde(default)]
+    pub author: Option<String>,
+    #[serde(default)]
+    pub execution_mode: SkillExecutionMode,
+    #[serde(default)]
+    pub entrypoint: Option<String>,
+    #[serde(default)]
+    pub sha256: Option<String>,
+    #[serde(default)]
+    pub source_url: Option<String>,
+    #[serde(default)]
+    pub permissions: SkillPermissions,
+    #[serde(default)]
+    pub tags: Vec<String>,
+}
+
+/// Severidad de un hallazgo del escáner estático anti-prompt-injection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SkillScanSeverity {
+    Info,
+    Warning,
+    Critical,
+}
+
+impl fmt::Display for SkillScanSeverity {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Info => write!(f, "info"),
+            Self::Warning => write!(f, "warning"),
+            Self::Critical => write!(f, "critical"),
+        }
+    }
+}
+
+/// Veredicto global del escáner estático de seguridad sobre una skill.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SkillScanVerdict {
+    Safe,
+    Review,
+    Block,
+}
+
+impl fmt::Display for SkillScanVerdict {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Safe => write!(f, "safe"),
+            Self::Review => write!(f, "review"),
+            Self::Block => write!(f, "block"),
+        }
+    }
+}
+
+/// Hallazgo individual detectado al auditar una skill en cuarentena.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillScanFinding {
+    pub code: String,
+    pub severity: SkillScanSeverity,
+    pub message: String,
+}
+
+/// Informe completo de auditoría estática para una skill.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillScanReport {
+    pub verdict: SkillScanVerdict,
+    pub risk_score: u8,
+    pub findings: Vec<SkillScanFinding>,
+}
+
+/// Registro persistido completo de una skill en el registro Zero-Trust.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillRecord {
+    pub manifest: SkillManifest,
+    pub instructions_md: String,
+    pub sha256: String,
+    pub status: SkillStatus,
+    pub scan_report: SkillScanReport,
+    pub install_dir: PathBuf,
+    pub installed_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// Resultado de ejecutar una skill activa en su entorno confinado (`wasmtime` o `bwrap`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillExecOutput {
+    pub skill_name: String,
+    pub mode: SkillExecutionMode,
+    pub output: String,
+    pub exit_code: i32,
+    pub fuel_consumed: Option<u64>,
+    pub duration_ms: u64,
+}
+
+/// Adaptadores BYOA (*Bring Your Own Agent*) soportados sobre PTY + sandbox `bwrap` (D-08).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "preset", rename_all = "snake_case")]
+pub enum ByoaPreset {
+    ClaudeCode,
+    Codex,
+    GeminiCli,
+    OpenCode,
+    Custom {
+        binary: String,
+        #[serde(default)]
+        extra_args: Vec<String>,
+    },
+}
+
+impl fmt::Display for ByoaPreset {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ClaudeCode => write!(f, "claude"),
+            Self::Codex => write!(f, "codex"),
+            Self::GeminiCli => write!(f, "gemini"),
+            Self::OpenCode => write!(f, "opencode"),
+            Self::Custom { binary, .. } => write!(f, "custom:{binary}"),
+        }
+    }
+}
+
+impl FromStr for ByoaPreset {
+    type Err = CorvusError;
+
+    fn from_str(s: &str) -> Result<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "claude" | "claude-code" | "claude_code" => Ok(Self::ClaudeCode),
+            "codex" => Ok(Self::Codex),
+            "gemini" | "gemini-cli" | "gemini_cli" => Ok(Self::GeminiCli),
+            "opencode" | "open-code" | "open_code" => Ok(Self::OpenCode),
+            _ => Err(CorvusError::Config(format!(
+                "ByoaPreset desconocido '{s}'. Usa: claude, codex, gemini, opencode o custom con --binary"
+            ))),
+        }
+    }
+}
+
+/// Información de diagnóstico de un adaptador BYOA en el host.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ByoaPresetInfo {
+    pub id: String,
+    pub display_name: String,
+    pub binary: String,
+    pub available_on_host: bool,
+    pub description: String,
+}
+
+/// Resultado de ejecutar un agente BYOA dentro de PTY + `bwrap`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ByoaRunResult {
+    pub preset: String,
+    pub session_id: SessionId,
+    pub exit_code: i32,
+    pub output: String,
+    pub timed_out: bool,
+    pub duration_ms: u64,
+    pub diff: DiffSummary,
+}
+
+/// Especificación de un candidato dentro de una ejecución Fan-Out ("Best-of-N").
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FanOutCandidateSpec {
+    pub label: String,
+    pub model: String,
+    #[serde(default)]
+    pub profile: CapabilityProfile,
+    #[serde(default)]
+    pub byoa_preset: Option<ByoaPreset>,
+}
+
+/// Especificación completa para orquestación paralela Fan-Out sobre N worktrees.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FanOutSpec {
+    pub repo_path: PathBuf,
+    pub prompt: String,
+    pub candidates: Vec<FanOutCandidateSpec>,
+    #[serde(default)]
+    pub network_policy: NetworkPolicy,
+    #[serde(default)]
+    pub verify_command: Option<Vec<String>>,
+    #[serde(default)]
+    pub cleanup_worktrees: bool,
+}
+
+/// Resultado individual de un candidato tras una ejecución Fan-Out.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FanOutCandidateResult {
+    pub label: String,
+    pub session_id: SessionId,
+    pub branch_name: String,
+    pub worktree_path: PathBuf,
+    pub backend: String,
+    pub success: bool,
+    pub final_response: String,
+    pub total_tokens: usize,
+    pub duration_ms: u64,
+    pub verify_exit_code: Option<i32>,
+    pub verify_output: Option<String>,
+    pub diff: DiffSummary,
+    pub score: i32,
+    pub error: Option<String>,
+}
+
+/// Informe consolidado de una carrera paralela Fan-Out ("Best-of-N").
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FanOutReport {
+    pub run_id: String,
+    pub prompt: String,
+    pub winner_label: Option<String>,
+    pub candidates: Vec<FanOutCandidateResult>,
+    pub total_duration_ms: u64,
+}
+
+/// Tipo de paso dentro de un pipeline DAG declarativo en TOML.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DagStepKind {
+    Agent,
+    SandboxCommand,
+    Skill,
+}
+
+impl fmt::Display for DagStepKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Agent => write!(f, "agent"),
+            Self::SandboxCommand => write!(f, "sandbox_command"),
+            Self::Skill => write!(f, "skill"),
+        }
+    }
+}
+
+/// Definición de un nodo de trabajo dentro de un pipeline DAG.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DagStepSpec {
+    pub id: String,
+    pub kind: DagStepKind,
+    #[serde(default)]
+    pub depends_on: Vec<String>,
+    #[serde(default)]
+    pub prompt: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub profile: Option<CapabilityProfile>,
+    #[serde(default)]
+    pub command: Option<String>,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub skill_name: Option<String>,
+    #[serde(default)]
+    pub skill_input: Option<String>,
+    #[serde(default)]
+    pub continue_on_error: bool,
+}
+
+/// Pipeline DAG declarativo parseable desde TOML.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DagPipelineSpec {
+    pub name: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    pub steps: Vec<DagStepSpec>,
+}
+
+impl DagPipelineSpec {
+    /// Deserializa un pipeline DAG desde su definición TOML.
+    pub fn from_toml_str(input: &str) -> Result<Self> {
+        toml::from_str(input)
+            .map_err(|e| CorvusError::Config(format!("Error parseando pipeline DAG TOML: {e}")))
+    }
+}
+
+/// Estado final de ejecución de un paso dentro de un DAG.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DagStepStatus {
+    Succeeded,
+    Failed,
+    Skipped,
+}
+
+impl fmt::Display for DagStepStatus {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Succeeded => write!(f, "succeeded"),
+            Self::Failed => write!(f, "failed"),
+            Self::Skipped => write!(f, "skipped"),
+        }
+    }
+}
+
+/// Resultado individual de un paso ejecutado por `DagEngine`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DagStepResult {
+    pub step_id: String,
+    pub kind: DagStepKind,
+    pub status: DagStepStatus,
+    pub checkpoint_id: Option<CheckpointId>,
+    pub output: String,
+    pub exit_code: Option<i32>,
+    pub duration_ms: u64,
+    pub error: Option<String>,
+}
+
+/// Informe completo de ejecución de un pipeline DAG en una sesión.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DagRunReport {
+    pub run_id: String,
+    pub pipeline_name: String,
+    pub session_id: SessionId,
+    pub succeeded: bool,
+    pub execution_order: Vec<String>,
+    pub steps: Vec<DagStepResult>,
+    pub total_duration_ms: u64,
+}
+
+/// Anotación humana en línea sobre un archivo y línea del diff de sesión.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiffAnnotation {
+    pub id: String,
+    pub session_id: SessionId,
+    pub file_path: String,
+    pub line: u32,
+    pub comment: String,
+    pub resolved: bool,
+    pub created_at: DateTime<Utc>,
 }
