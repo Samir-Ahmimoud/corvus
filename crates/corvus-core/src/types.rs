@@ -1,0 +1,488 @@
+//! Tipos fundamentales, perfiles, políticas y eventos de `corvus`.
+
+use std::fmt;
+use std::path::PathBuf;
+use std::str::FromStr;
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::error::{CorvusError, Result};
+
+/// Identificador único de proyecto.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ProjectId(pub Uuid);
+
+impl ProjectId {
+    #[must_use]
+    pub fn new() -> Self {
+        Self(Uuid::new_v4())
+    }
+}
+
+impl Default for ProjectId {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl fmt::Display for ProjectId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+impl FromStr for ProjectId {
+    type Err = CorvusError;
+
+    fn from_str(s: &str) -> Result<Self> {
+        Uuid::parse_str(s)
+            .map(Self)
+            .map_err(|e| CorvusError::Config(format!("ProjectId inválido '{s}': {e}")))
+    }
+}
+
+/// Identificador único de sesión de agente/worktree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct SessionId(pub Uuid);
+
+impl SessionId {
+    #[must_use]
+    pub fn new() -> Self {
+        Self(Uuid::new_v4())
+    }
+}
+
+impl Default for SessionId {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl fmt::Display for SessionId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+impl FromStr for SessionId {
+    type Err = CorvusError;
+
+    fn from_str(s: &str) -> Result<Self> {
+        Uuid::parse_str(s)
+            .map(Self)
+            .map_err(|e| CorvusError::Config(format!("SessionId inválido '{s}': {e}")))
+    }
+}
+
+/// Identificador único de tarea dentro de una sesión o DAG.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct TaskId(pub Uuid);
+
+impl TaskId {
+    #[must_use]
+    pub fn new() -> Self {
+        Self(Uuid::new_v4())
+    }
+}
+
+impl Default for TaskId {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl fmt::Display for TaskId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+impl FromStr for TaskId {
+    type Err = CorvusError;
+
+    fn from_str(s: &str) -> Result<Self> {
+        Uuid::parse_str(s)
+            .map(Self)
+            .map_err(|e| CorvusError::Config(format!("TaskId inválido '{s}': {e}")))
+    }
+}
+
+/// Identificador de checkpoint Git sombra (p. ej. `0001-init`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct CheckpointId(pub String);
+
+impl CheckpointId {
+    #[must_use]
+    pub fn new(value: impl Into<String>) -> Self {
+        Self(value.into())
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for CheckpointId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+impl FromStr for CheckpointId {
+    type Err = CorvusError;
+
+    fn from_str(s: &str) -> Result<Self> {
+        if s.trim().is_empty() {
+            return Err(CorvusError::Config(
+                "CheckpointId no puede estar vacío".to_string(),
+            ));
+        }
+        Ok(Self(s.to_string()))
+    }
+}
+
+/// Información sobre un Git worktree aislado asignado a una sesión.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorktreeInfo {
+    pub session_id: SessionId,
+    pub repo_path: PathBuf,
+    pub worktree_path: PathBuf,
+    pub branch_name: String,
+    pub base_commit: String,
+}
+
+/// Metadatos de un checkpoint sombra (sin ensuciar el `git log` de la rama).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckpointInfo {
+    pub id: CheckpointId,
+    pub session_id: SessionId,
+    pub seq: u64,
+    pub label: String,
+    pub tree_hash: String,
+    pub commit_hash: String,
+    pub ref_name: String,
+    pub created_at: DateTime<Utc>,
+}
+
+/// Estado de un archivo modificado dentro de un worktree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FileChangeStatus {
+    Modified,
+    Added,
+    Deleted,
+    Renamed,
+    Untracked,
+}
+
+/// Estadísticas de cambio por archivo en un diff.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileDiffStat {
+    pub path: String,
+    pub status: FileChangeStatus,
+    pub additions: usize,
+    pub deletions: usize,
+}
+
+/// Resumen completo del diff de un worktree.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct DiffSummary {
+    pub files: Vec<FileDiffStat>,
+    pub total_additions: usize,
+    pub total_deletions: usize,
+    pub unified_patch: String,
+}
+
+/// Perfil de capacidades del modelo para el Compilador de Contexto (D-09).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CapabilityProfile {
+    /// Modelos locales compactos (4B–14B cuantizados, ventana reducida).
+    #[default]
+    LocalCompact,
+    /// Modelos locales medianos (14B–32B o contextos medianos).
+    LocalMedium,
+    /// Modelos frontier con ventanas amplias y tool-calling nativo robusto.
+    Frontier,
+}
+
+impl FromStr for CapabilityProfile {
+    type Err = CorvusError;
+
+    fn from_str(s: &str) -> Result<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "local-compact" | "local_compact" | "compact" => Ok(Self::LocalCompact),
+            "local-medium" | "local_medium" | "medium" => Ok(Self::LocalMedium),
+            "frontier" | "cloud" | "large" => Ok(Self::Frontier),
+            _ => Err(CorvusError::Config(format!(
+                "CapabilityProfile desconocido '{s}'. Usa: local-compact, local-medium o frontier"
+            ))),
+        }
+    }
+}
+
+impl fmt::Display for CapabilityProfile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::LocalCompact => write!(f, "local-compact"),
+            Self::LocalMedium => write!(f, "local-medium"),
+            Self::Frontier => write!(f, "frontier"),
+        }
+    }
+}
+
+/// Parámetros efectivos derivados de un `CapabilityProfile`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProfileCapabilities {
+    pub effective_context_tokens: usize,
+    pub max_tools_exposed: usize,
+    pub prefer_native_tool_calling: bool,
+    pub summary_only_memory: bool,
+}
+
+impl CapabilityProfile {
+    /// Devuelve los parámetros concretos de compilación para este perfil.
+    #[must_use]
+    pub const fn capabilities(self) -> ProfileCapabilities {
+        match self {
+            Self::LocalCompact => ProfileCapabilities {
+                effective_context_tokens: 8192,
+                max_tools_exposed: 5,
+                prefer_native_tool_calling: false,
+                summary_only_memory: true,
+            },
+            Self::LocalMedium => ProfileCapabilities {
+                effective_context_tokens: 16_384,
+                max_tools_exposed: 12,
+                prefer_native_tool_calling: true,
+                summary_only_memory: true,
+            },
+            Self::Frontier => ProfileCapabilities {
+                effective_context_tokens: 65_536,
+                max_tools_exposed: 64,
+                prefer_native_tool_calling: true,
+                summary_only_memory: false,
+            },
+        }
+    }
+
+    #[must_use]
+    pub const fn effective_context_tokens(self) -> usize {
+        self.capabilities().effective_context_tokens
+    }
+
+    #[must_use]
+    pub const fn max_tools_exposed(self) -> usize {
+        self.capabilities().max_tools_exposed
+    }
+
+    #[must_use]
+    pub const fn prefer_native_tool_calling(self) -> bool {
+        self.capabilities().prefer_native_tool_calling
+    }
+
+    #[must_use]
+    pub const fn summary_only_memory(self) -> bool {
+        self.capabilities().summary_only_memory
+    }
+}
+
+/// Límites duros para cortar bucles o consumo excesivo de recursos.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CircuitBreakerConfig {
+    pub max_iterations: usize,
+    pub max_total_tokens: usize,
+    pub max_wall_time_secs: u64,
+    pub max_repeated_errors: usize,
+}
+
+impl Default for CircuitBreakerConfig {
+    fn default() -> Self {
+        Self {
+            max_iterations: 16,
+            max_total_tokens: 64_000,
+            max_wall_time_secs: 300,
+            max_repeated_errors: 3,
+        }
+    }
+}
+
+/// Política de red aplicable dentro del sandbox (D-14).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(tag = "mode", content = "hosts", rename_all = "snake_case")]
+pub enum NetworkPolicy {
+    /// Sin acceso a red (`--unshare-net` en Linux).
+    #[default]
+    DenyAll,
+    /// Solo tráfico HTTP/HTTPS proxy hacia dominios en lista blanca.
+    Allowlist(Vec<String>),
+}
+
+/// Límites de recursos para ejecuciones dentro del sandbox.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ResourceLimits {
+    pub timeout_secs: u64,
+    pub max_output_bytes: usize,
+    pub max_memory_mb: u64,
+}
+
+impl Default for ResourceLimits {
+    fn default() -> Self {
+        Self {
+            timeout_secs: 60,
+            max_output_bytes: 256 * 1024,
+            max_memory_mb: 1024,
+        }
+    }
+}
+
+/// Configuración de sandbox para una ejecución o sesión.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SandboxPolicy {
+    pub network: NetworkPolicy,
+    pub limits: ResourceLimits,
+    pub read_only_paths: Vec<PathBuf>,
+    pub writable_paths: Vec<PathBuf>,
+}
+
+/// Política completa de proyecto cargada desde `.corvus-policy.toml`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProjectPolicy {
+    pub sandbox: SandboxPolicy,
+    pub circuit_breaker: CircuitBreakerConfig,
+    pub allowed_secret_names: Vec<String>,
+}
+
+impl ProjectPolicy {
+    /// Deserializa una política de proyecto desde una cadena TOML.
+    pub fn from_toml_str(input: &str) -> Result<Self> {
+        toml::from_str(input)
+            .map_err(|e| CorvusError::Config(format!("Error parseando .corvus-policy.toml: {e}")))
+    }
+}
+
+/// Estado del ciclo de vida de una sesión.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionStatus {
+    Active,
+    Busy,
+    Closed,
+    Error,
+}
+
+/// Resumen ligero de una sesión para listar en CLI/TUI.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionSummary {
+    pub session_id: SessionId,
+    pub repo_path: PathBuf,
+    pub worktree_path: PathBuf,
+    pub branch_name: String,
+    pub model: String,
+    pub profile: CapabilityProfile,
+    pub network_policy: NetworkPolicy,
+    pub status: SessionStatus,
+    pub created_at: DateTime<Utc>,
+}
+
+/// Metadatos no sensibles de un secreto almacenado en la bóveda secretless.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SecretMetadata {
+    pub name: String,
+    pub placeholder: String,
+    pub allowed_hosts: Vec<String>,
+}
+
+/// Envoltorio persistible con identificador y marca temporal para cada evento del bus.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentEventEnvelope {
+    pub id: Uuid,
+    pub session_id: SessionId,
+    pub timestamp: DateTime<Utc>,
+    pub event: AgentEvent,
+}
+
+impl AgentEventEnvelope {
+    #[must_use]
+    pub fn new(session_id: SessionId, event: AgentEvent) -> Self {
+        Self {
+            id: Uuid::new_v4(),
+            session_id,
+            timestamp: Utc::now(),
+            event,
+        }
+    }
+}
+
+/// Eventos del motor de orquestación y ejecución (Event Log inmutable).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "data", rename_all = "snake_case")]
+pub enum AgentEvent {
+    SessionCreated {
+        repo_path: PathBuf,
+        model: String,
+        profile: CapabilityProfile,
+    },
+    WorktreePrepared {
+        worktree_path: PathBuf,
+        branch_name: String,
+    },
+    CheckpointCreated {
+        checkpoint_id: CheckpointId,
+        label: String,
+        tree_hash: String,
+    },
+    PromptSubmitted {
+        prompt: String,
+    },
+    LlmTurnStarted {
+        iteration: usize,
+        model: String,
+        estimated_tokens: usize,
+    },
+    ToolCallRequested {
+        tool_name: String,
+        arguments_preview: String,
+    },
+    ToolCallCompleted {
+        tool_name: String,
+        success: bool,
+        output_preview: String,
+    },
+    ToolCallBlocked {
+        tool_name: String,
+        reason: String,
+    },
+    AssistantMessage {
+        content: String,
+        tokens_used: usize,
+    },
+    DiffUpdated {
+        files_changed: usize,
+        total_additions: usize,
+        total_deletions: usize,
+    },
+    CheckpointRolledBack {
+        checkpoint_id: CheckpointId,
+    },
+    CircuitBreakerTriggered {
+        reason: String,
+    },
+    SessionFinished {
+        status: SessionStatus,
+    },
+    ErrorOccurred {
+        message: String,
+    },
+}

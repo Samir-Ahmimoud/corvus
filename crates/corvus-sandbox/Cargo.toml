@@ -1,0 +1,24 @@
+[package]
+name = "corvus-sandbox"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+corvus-core.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+zeroize.workspace = true
+async-trait.workspace = true
+libc.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

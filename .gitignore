@@ -1,0 +1,9 @@
+/target
+**/*.rs.bk
+*.db
+*.db-shm
+*.db-wal
+*.sock
+.corvus-runtime/
+.corvus-worktrees/
+.env

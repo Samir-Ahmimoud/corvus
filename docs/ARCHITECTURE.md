@@ -1,0 +1,216 @@
+# Arquitectura de `corvus`
+
+Este documento describe la arquitectura del workspace Rust **`corvus`** (Edition `2024`, definido en [Cargo.toml](../Cargo.toml)), el aislamiento Zero-Trust del sandbox, el funcionamiento del Compilador de Contexto para modelos locales y frontier, y el encaje de los contratos ya definidos en [`crates/corvus-core/src/traits.rs`](../crates/corvus-core/src/traits.rs) para los hitos siguientes.
+
+---
+
+## 1. Mapa del Workspace y Crates
+
+El proyecto está organizado en 6 crates privados (`publish = false`, D-19) dentro de [Cargo.toml](../Cargo.toml):
+
+| Crate / Binario | Tipo | Ruta | Responsabilidad arquitectónica | Dependencias clave declaradas |
+| :--- | :--- | :--- | :--- | :--- |
+| **`corvus-core`** | Librería | [`crates/corvus-core/`](../crates/corvus-core/Cargo.toml) | Fuente única de verdad: errores, tipos de dominio, políticas, protocolo IPC y `traits` portables | `serde`, `serde_json`, `toml`, `thiserror`, `uuid`, `chrono`, `async-trait`, `libc` |
+| **`corvus-git`** | Librería | [`crates/corvus-git/`](../crates/corvus-git/Cargo.toml) | Creación y limpieza de Git *worktrees* aislados (`WorktreeInfo`), *checkpoints* sombra (`CheckpointInfo`), cálculo de *diffs* (`DiffSummary`) y *rollback* sin ensuciar `git log` | `corvus-core`, `tokio`, `thiserror`, `tracing`, `uuid`, `chrono` |
+| **`corvus-sandbox`** | Librería | [`crates/corvus-sandbox/`](../crates/corvus-sandbox/Cargo.toml) | Implementación Linux-first de `SandboxProvider` (`bwrap`/namespaces), proxy HTTP *allowlist* según `NetworkPolicy` y bóveda *Secretless* con borrado de RAM (`zeroize`) | `corvus-core`, `tokio`, `serde`, `serde_json`, `zeroize`, `async-trait`, `libc`, `thiserror` |
+| **`corvus-llm`** | Librería | [`crates/corvus-llm/`](../crates/corvus-llm/Cargo.toml) | Compilador de Contexto por `CapabilityProfile`, adaptador de `LlmProvider` para Ollama (`gemma4:e4b-it-qat`, etc.) y runtime nativo de agente en Rust | `corvus-core`, `tokio`, `reqwest`, `serde`, `serde_json`, `async-trait`, `thiserror` |
+| **`corvus-daemon`** (`corvusd`) | Binario | [`crates/corvus-daemon/`](../crates/corvus-daemon/Cargo.toml) | Daemon persistente en segundo plano: servidor Unix Domain Socket (JSON-lines + verificación `SO_PEERCRED`), persistencia SQLite (`rusqlite`), gestión de sesiones y bus de eventos | `corvus-core`, `corvus-git`, `corvus-sandbox`, `corvus-llm`, `tokio`, `rusqlite`, `toml`, `anyhow`, `libc`, `clap` |
+| **`corvus-cli`** (`corvus`) | Binario | [`crates/corvus-cli/`](../crates/corvus-cli/Cargo.toml) | Cliente ligero de terminal (subcomandos CLI con `clap` + interfaz interactiva TUI con `ratatui` y `crossterm`) conectado a `corvusd` por Unix Socket | `corvus-core`, `tokio`, `clap`, `ratatui`, `crossterm`, `serde_json`, `anyhow`, `reqwest` |
+
+### Estructura interna de `corvus-core`
+
+El núcleo [`crates/corvus-core/src/lib.rs`](../crates/corvus-core/src/lib.rs) organiza y re-exporta cuatro módulos:
+
+- [`error.rs`](../crates/corvus-core/src/error.rs): enum unificado `CorvusError` con variantes tipadas (`Git`, `Sandbox`, `PolicyDenied`, `Llm`, `CircuitBreakerTripped`, `Ipc`, `Storage`, `Io`, `Config`, `NotFound`) y el alias `pub type Result<T> = std::result::Result<T, CorvusError>;`.
+- [`types.rs`](../crates/corvus-core/src/types.rs): identificadores fuertemente tipados (`ProjectId`, `SessionId`, `TaskId`, `CheckpointId`), estructuras Git (`WorktreeInfo`, `CheckpointInfo`, `DiffSummary`), perfiles (`CapabilityProfile`, `ProfileCapabilities`), políticas (`CircuitBreakerConfig`, `NetworkPolicy`, `ResourceLimits`, `SandboxPolicy`, `ProjectPolicy`), sesión/bóveda (`SessionStatus`, `SessionSummary`, `SecretMetadata`) y eventos del orquestador (`AgentEventEnvelope`, `AgentEvent`).
+- [`traits.rs`](../crates/corvus-core/src/traits.rs): contratos asíncronos portables (`SandboxProvider`, `LlmProvider`, `AgentBackend`, `MemoryGraph`, `DecisionPlane`, `SkillRegistry`) y sus DTOs agnósticos (`CompiledLlmRequest`, `ToolDefinition`, `MemoryQuery`, `TypedDecisionQuery`, `SkillDescriptor`, etc.).
+- [`ipc.rs`](../crates/corvus-core/src/ipc.rs): protocolo JSON-lines (`IpcRequest`, `IpcResponse`, `IpcPayload`, `HealthStatus`) y resolución segura de rutas (`default_runtime_dir()`, `default_socket_path()`, `default_db_path()`).
+
+---
+
+## 2. Diagrama de Arquitectura del Workspace
+
+```mermaid
+flowchart TD
+    User["Usuario en Terminal"] --> CLI["corvus (crates/corvus-cli - CLI clap y TUI ratatui)"]
+    CLI -->|"JSON-lines por Unix Domain Socket (SO_PEERCRED)"| Daemon["corvusd (crates/corvus-daemon - Orquestador y Event Log)"]
+
+    Daemon --> Core["corvus-core (Contratos, tipos, errores e IPC)"]
+    Daemon --> Db["SQLite embebido (rusqlite - corvusd.db)"]
+    Daemon --> Git["corvus-git (Worktrees aislados y Checkpoints sombra)"]
+    Daemon --> Llm["corvus-llm (ContextCompiler y LlmProvider)"]
+    Daemon --> Sandbox["corvus-sandbox (SandboxProvider bwrap y Proxy)"]
+
+    Git -->|"opera en host fuera del sandbox"| Repo["Repositorio Git padre y .corvus-worktrees"]
+    Llm -->|"HTTP local (reqwest)"| Ollama["Ollama local (gemma4:e4b-it-qat) u otros LLM"]
+    Sandbox -->|"bwrap sin .git padre y con ResourceLimits"| Worktree["Worktree de sesion aislado"]
+    Sandbox --> Vault["Boveda Secretless (zeroize en RAM)"]
+    Sandbox -->|"NetworkPolicy Allowlist"| Proxy["Proxy HTTP Allowlist (inyecta secretos)"]
+    Proxy -->|"Solo hosts permitidos"| ExtNet["Hosts externos autorizados"]
+
+    Daemon -.->|"Hito 2 (traits en corvus-core)"| Hito2["MemoryGraph (SQLite y petgraph/PPR) + DecisionPlane (System-One)"]
+    Daemon -.->|"Hito 3 (traits en corvus-core)"| Hito3["SkillRegistry (skill.toml, SHA-256, WASM) + AgentBackend (BYOA)"]
+```
+
+---
+
+## 3. Flujo de Ejecución de un Prompt (Secuencia)
+
+```mermaid
+sequenceDiagram
+    participant U as Usuario
+    participant CLI as corvus CLI-TUI
+    participant D as corvusd Daemon
+    participant G as corvus-git
+    participant C as corvus-llm y Ollama
+    participant S as corvus-sandbox y Proxy
+
+    U->>CLI: Envia prompt para modificar codigo
+    CLI->>D: IpcRequest SendPrompt por Unix Socket y SO_PEERCRED
+    D->>G: Crear Checkpoint sombra pre-ejecucion
+    G-->>D: CheckpointInfo sin ensuciar git log
+    D->>C: Compilar prompt y tools segun CapabilityProfile
+    C->>C: Ajustar tokens y max_tools segun perfil LocalCompact
+    C->>S: Sin secretos reales, solo placeholders SecretMetadata
+    C->>C: LlmProvider chat hacia gemma4:e4b-it-qat
+    C-->>D: LlmResponse con ToolCallRequest
+    D->>S: SandboxProvider execute en worktree sin .git padre
+    alt NetworkPolicy DenyAll
+        S->>S: bwrap con --unshare-net sin red
+    else NetworkPolicy Allowlist
+        S->>S: Trafico redirigido al Proxy Allowlist
+        S->>S: Proxy valida host y reemplaza placeholder en vuelo
+    end
+    S-->>D: SandboxExecOutput con stdout, stderr, exit_code y timed_out
+    D->>G: Calcular DiffSummary del worktree
+    G-->>D: DiffSummary actualizado
+    D-->>CLI: IpcPayload PromptCompleted con diff y metricas
+    CLI-->>U: Muestra respuesta, diff y opcion de Rollback
+```
+
+---
+
+## 4. Seguridad Zero-Trust y Modelo de Amenazas (D-14)
+
+La seguridad de `corvus` asume que **un modelo LLM puede alucinar, equivocarse o ser manipulado mediante *prompt injection*** presente en archivos de código, dependencias o salidas de herramientas. Por ello, las restricciones críticas se aplican en el sistema operativo y en el daemon host, nunca confiando solo en instrucciones del prompt.
+
+### 4.1. Por qué NO se monta `.git` del repositorio padre en `bwrap`
+
+Cuando Git crea un *worktree* (`WorktreeInfo`), el directorio de trabajo del *worktree* no contiene la base de objetos completa, sino un archivo `.git` que apunta hacia el repositorio principal (por ejemplo, `gitdir: /ruta/repo/.git/worktrees/<id>`).
+
+Si el sandbox `bwrap` montara el directorio `.git` del repositorio padre dentro del contenedor aislado:
+1. **Ejecución de código en el host vía Git Hooks**: cualquier proceso dentro del sandbox podría escribir o modificar `.git/hooks/*`. La siguiente vez que el usuario ejecutara `git commit` o `git checkout` en su terminal normal del host, ese *hook* malicioso se ejecutaría fuera del sandbox con todos los privilegios del usuario.
+2. **Corrupción transversal del historial y otras ramas**: el proceso aislado podría reescribir referencias (`refs/heads/*`), borrar objetos, alterar `.git/config` (por ejemplo, `core.fsmonitor` o alias ejecutables) o afectar a sesiones concurrentes.
+3. **Exposición de metadatos o secretos**: `.git` padre puede contener credenciales en configuraciones antiguas, *reflogs* de otras ramas o archivos ajenos al *worktree* de la sesión.
+
+**Regla arquitectónica de `corvus`**:
+- Dentro de `bwrap` se monta **únicamente** lo imprescindible (el directorio del *worktree* como espacio de trabajo writable y las rutas de sistema/toolchains en solo lectura, ocultando o evitando el montaje del `.git` del repositorio padre).
+- Todas las operaciones Git reales (`git worktree`, creación de *checkpoints* sombra en refs internas, cálculo de `DiffSummary` y `Rollback`) se ejecutan exclusivamente en el proceso host desde **`corvus-git`** bajo control de **`corvusd`**.
+
+### 4.2. Proxy HTTP *Allowlist* y Bóveda *Secretless* (`zeroize`)
+
+El acceso a red y credenciales se gobierna mediante `ProjectPolicy` (cargado desde `.corvus-policy.toml` en [`crates/corvus-core/src/types.rs`](../crates/corvus-core/src/types.rs)):
+
+```toml
+allowed_secret_names = ["GITHUB_TOKEN"]
+
+[sandbox.network]
+mode = "allowlist"
+hosts = ["crates.io", "github.com"]
+
+[sandbox.limits]
+timeout_secs = 90
+max_output_bytes = 524288
+max_memory_mb = 2048
+
+[circuit_breaker]
+max_iterations = 10
+max_total_tokens = 32000
+```
+
+Funcionamiento en tres capas:
+1. **Red cerrada por defecto (`NetworkPolicy::DenyAll`)**: es el valor `#[default]` en `types.rs`. En Linux se traduce en aislamiento de namespace de red (`--unshare-net` en `bwrap`), de modo que el comando no puede abrir sockets externos ni hacer exfiltración por DNS/HTTP.
+2. **Proxy *Allowlist* (`NetworkPolicy::Allowlist(Vec<String>)`)**: cuando una sesión habilita hosts explícitos, el sandbox no recibe acceso directo a internet, sino acceso restringido a un proxy local gestionado en el host por `corvus-sandbox`. Toda petición hacia un host fuera de la lista blanca es rechazada y auditada.
+3. **Agentes *Secretless* y `zeroize`**:
+   - Los secretos reales se registran mediante `IpcRequest::VaultSet { name, value, allowed_hosts }` en `corvusd` y nunca se envían al LLM ni se inyectan como variables de entorno reales dentro de `bwrap`.
+   - El sistema expone únicamente `SecretMetadata { name, placeholder, allowed_hosts }`.
+   - El agente y el código en el sandbox solo ven el `placeholder` opaco. Si una herramienta realiza una petición saliente a través del proxy hacia uno de los `allowed_hosts` autorizados para ese secreto y habilitados en `ProjectPolicy.allowed_secret_names`, el proxy sustituye el `placeholder` por el valor real **en tránsito**. Si el destino es otro dominio, la sustitución no ocurre y la petición se bloquea.
+   - En memoria del host (`corvus-sandbox`), las estructuras que almacenan valores secretos utilizan el crate `zeroize` (declarado en [`Cargo.toml`](../Cargo.toml) y [`crates/corvus-sandbox/Cargo.toml`](../crates/corvus-sandbox/Cargo.toml)) para sobrescribir la RAM con ceros al hacer `drop`, evitando que queden restos en memoria libre o volcados.
+
+### 4.3. Autenticación del canal IPC (`SO_PEERCRED`)
+
+El daemon `corvusd` escucha en un Unix Domain Socket resuelto por `default_socket_path()` ([`crates/corvus-core/src/ipc.rs`](../crates/corvus-core/src/ipc.rs)):
+- Prioriza `$XDG_RUNTIME_DIR/corvus/corvusd.sock` (directorio privado de usuario con permisos de sesión).
+- Si `XDG_RUNTIME_DIR` no existe, usa `/tmp/corvus-{uid}/corvusd.sock` consultando `libc::geteuid()`.
+
+Cada línea del socket transporta un `IpcRequest` o `IpcResponse` en formato **JSON-lines** (`\n`). En Linux, `corvusd` utiliza la llamada de sistema `SO_PEERCRED` (a través de `libc`, enlazado en [`crates/corvus-daemon/Cargo.toml`](../crates/corvus-daemon/Cargo.toml)) para obtener el `uid`, `gid` y `pid` reales del proceso cliente proporcionados directamente por el kernel, rechazando cualquier conexión de otro usuario sin necesidad de gestionar tokens locales en disco.
+
+---
+
+## 5. Compilador de Contexto y Perfiles de Capacidad (D-03 y D-09)
+
+Para cumplir D-03 (estructura única agnóstica capaz de operar con modelos locales pequeños como `gemma4:e4b-it-qat` en Ollama) y D-09, `corvus` separa la representación interna de la petición de su forma compilada para el proveedor.
+
+En [`crates/corvus-core/src/types.rs`](../crates/corvus-core/src/types.rs), `CapabilityProfile` define tres perfiles con parámetros verificados:
+
+| Perfil (`CapabilityProfile`) | Cadena CLI/TOML | `effective_context_tokens` | `max_tools_exposed` | `prefer_native_tool_calling` | `summary_only_memory` | Uso típico |
+| :--- | :--- | :---: | :---: | :---: | :---: | :--- |
+| **`LocalCompact`** *(default)* | `local-compact` | `8192` | `5` | `false` | `true` | Modelos locales 4B–14B cuantizados (p. ej. `gemma4:e4b-it-qat`) |
+| **`LocalMedium`** | `local-medium` | `16384` | `12` | `true` | `true` | Modelos locales 14B–32B o contextos medianos |
+| **`Frontier`** | `frontier` | `65536` | `64` | `true` | `false` | Modelos de frontera con amplia ventana y *tool calling* nativo |
+
+### Qué transforma el Compilador de Contexto hacia `CompiledLlmRequest`
+
+1. **Presupuesto estricto de tokens (`effective_context_tokens`)**: recorta o compacta mensajes históricos (`Vec<ChatMessage>`) manteniendo siempre las instrucciones base y los turnos recientes sin desbordar la ventana efectiva del modelo compacto.
+2. **Selección de herramientas (`max_tools_exposed` + `ToolDefinition.essential`)**: en `LocalCompact`, solo expone hasta `5` herramientas priorizando las marcadas con `essential: true` para evitar que un modelo 4B se confunda con decenas de esquemas JSON.
+3. **Estrategia de *tool calling* (`use_native_tool_calling`)**: si `prefer_native_tool_calling` es `false` (como en `LocalCompact`), el compilador y el adaptador Ollama en `corvus-llm` emplean un formato de llamada estructurado robusto y tolerante en texto/JSON cuando el modelo no emite *tool calls* nativas fiables, normalizando siempre la salida a `LlmResponse { content, tool_calls, usage, raw_finish_reason }`.
+4. **Compresión de memoria (`summary_only_memory`)**: para `LocalCompact` y `LocalMedium`, al consultar memoria (`MemoryGraph` en Hito 2) se inyectan únicamente resúmenes breves (`MemoryNodeSummary.short_summary`) en lugar de nodos extensos completos.
+
+---
+
+## 6. Contratos preparados en `corvus-core::traits` para Hito 2 y Hito 3
+
+Para cumplir la hoja de ruta por *vertical slices* (D-17) sin tener que rediseñar el núcleo ni romper el protocolo entre crates, [`crates/corvus-core/src/traits.rs`](../crates/corvus-core/src/traits.rs) ya define los contratos asíncronos (`Send + Sync`) de los próximos hitos:
+
+### Hito 2: Memoria en Grafo y Plano System-One
+
+1. **`MemoryGraph`** (D-02, D-10, D-12):
+   ```rust
+   #[async_trait]
+   pub trait MemoryGraph: Send + Sync {
+       async fn retrieve(&self, query: MemoryQuery) -> Result<Vec<MemoryNodeSummary>>;
+   }
+   ```
+   - `GraphView` modela las **4 vistas `Jev-Mem`**: `Semantic`, `Temporal`, `Causal` y `Entity`.
+   - `MemoryScope` modela el **aislamiento en 2 capas**: `MemoryScope::Project(ProjectId)` (grafo por proyecto) y `MemoryScope::Global` (conocimiento general promovido y sanitizado), controlado en consulta mediante `MemoryQuery.include_global`.
+   - `MemoryNodeSummary` incluye `valid_from: DateTime<Utc>` y `valid_to: Option<DateTime<Utc>>` para soportar hechos con validez temporal (Context Graph Temporal + evolución A-MEM) y `score: f32` para ranking híbrido (`petgraph`/PPR sobre SQLite).
+
+2. **`DecisionPlane`** (D-11, D-13):
+   ```rust
+   #[async_trait]
+   pub trait DecisionPlane: Send + Sync {
+       async fn decide(&self, query: TypedDecisionQuery) -> Result<CalibratedChoice>;
+   }
+   ```
+   - Diseñado para el clasificador local offline (**System-One**): recibe un `TypedDecisionQuery { state_summary, question, choices }` y devuelve únicamente una elección tipada y calibrada `CalibratedChoice { choice_index, choice, confidence }`, evitando generación libre de texto y entrenándose con las respuestas de 1 tecla del Inbox TUI.
+
+### Hito 3: Skills Zero-Trust y Adaptadores BYOA
+
+3. **`SkillRegistry`** (D-04, D-15):
+   ```rust
+   #[async_trait]
+   pub trait SkillRegistry: Send + Sync {
+       async fn list_skills(&self) -> Result<Vec<SkillDescriptor>>;
+   }
+   ```
+   - `SkillDescriptor` (`name`, `version`, `sha256`, `status`, `source_url`) y `SkillStatus` (`Quarantined`, `Active`, `Rejected`, `Superseded`) sientan la base del pipeline de admisión (`skill.toml`, verificación SHA-256, cuarentena anti-injection y ejecución confinada en `wasmtime`/sandbox).
+
+4. **`AgentBackend`** (D-08):
+   ```rust
+   #[async_trait]
+   pub trait AgentBackend: Send + Sync {
+       async fn run(&self, req: AgentRunRequest) -> Result<AgentRunResult>;
+       fn backend_name(&self) -> &'static str;
+   }
+   ```
+   - Permite que `corvusd` orqueste tanto el runtime nativo en Rust (Hito 1) como futuros adaptadores **BYOA** vía MCP o PTY (Hito 3) compartiendo `AgentRunRequest`, `AgentRunResult`, el event log (`AgentEvent`) y los *circuit breakers* (`CircuitBreakerConfig`).

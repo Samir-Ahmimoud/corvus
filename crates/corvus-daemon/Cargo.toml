@@ -1,0 +1,35 @@
+[package]
+name = "corvus-daemon"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[[bin]]
+name = "corvusd"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+corvus-core.workspace = true
+corvus-git.workspace = true
+corvus-sandbox.workspace = true
+corvus-llm.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+thiserror.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+rusqlite.workspace = true
+clap.workspace = true
+async-trait.workspace = true
+libc.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

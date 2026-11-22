@@ -1,0 +1,30 @@
+[package]
+name = "corvus-cli"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[[bin]]
+name = "corvus"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+corvus-core.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+clap.workspace = true
+ratatui.workspace = true
+crossterm.workspace = true
+chrono.workspace = true
+uuid.workspace = true
+reqwest.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

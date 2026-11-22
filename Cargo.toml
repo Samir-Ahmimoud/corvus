@@ -1,0 +1,43 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/corvus-core",
+    "crates/corvus-git",
+    "crates/corvus-sandbox",
+    "crates/corvus-llm",
+    "crates/corvus-daemon",
+    "crates/corvus-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+
+[workspace.lints.clippy]
+all = "warn"
+
+[workspace.dependencies]
+tokio = { version = "1", features = ["full"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+thiserror = "2"
+anyhow = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
+zeroize = { version = "1.8", features = ["derive"] }
+clap = { version = "4", features = ["derive"] }
+ratatui = "0.29"
+crossterm = "0.28"
+async-trait = "0.1"
+libc = "0.2"
+tempfile = "3"
+
+corvus-core = { path = "crates/corvus-core" }
+corvus-git = { path = "crates/corvus-git" }
+corvus-sandbox = { path = "crates/corvus-sandbox" }
+corvus-llm = { path = "crates/corvus-llm" }
