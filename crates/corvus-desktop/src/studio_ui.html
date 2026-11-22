@@ -1513,7 +1513,9 @@
         if (isRemote) hostBadge.classList.add('purple');
 
         if ('serviceWorker' in navigator) {
-          navigator.serviceWorker.register('/sw.js').catch(() => {});
+          navigator.serviceWorker.register('/sw.js')
+            .then(reg => reg.update().catch(() => {}))
+            .catch(() => {});
         }
         window.addEventListener('beforeinstallprompt', (e) => {
           e.preventDefault();
@@ -2202,6 +2204,7 @@
         const promptText = chat.composer.trim();
         chat.composer = '';
         chat.sending = true;
+        chat.elapsedSecs = 0;
         chat.messages.push({
           role: 'user',
           time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
@@ -2210,35 +2213,61 @@
         this.renderPanes();
 
         try {
-          let sessionId = chat.sessionId || this.state.selectedSessionId;
-          if (!sessionId) {
-            this.setStatus('Creando sesión automática en corvusd…');
-            const created = await this.ipc({
-              op: 'create_session',
-              args: {
-                repo_path: this.state.workspaceRoot,
-                branch_name: null,
-                model: this.state.settings.default_model || 'gemma4:e4b-it-qat',
-                profile: 'code_and_test',
-                network_policy: { mode: 'deny_all' }
-              }
-            });
-            sessionId = created.data.session_id;
-          }
-          chat.sessionId = sessionId;
-          this.state.selectedSessionId = sessionId;
-          this.setStatus(`Ejecutando agente en sesión ${sessionId.slice(0, 8)}…`);
+          const requestedSessionId = chat.sessionId || this.state.selectedSessionId || null;
+          this.setStatus('Iniciando turno de agente en corvusd…');
 
-          const resp = await this.ipc({
-            op: 'send_prompt',
-            args: { session_id: sessionId, prompt: promptText }
+          const started = await this.api('/api/chat/prompt', {
+            method: 'POST',
+            body: JSON.stringify({
+              session_id: requestedSessionId,
+              repo_path: this.state.workspaceRoot || null,
+              model: this.state.settings.default_model || 'gemma4:e4b-it-qat',
+              profile: 'local-compact',
+              prompt: promptText
+            })
           });
 
-          const outcome = resp.data;
-          const reply = outcome.response || JSON.stringify(outcome, null, 2);
+          const jobId = started.job_id;
+          let netErrors = 0;
+          let finalJob = null;
+
+          while (true) {
+            await new Promise(r => setTimeout(r, 1500));
+            try {
+              const job = await this.api(`/api/jobs?id=${encodeURIComponent(jobId)}`);
+              netErrors = 0;
+              if (job.session_id && !chat.sessionId) {
+                chat.sessionId = job.session_id;
+                this.state.selectedSessionId = job.session_id;
+              }
+              const secs = Math.floor((job.elapsed_ms || 0) / 1000);
+              chat.elapsedSecs = secs;
+              this.setStatus(`Ejecutando agente en Sandbox… ${secs}s`);
+              const btnEl = document.getElementById(`chat-send-${chatId}`);
+              if (btnEl) btnEl.textContent = `Ejecutando… ${secs}s`;
+
+              if (job.status === 'done') {
+                finalJob = job;
+                break;
+              }
+              if (job.status === 'error') {
+                throw new Error(job.error || 'Error interno ejecutando prompt');
+              }
+            } catch (pollErr) {
+              if (!pollErr.message.includes('NetworkError') && !pollErr.message.includes('Failed to fetch') && !pollErr.message.includes('Load failed')) {
+                throw pollErr;
+              }
+              netErrors++;
+              if (netErrors >= 5) {
+                throw new Error(`Conexión interrumpida tras 5 reintentos (${pollErr.message})`);
+              }
+            }
+          }
+
+          const reply = finalJob.response || '';
           chat.messages.push({
             role: 'assistant',
-            time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+            time: `${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} · ${finalJob.iterations || 0} iter · ${finalJob.total_tokens || 0} tok`,
             content: reply
           });
           this.lastAssistantReply = reply;
@@ -2255,6 +2284,7 @@
           this.setStatus(`Error en prompt: ${err.message}`);
         } finally {
           chat.sending = false;
+          chat.elapsedSecs = 0;
           this.renderPanes();
         }
       },
@@ -2473,7 +2503,7 @@
           ? `⑂ ${activeSession.branch_name || activeSession.session_id.slice(0, 8)}`
           : `⑂ ${wsLeaf}`;
 
-        const pendingInbox = (this.state.inbox || []).filter(p => p.status === 'Pending').length;
+        const pendingInbox = (this.state.inbox || []).filter(p => p.status === 'pending').length;
         const inboxBadge = document.getElementById('act-inbox-count');
         inboxBadge.textContent = String(pendingInbox);
         inboxBadge.classList.toggle('hidden', pendingInbox === 0);
@@ -2493,7 +2523,7 @@
               <div class="session-item ${active ? 'active' : ''}" onclick="App.selectSession('${s.session_id}')">
                 <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px">
                   <strong style="font-size:0.84rem">${this.escape(repoName)}</strong>
-                  <span class="badge ${s.status === 'Idle' ? 'success' : 'warning'}">${this.escape(s.status)}</span>
+                  <span class="badge ${s.status === 'active' ? 'success' : (s.status === 'error' ? 'danger' : 'warning')}">${this.escape(s.status)}</span>
                 </div>
                 <div class="mono" style="font-size:0.74rem;color:var(--text-secondary)">${this.escape(s.model)}</div>
                 <div class="mono" style="font-size:0.71rem;color:var(--text-muted)">ID: ${s.session_id.slice(0, 8)}</div>
@@ -2627,8 +2657,8 @@
                   </button>
                   <button class="btn sm" onclick="App.speakLastReply()">${ICONS.speaker} Piper</button>
                 </div>
-                <button class="btn primary sm" onclick="App.sendChatMessage(${chatId})" ${chat.sending ? 'disabled' : ''}>
-                  ${chat.sending ? 'Ejecutando…' : 'Enviar Prompt (Ctrl+Enter)'}
+                <button class="btn primary sm" id="chat-send-${chatId}" onclick="App.sendChatMessage(${chatId})" ${chat.sending ? 'disabled' : ''}>
+                  ${chat.sending ? `Ejecutando… ${chat.elapsedSecs || 0}s` : 'Enviar Prompt (Ctrl+Enter)'}
                 </button>
               </div>
             </div>
@@ -2771,14 +2801,14 @@
           <div class="card" style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
             <div>
               <div style="display:flex;align-items:center;gap:7px;margin-bottom:4px">
-                <span class="badge ${p.status === 'Pending' ? 'warning' : (p.status === 'Approved' ? 'success' : 'danger')}">${this.escape(p.status)}</span>
+                <span class="badge ${p.status === 'pending' ? 'warning' : (p.status === 'approved' ? 'success' : 'danger')}">${this.escape(p.status)}</span>
                 <span class="badge purple">${this.escape(p.kind)}</span>
                 <strong>${this.escape(p.title)}</strong>
               </div>
               <div style="font-size:0.83rem;color:var(--text-secondary)">${this.escape(p.rationale)}</div>
               <div class="mono" style="font-size:0.74rem;color:var(--text-muted);margin-top:3px">System-One: ${(p.confidence * 100).toFixed(1)}%</div>
             </div>
-            ${p.status === 'Pending' ? `
+            ${p.status === 'pending' ? `
               <div style="display:flex;gap:6px">
                 <button class="btn primary sm" onclick="App.decideInbox('${p.id}', true)">Aprobar (A)</button>
                 <button class="btn danger sm" onclick="App.decideInbox('${p.id}', false)">Rechazar (X)</button>
@@ -2810,14 +2840,14 @@
               <div style="display:flex;align-items:center;gap:7px;margin-bottom:4px">
                 <strong>${this.escape(s.manifest.name)}</strong>
                 <span class="badge">v${this.escape(s.manifest.version)}</span>
-                <span class="badge ${s.status === 'Active' ? 'success' : 'warning'}">${this.escape(s.status)}</span>
+                <span class="badge ${s.status === 'active' ? 'success' : 'warning'}">${this.escape(s.status)}</span>
                 <span class="badge accent">${this.escape(s.scan_report.verdict)}</span>
               </div>
               <div style="font-size:0.82rem;color:var(--text-secondary)">${this.escape(s.manifest.description)}</div>
             </div>
             <div style="display:flex;gap:6px">
-              ${s.status === 'Quarantined' ? `<button class="btn primary sm" onclick="App.approveSkill('${this.escapeAttr(s.manifest.name)}', true)">Aprobar</button>` : ''}
-              ${s.status === 'Active' ? `<button class="btn primary sm" onclick="App.runSkill('${this.escapeAttr(s.manifest.name)}')">Ejecutar WASM</button>` : ''}
+              ${s.status === 'quarantined' ? `<button class="btn primary sm" onclick="App.approveSkill('${this.escapeAttr(s.manifest.name)}', true)">Aprobar</button>` : ''}
+              ${s.status === 'active' ? `<button class="btn primary sm" onclick="App.runSkill('${this.escapeAttr(s.manifest.name)}')">Ejecutar WASM</button>` : ''}
             </div>
           </div>
         `).join('');
@@ -2910,7 +2940,7 @@ depends_on = []</textarea>
         const verify = document.getElementById('fo-verify').value.trim().split(/\s+/).filter(Boolean);
         const candidates = raw.split(',').map(s => {
           const [label, model] = s.trim().split(':');
-          return { label: label || 'cand', backend: model || 'gemma4:e4b-it-qat', profile: 'code_and_test', extra_args: [] };
+          return { label: label || 'cand', backend: model || 'gemma4:e4b-it-qat', profile: 'local-compact', extra_args: [] };
         });
         this.setStatus('Ejecutando Fan-Out…');
         const res = await this.ipc({ op: 'fan_out_run', args: { spec: { repo_path: this.state.workspaceRoot, prompt: goal, candidates, verify_command: verify, keep_worktrees: false } } });
@@ -3008,7 +3038,7 @@ depends_on = []</textarea>
           for (const n of nodes) {
             ctx.beginPath();
             ctx.arc(n.x, n.y, 12, 0, Math.PI * 2);
-            ctx.fillStyle = n.view === 'Causal' ? '#e3b341' : '#4c9aff';
+            ctx.fillStyle = n.view === 'causal' ? '#e3b341' : '#4c9aff';
             ctx.fill();
             ctx.strokeStyle = '#ffffff';
             ctx.lineWidth = 1.5;
@@ -3037,8 +3067,8 @@ depends_on = []</textarea>
           args: {
             repo_path: this.state.workspaceRoot,
             global: false,
-            view: 'Semantic',
-            layer: 'Semantic',
+            view: 'semantic',
+            layer: 'semantic',
             title,
             short_summary: body.slice(0, 100),
             body,
@@ -3240,8 +3270,8 @@ Arrastrar tab  Suelta cualquier pestaña en el otro panel para combinar vistas</
         } else if (this.layout.bottomTab === 'checkpoints') {
           const rows = (this.state.checkpoints || []).map(c =>
             `<div style="display:flex;justify-content:space-between;align-items:center;padding:4px 0;border-bottom:1px solid var(--border-subtle)">
-              <span class="mono">${this.escape((c.commit_hash || '').slice(0, 8))} · ${this.escape(c.reason)}</span>
-              <button class="btn sm" onclick="App.rollback('${c.checkpoint_id}')">Rollback</button>
+              <span class="mono">${this.escape((c.commit_hash || '').slice(0, 8))} · ${this.escape(c.label || '')}</span>
+              <button class="btn sm" onclick="App.rollback('${this.escapeAttr(c.id)}')">Rollback</button>
             </div>`
           ).join('');
           body.innerHTML = rows || '<div style="color:var(--text-muted)">Sin checkpoints sombra aún.</div>';
@@ -3332,10 +3362,9 @@ Arrastrar tab  Suelta cualquier pestaña en el otro panel para combinar vistas</
           </label>
           <label>Perfil de capacidades Sandbox
             <select class="select" id="ns-profile">
-              <option value="code_and_test">CodeAndTest (Recomendado)</option>
-              <option value="code_only">CodeOnly</option>
-              <option value="read_only">ReadOnly</option>
-              <option value="full_trusted">FullTrusted</option>
+              <option value="local-compact">LocalCompact (Recomendado para modelos locales)</option>
+              <option value="local-medium">LocalMedium</option>
+              <option value="frontier">Frontier</option>
             </select>
           </label>
           <div style="display:flex;justify-content:flex-end;gap:8px">
@@ -3460,7 +3489,7 @@ Arrastrar tab  Suelta cualquier pestaña en el otro panel para combinar vistas</
             const p = this.panes[this.layout.activePane];
             const tab = p.tabs.find(t => t.id === p.activeTabId);
             if (tab?.kind === 'Inbox') {
-              const firstPending = (this.state.inbox || []).find(pr => pr.status === 'Pending');
+              const firstPending = (this.state.inbox || []).find(pr => pr.status === 'pending');
               if (firstPending && e.key.toLowerCase() === 'a') this.decideInbox(firstPending.id, true);
               if (firstPending && e.key.toLowerCase() === 'x') this.decideInbox(firstPending.id, false);
             }

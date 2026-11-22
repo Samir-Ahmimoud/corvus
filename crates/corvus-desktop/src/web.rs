@@ -34,6 +34,7 @@ use crate::workspace::{
 };
 
 static WEB_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+static WEB_JOB_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 const STUDIO_HTML: &str = include_str!("studio_ui.html");
 
@@ -59,7 +60,8 @@ const PWA_MANIFEST: &str = r##"{
 /// Logo vectorial oficial de Corvus ADE en formato SVG.
 pub const STUDIO_ICON_SVG: &str = include_str!("../assets/corvus-logo.svg");
 
-const SERVICE_WORKER_JS: &str = r#"self.addEventListener('install', () => {
+const SERVICE_WORKER_JS: &str = r#"// corvus-sw-v2: nunca interceptar ni envolver /api/* para evitar timeouts en prompts largos
+self.addEventListener('install', () => {
   self.skipWaiting();
 });
 
@@ -67,10 +69,45 @@ self.addEventListener('activate', (event) => {
   event.waitUntil(self.clients.claim());
 });
 
-self.addEventListener('fetch', (event) => {
-  event.respondWith(fetch(event.request));
+self.addEventListener('fetch', () => {
+  // Dejar pasar todas las peticiones por la red nativa del navegador
 });
 "#;
+
+/// Estado de un trabajo asíncrono de chat lanzado desde el Workbench Web.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JobStatus {
+    Running,
+    Done,
+    Error,
+}
+
+/// Estado instantáneo de un turno de agente ejecutándose en segundo plano.
+#[derive(Debug, Clone, Serialize)]
+pub struct PromptJobState {
+    pub job_id: String,
+    pub status: JobStatus,
+    pub session_id: Option<SessionId>,
+    #[serde(skip)]
+    pub started_at: std::time::Instant,
+    pub elapsed_ms: u64,
+    pub response: Option<String>,
+    pub iterations: Option<usize>,
+    pub total_tokens: Option<usize>,
+    pub tripped_breaker: Option<String>,
+    pub error: Option<String>,
+}
+
+/// Petición JSON recibida en `POST /api/chat/prompt`.
+#[derive(Debug, Deserialize)]
+struct ChatPromptRequest {
+    session_id: Option<SessionId>,
+    repo_path: Option<PathBuf>,
+    model: Option<String>,
+    profile: Option<CapabilityProfile>,
+    prompt: String,
+}
 
 /// Configuración de lanzamiento del servidor Studio Web/Remoto.
 #[derive(Debug, Clone)]
@@ -93,6 +130,7 @@ struct StudioContext {
     initial_file: Mutex<Option<PathBuf>>,
     settings: Mutex<DesktopSettings>,
     active_recording: Mutex<Option<ActiveRecording>>,
+    jobs: Mutex<HashMap<String, PromptJobState>>,
 }
 
 #[derive(Debug, Serialize)]
@@ -224,6 +262,7 @@ pub async fn spawn_studio_server(
         initial_file: Mutex::new(initial_file),
         settings: Mutex::new(settings),
         active_recording: Mutex::new(None),
+        jobs: Mutex::new(HashMap::new()),
     });
 
     let handle = tokio::spawn(async move {
@@ -622,6 +661,8 @@ async fn handle_connection(mut stream: TcpStream, ctx: Arc<StudioContext>) -> Re
     let result: Result<(u16, &'static str, Vec<u8>)> =
         match (req.method.as_str(), req.path.as_str()) {
             ("GET", "/api/state") => handle_api_state(&ctx, &req).await,
+            ("POST", "/api/chat/prompt") => handle_api_chat_prompt(Arc::clone(&ctx), &req),
+            ("GET", "/api/jobs") => handle_api_job_status(&ctx, &req),
             ("POST", "/api/ipc") => handle_api_ipc(&ctx, &req).await,
             ("POST", "/api/daemon/ensure") => handle_api_daemon_ensure(&ctx).await,
             ("POST", "/api/daemon/stop") => handle_api_daemon_stop(&ctx).await,
@@ -827,6 +868,216 @@ async fn handle_api_state(
         "application/json; charset=utf-8",
         serde_json::to_vec(&snapshot)?,
     ))
+}
+
+fn handle_api_chat_prompt(
+    ctx: Arc<StudioContext>,
+    req: &ParsedHttpRequest,
+) -> Result<(u16, &'static str, Vec<u8>)> {
+    let parsed: ChatPromptRequest =
+        serde_json::from_slice(&req.body).context("Petición /api/chat/prompt inválida")?;
+    let prompt_text = parsed.prompt.trim().to_string();
+    if prompt_text.is_empty() {
+        return Err(anyhow!("El prompt no puede estar vacío"));
+    }
+
+    let seq = WEB_JOB_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let job_id = format!("job-{}-{nanos}-{seq}", std::process::id());
+
+    let default_repo = ctx
+        .workspace_root
+        .lock()
+        .expect("lock workspace_root")
+        .clone();
+    let default_model = ctx
+        .settings
+        .lock()
+        .expect("lock settings")
+        .default_model
+        .clone();
+
+    let repo_path = parsed.repo_path.unwrap_or(default_repo);
+    let model = parsed
+        .model
+        .filter(|m| !m.trim().is_empty())
+        .unwrap_or(default_model);
+    let profile = parsed.profile.unwrap_or_default();
+
+    {
+        let mut jobs = ctx.jobs.lock().expect("lock jobs");
+        if jobs.len() > 64 {
+            let done_ids: Vec<String> = jobs
+                .iter()
+                .filter(|(_, j)| j.status != JobStatus::Running)
+                .map(|(k, _)| k.clone())
+                .take(32)
+                .collect();
+            for id in done_ids {
+                jobs.remove(&id);
+            }
+        }
+        jobs.insert(
+            job_id.clone(),
+            PromptJobState {
+                job_id: job_id.clone(),
+                status: JobStatus::Running,
+                session_id: parsed.session_id,
+                started_at: std::time::Instant::now(),
+                elapsed_ms: 0,
+                response: None,
+                iterations: None,
+                total_tokens: None,
+                tripped_breaker: None,
+                error: None,
+            },
+        );
+    }
+
+    let job_id_bg = job_id.clone();
+    tokio::spawn(async move {
+        let outcome = run_async_chat_prompt(
+            Arc::clone(&ctx),
+            &job_id_bg,
+            parsed.session_id,
+            repo_path,
+            model,
+            profile,
+            prompt_text,
+        )
+        .await;
+
+        let mut jobs = ctx.jobs.lock().expect("lock jobs");
+        if let Some(job) = jobs.get_mut(&job_id_bg) {
+            job.elapsed_ms =
+                u64::try_from(job.started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
+            match outcome {
+                Ok(done) => {
+                    job.status = JobStatus::Done;
+                    job.session_id = Some(done.session_id);
+                    job.response = Some(done.response);
+                    job.iterations = Some(done.iterations);
+                    job.total_tokens = Some(done.total_tokens);
+                    job.tripped_breaker = done.tripped_breaker;
+                    job.error = None;
+                }
+                Err(err) => {
+                    job.status = JobStatus::Error;
+                    job.error = Some(format!("{err:#}"));
+                }
+            }
+        }
+    });
+
+    Ok((
+        200,
+        "application/json; charset=utf-8",
+        serde_json::to_vec(&serde_json::json!({ "job_id": job_id }))?,
+    ))
+}
+
+struct PromptJobOutcome {
+    session_id: SessionId,
+    response: String,
+    iterations: usize,
+    total_tokens: usize,
+    tripped_breaker: Option<String>,
+}
+
+async fn run_async_chat_prompt(
+    ctx: Arc<StudioContext>,
+    job_id: &str,
+    requested_session: Option<SessionId>,
+    repo_path: PathBuf,
+    model: String,
+    profile: CapabilityProfile,
+    prompt: String,
+) -> Result<PromptJobOutcome> {
+    if ctx.auto_start_daemon {
+        ensure_corvusd_running(&ctx.socket_path).await?;
+    }
+
+    let session_id = match requested_session {
+        Some(id) => id,
+        None => {
+            let payload = send_ipc_request(
+                &ctx.socket_path,
+                &IpcRequest::CreateSession {
+                    repo_path,
+                    branch_name: None,
+                    model,
+                    profile,
+                    network_policy: NetworkPolicy::DenyAll,
+                },
+            )
+            .await?;
+            match payload {
+                IpcPayload::SessionCreated(summary) => {
+                    let mut jobs = ctx.jobs.lock().expect("lock jobs");
+                    if let Some(job) = jobs.get_mut(job_id) {
+                        job.session_id = Some(summary.session_id);
+                    }
+                    summary.session_id
+                }
+                other => {
+                    return Err(anyhow!(
+                        "Respuesta inesperada de corvusd al crear sesión: {other:?}"
+                    ));
+                }
+            }
+        }
+    };
+
+    let payload = send_ipc_request(
+        &ctx.socket_path,
+        &IpcRequest::SendPrompt { session_id, prompt },
+    )
+    .await?;
+
+    match payload {
+        IpcPayload::PromptCompleted {
+            session_id,
+            response,
+            iterations,
+            total_tokens,
+            tripped_breaker,
+            ..
+        } => Ok(PromptJobOutcome {
+            session_id,
+            response,
+            iterations,
+            total_tokens,
+            tripped_breaker,
+        }),
+        other => Err(anyhow!(
+            "Respuesta inesperada de corvusd en SendPrompt: {other:?}"
+        )),
+    }
+}
+
+fn handle_api_job_status(
+    ctx: &StudioContext,
+    req: &ParsedHttpRequest,
+) -> Result<(u16, &'static str, Vec<u8>)> {
+    let job_id = req
+        .query
+        .get("id")
+        .ok_or_else(|| anyhow!("Parámetro 'id' requerido"))?;
+    let mut jobs = ctx.jobs.lock().expect("lock jobs");
+    let Some(job) = jobs.get_mut(job_id) else {
+        return Ok((
+            404,
+            "application/json; charset=utf-8",
+            br#"{"error":"Job no encontrado"}"#.to_vec(),
+        ));
+    };
+    if job.status == JobStatus::Running {
+        job.elapsed_ms = u64::try_from(job.started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
+    }
+    let body = serde_json::to_vec(job)?;
+    Ok((200, "application/json; charset=utf-8", body))
 }
 
 async fn handle_api_ipc(
@@ -1207,6 +1458,8 @@ mod tests {
         .await;
         assert!(sw_resp.starts_with("HTTP/1.1 200 OK"));
         assert!(sw_resp.contains("application/javascript"));
+        assert!(sw_resp.contains("corvus-sw-v2"));
+        assert!(!sw_resp.contains("event.respondWith(fetch("));
 
         // 2. GET /api/state without token -> 401 Unauthorized
         let unauth_resp = http_raw_call(
@@ -1280,5 +1533,113 @@ mod tests {
         assert!(entry.contains("StartupWMClass=CorvusADE"));
         assert!(entry.contains("bin/corvus-desktop"));
         assert!(entry.contains("Icon=corvus-ade"));
+    }
+
+    #[tokio::test]
+    async fn studio_server_async_chat_prompt_job_completes_without_blocking() {
+        let tmp = TempDir::new().expect("tempdir");
+        let sock_path = tmp.path().join("mock-async-chat.sock");
+        let listener = UnixListener::bind(&sock_path).expect("bind unix");
+        let mock_sid = SessionId::new();
+
+        tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let sid = mock_sid;
+                tokio::spawn(async move {
+                    let (r, mut w) = stream.into_split();
+                    let mut lines = BufReader::new(r).lines();
+                    if let Ok(Some(line)) = lines.next_line().await {
+                        let req: IpcRequest = serde_json::from_str(&line).expect("req json");
+                        let resp = match req {
+                            IpcRequest::CreateSession {
+                                repo_path, model, ..
+                            } => IpcResponse::ok(IpcPayload::SessionCreated(
+                                corvus_core::SessionSummary {
+                                    session_id: sid,
+                                    repo_path,
+                                    worktree_path: PathBuf::from("/tmp/wt-mock"),
+                                    branch_name: "corvus/mock".to_string(),
+                                    model,
+                                    profile: CapabilityProfile::LocalCompact,
+                                    network_policy: NetworkPolicy::DenyAll,
+                                    status: corvus_core::SessionStatus::Active,
+                                    created_at: chrono::Utc::now(),
+                                },
+                            )),
+                            IpcRequest::SendPrompt { session_id, prompt } => {
+                                tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+                                IpcResponse::ok(IpcPayload::PromptCompleted {
+                                    session_id,
+                                    response: format!("Echo seguro: {prompt}"),
+                                    iterations: 2,
+                                    total_tokens: 128,
+                                    tripped_breaker: None,
+                                    diff: corvus_core::DiffSummary::default(),
+                                })
+                            }
+                            _ => IpcResponse::ok(IpcPayload::Pong),
+                        };
+                        let mut out = serde_json::to_string(&resp).unwrap();
+                        out.push('\n');
+                        let _ = w.write_all(out.as_bytes()).await;
+                    }
+                });
+            }
+        });
+
+        let (addr, handle) = spawn_studio_server(StudioServerConfig {
+            bind_addr: "127.0.0.1:0".parse().unwrap(),
+            socket_path: sock_path,
+            default_model: "gemma4:e4b-it-qat".to_string(),
+            auto_start_daemon: false,
+            auth_token: Some("job-tok".to_string()),
+            open_browser: false,
+            initial_workspace: None,
+        })
+        .await
+        .expect("spawn studio");
+
+        let req_body = serde_json::json!({
+            "prompt": "Hola Corvus",
+            "profile": "local-compact"
+        })
+        .to_string();
+        let post_req = format!(
+            "POST /api/chat/prompt HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Corvus-Token: job-tok\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            req_body.len(),
+            req_body
+        );
+        let post_resp = http_raw_call(addr, &post_req).await;
+        assert!(post_resp.starts_with("HTTP/1.1 200 OK"));
+        let (_, json_str) = post_resp.split_once("\r\n\r\n").expect("split http body");
+        let created: serde_json::Value = serde_json::from_str(json_str).expect("job_id json");
+        let job_id = created["job_id"].as_str().expect("job_id string");
+
+        let mut finished = None;
+        for _ in 0..40 {
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+            let poll_req = format!(
+                "GET /api/jobs?id={job_id} HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Corvus-Token: job-tok\r\nConnection: close\r\n\r\n"
+            );
+            let poll_resp = http_raw_call(addr, &poll_req).await;
+            assert!(poll_resp.starts_with("HTTP/1.1 200 OK"));
+            let (_, body) = poll_resp.split_once("\r\n\r\n").expect("poll body");
+            let job_json: serde_json::Value = serde_json::from_str(body).expect("poll json");
+            if job_json["status"] == "done" {
+                finished = Some(job_json);
+                break;
+            }
+        }
+
+        let done = finished.expect("el job asíncrono debe completar");
+        assert_eq!(done["response"], "Echo seguro: Hola Corvus");
+        assert_eq!(done["iterations"], 2);
+        assert_eq!(done["total_tokens"], 128);
+        assert_eq!(done["session_id"], mock_sid.to_string());
+
+        handle.abort();
     }
 }

@@ -18,8 +18,8 @@ use crate::tools::{normalize_tool_arguments, parse_tool_calls_from_text};
 
 /// URL local por defecto del demonio Ollama.
 pub const DEFAULT_OLLAMA_URL: &str = "http://127.0.0.1:11434";
-/// Timeout HTTP de 120s para permitir inferencia local sin cortes prematuros.
-const OLLAMA_TIMEOUT_SECS: u64 = 120;
+/// Timeout HTTP de 300s para permitir inferencia local (incluyendo CPU) sin cortes prematuros.
+const OLLAMA_TIMEOUT_SECS: u64 = 300;
 /// Umbral de tamaño en bytes (10 GiB) para sugerir `LocalCompact` si falta `parameter_size`.
 const COMPACT_SIZE_THRESHOLD_BYTES: u64 = 10 * 1024 * 1024 * 1024;
 /// Umbral de parámetros (14B) para sugerir `LocalCompact` vs `LocalMedium`.
