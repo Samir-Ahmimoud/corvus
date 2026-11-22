@@ -8,7 +8,7 @@
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -38,27 +38,39 @@ static WEB_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 const STUDIO_HTML: &str = include_str!("studio_ui.html");
 
 const PWA_MANIFEST: &str = r##"{
+  "id": "/",
   "name": "Corvus ADE — Zero-Trust Studio",
   "short_name": "Corvus ADE",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#0b0d12",
-  "theme_color": "#4c9aff",
+  "display_override": ["window-controls-overlay", "standalone"],
+  "background_color": "#090c14",
+  "theme_color": "#38bdf8",
   "icons": [
     {
       "src": "/icon.svg",
       "sizes": "any",
-      "type": "image/svg+xml"
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
     }
   ]
 }"##;
 
-const STUDIO_ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
-  <rect width="64" height="64" rx="14" fill="#10131b"/>
-  <path d="M32 10L10 21l22 11 22-11-22-11z" stroke="#4c9aff" stroke-width="4" stroke-linejoin="round"/>
-  <path d="M10 43l22 11 22-11" stroke="#3fb950" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M10 32l22 11 22-11" stroke="#bc8cff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
-</svg>"##;
+/// Logo vectorial oficial de Corvus ADE en formato SVG.
+pub const STUDIO_ICON_SVG: &str = include_str!("../assets/corvus-logo.svg");
+
+const SERVICE_WORKER_JS: &str = r#"self.addEventListener('install', () => {
+  self.skipWaiting();
+});
+
+self.addEventListener('activate', (event) => {
+  event.waitUntil(self.clients.claim());
+});
+
+self.addEventListener('fetch', (event) => {
+  event.respondWith(fetch(event.request));
+});
+"#;
 
 /// Configuración de lanzamiento del servidor Studio Web/Remoto.
 #[derive(Debug, Clone)]
@@ -69,6 +81,7 @@ pub struct StudioServerConfig {
     pub auto_start_daemon: bool,
     pub auth_token: Option<String>,
     pub open_browser: bool,
+    pub initial_workspace: Option<PathBuf>,
 }
 
 struct StudioContext {
@@ -77,6 +90,7 @@ struct StudioContext {
     auto_start_daemon: bool,
     auth_token: Option<String>,
     workspace_root: Mutex<PathBuf>,
+    initial_file: Mutex<Option<PathBuf>>,
     settings: Mutex<DesktopSettings>,
     active_recording: Mutex<Option<ActiveRecording>>,
 }
@@ -93,6 +107,7 @@ struct StudioStateSnapshot {
     health: Option<corvus_core::HealthStatus>,
     sessions: Vec<corvus_core::SessionSummary>,
     workspace_root: String,
+    initial_file: Option<String>,
     file_tree: Vec<FileTreeEntry>,
     settings: DesktopSettings,
     events: Vec<corvus_core::AgentEventEnvelope>,
@@ -167,12 +182,34 @@ pub async fn spawn_studio_server(
         settings.default_model = cfg.default_model.clone();
     }
 
-    let workspace_root = settings
-        .last_workspace
-        .clone()
-        .filter(|p| p.is_dir())
-        .or_else(|| std::env::current_dir().ok())
-        .unwrap_or_else(|| PathBuf::from("."));
+    let mut initial_file = None;
+    let workspace_root = if let Some(target) = cfg.initial_workspace.as_ref() {
+        let resolved = std::fs::canonicalize(target).unwrap_or_else(|_| target.clone());
+        if resolved.is_file() {
+            initial_file = Some(resolved.clone());
+            resolved
+                .parent()
+                .map(Path::to_path_buf)
+                .filter(|p| p.is_dir())
+                .unwrap_or_else(|| PathBuf::from("."))
+        } else if resolved.is_dir() {
+            resolved
+        } else {
+            settings
+                .last_workspace
+                .clone()
+                .filter(|p| p.is_dir())
+                .or_else(|| std::env::current_dir().ok())
+                .unwrap_or_else(|| PathBuf::from("."))
+        }
+    } else {
+        settings
+            .last_workspace
+            .clone()
+            .filter(|p| p.is_dir())
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_else(|| PathBuf::from("."))
+    };
 
     if cfg.auto_start_daemon {
         let _ = ensure_corvusd_running(&cfg.socket_path).await;
@@ -184,6 +221,7 @@ pub async fn spawn_studio_server(
         auto_start_daemon: cfg.auto_start_daemon,
         auth_token: cfg.auth_token.filter(|t| !t.trim().is_empty()),
         workspace_root: Mutex::new(workspace_root),
+        initial_file: Mutex::new(initial_file),
         settings: Mutex::new(settings),
         active_recording: Mutex::new(None),
     });
@@ -233,19 +271,127 @@ pub async fn run_studio_blocking(cfg: StudioServerConfig) -> Result<()> {
     println!("================================================================");
 
     if open_browser {
-        try_open_browser(&url);
+        try_open_app_window(&url);
     }
 
     handle.await?;
     Ok(())
 }
 
-fn try_open_browser(url: &str) {
-    for bin in ["xdg-open", "firefox", "google-chrome", "chromium"] {
-        if Command::new(bin).arg(url).spawn().is_ok() {
-            return;
-        }
+fn try_open_app_window(url: &str) {
+    let chromium_candidates = [
+        "google-chrome",
+        "google-chrome-stable",
+        "chromium",
+        "chromium-browser",
+        "brave-browser",
+        "microsoft-edge",
+        "vivaldi",
+    ];
+    if let Some(bin) = crate::voice::find_binary(&chromium_candidates, "")
+        && Command::new(&bin)
+            .arg(format!("--app={url}"))
+            .arg("--class=CorvusADE")
+            .arg("--window-size=1440,900")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .is_ok()
+    {
+        return;
     }
+
+    if let Some(firefox) = crate::voice::find_binary(&["firefox"], "")
+        && Command::new(&firefox)
+            .args(["--new-window", url])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .is_ok()
+    {
+        return;
+    }
+
+    let _ = Command::new("xdg-open")
+        .arg(url)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+}
+
+/// Instala el icono SVG oficial y el archivo `.desktop` dentro de `xdg_data_home`.
+pub fn install_desktop_launcher_in(xdg_data_home: &Path, exe_path: &Path) -> Result<PathBuf> {
+    let icons_dir = xdg_data_home.join("icons/hicolor/scalable/apps");
+    let apps_dir = xdg_data_home.join("applications");
+    std::fs::create_dir_all(&icons_dir).with_context(|| {
+        format!(
+            "No se pudo crear el directorio de iconos {}",
+            icons_dir.display()
+        )
+    })?;
+    std::fs::create_dir_all(&apps_dir).with_context(|| {
+        format!(
+            "No se pudo crear el directorio de aplicaciones {}",
+            apps_dir.display()
+        )
+    })?;
+
+    let icon_path = icons_dir.join("corvus-ade.svg");
+    std::fs::write(&icon_path, STUDIO_ICON_SVG).with_context(|| {
+        format!(
+            "No se pudo escribir el icono SVG en {}",
+            icon_path.display()
+        )
+    })?;
+
+    let desktop_path = apps_dir.join("corvus-ade.desktop");
+    let exe_display = exe_path.display();
+    let entry = format!(
+        "[Desktop Entry]\n\
+         Type=Application\n\
+         Version=1.0\n\
+         Name=Corvus ADE\n\
+         GenericName=Entorno de Desarrollo Agéntico\n\
+         Comment=Entorno de Desarrollo Agéntico Zero-Trust\n\
+         Exec=\"{exe_display}\" %F\n\
+         Icon=corvus-ade\n\
+         Terminal=false\n\
+         Categories=Development;IDE;\n\
+         StartupNotify=true\n\
+         StartupWMClass=CorvusADE\n"
+    );
+    std::fs::write(&desktop_path, entry).with_context(|| {
+        format!(
+            "No se pudo escribir el lanzador .desktop en {}",
+            desktop_path.display()
+        )
+    })?;
+
+    Ok(desktop_path)
+}
+
+/// Instala el lanzador de escritorio `.desktop` y el icono SVG en el perfil de usuario actual.
+pub fn install_desktop_launcher() -> Result<PathBuf> {
+    let data_home = if let Ok(dir) = std::env::var("XDG_DATA_HOME")
+        && !dir.trim().is_empty()
+    {
+        PathBuf::from(dir)
+    } else if let Ok(home) = std::env::var("HOME")
+        && !home.trim().is_empty()
+    {
+        PathBuf::from(home).join(".local/share")
+    } else {
+        return Err(anyhow!(
+            "No se pudo resolver XDG_DATA_HOME ni HOME para instalar el lanzador .desktop"
+        ));
+    };
+
+    let exe_path = std::env::current_exe()
+        .context("No se pudo resolver la ruta del ejecutable corvus-desktop")?;
+    install_desktop_launcher_in(&data_home, &exe_path)
 }
 
 struct ParsedHttpRequest {
@@ -451,6 +597,15 @@ async fn handle_connection(mut stream: TcpStream, ctx: Arc<StudioContext>) -> Re
             )
             .await;
         }
+        ("GET", "/sw.js") => {
+            return write_http_response(
+                &mut stream,
+                200,
+                "application/javascript; charset=utf-8",
+                SERVICE_WORKER_JS.as_bytes(),
+            )
+            .await;
+        }
         _ => {}
     }
 
@@ -470,6 +625,7 @@ async fn handle_connection(mut stream: TcpStream, ctx: Arc<StudioContext>) -> Re
             ("POST", "/api/ipc") => handle_api_ipc(&ctx, &req).await,
             ("POST", "/api/daemon/ensure") => handle_api_daemon_ensure(&ctx).await,
             ("POST", "/api/daemon/stop") => handle_api_daemon_stop(&ctx).await,
+            ("POST", "/api/desktop/install") => handle_api_desktop_install(),
             ("POST", "/api/settings") => handle_api_save_settings(&ctx, &req),
             ("GET", "/api/fs/tree") => handle_api_fs_tree(&ctx, &req),
             ("GET", "/api/fs/read") => handle_api_fs_read(&req),
@@ -634,6 +790,12 @@ async fn handle_api_state(
 
     let expanded = expand_first_level_dirs(&workspace_root);
     let file_tree = scan_directory_tree(&workspace_root, &expanded, 240).unwrap_or_default();
+    let initial_file = ctx
+        .initial_file
+        .lock()
+        .expect("lock initial_file")
+        .take()
+        .map(|p| p.display().to_string());
     let settings = ctx.settings.lock().expect("lock settings").clone();
     let voice_diag = probe_voice_environment(&settings.voice);
 
@@ -642,6 +804,7 @@ async fn handle_api_state(
         health,
         sessions,
         workspace_root: workspace_root.display().to_string(),
+        initial_file,
         file_tree,
         settings,
         events,
@@ -702,6 +865,18 @@ async fn handle_api_daemon_stop(ctx: &StudioContext) -> Result<(u16, &'static st
         200,
         "application/json; charset=utf-8",
         br#"{"ok":true}"#.to_vec(),
+    ))
+}
+
+fn handle_api_desktop_install() -> Result<(u16, &'static str, Vec<u8>)> {
+    let path = install_desktop_launcher()?;
+    Ok((
+        200,
+        "application/json; charset=utf-8",
+        serde_json::to_vec(&serde_json::json!({
+            "ok": true,
+            "path": path.display().to_string()
+        }))?,
     ))
 }
 
@@ -992,6 +1167,9 @@ mod tests {
             }
         });
 
+        let demo_file = tmp.path().join("entry.rs");
+        std::fs::write(&demo_file, "fn main() {}\n").expect("write entry.rs");
+
         let (addr, handle) = spawn_studio_server(StudioServerConfig {
             bind_addr: "127.0.0.1:0".parse().unwrap(),
             socket_path: sock_path,
@@ -999,18 +1177,36 @@ mod tests {
             auto_start_daemon: false,
             auth_token: Some("secret-win-token".to_string()),
             open_browser: false,
+            initial_workspace: Some(demo_file.clone()),
         })
         .await
         .expect("spawn studio");
 
-        // 1. GET / serves the HTML SPA without token so the browser can load and prompt for token
+        // 1. GET /, /icon.svg and /sw.js are served publicly for PWA & app window bootstrap
         let root_resp = http_raw_call(
             addr,
             "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
         )
         .await;
         assert!(root_resp.starts_with("HTTP/1.1 200 OK"));
-        assert!(root_resp.contains("Corvus ADE — Zero-Trust Studio"));
+        assert!(root_resp.contains("Corvus ADE"));
+
+        let icon_resp = http_raw_call(
+            addr,
+            "GET /icon.svg HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        assert!(icon_resp.starts_with("HTTP/1.1 200 OK"));
+        assert!(icon_resp.contains("<svg"));
+        assert!(icon_resp.contains("corvus-wing"));
+
+        let sw_resp = http_raw_call(
+            addr,
+            "GET /sw.js HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        assert!(sw_resp.starts_with("HTTP/1.1 200 OK"));
+        assert!(sw_resp.contains("application/javascript"));
 
         // 2. GET /api/state without token -> 401 Unauthorized
         let unauth_resp = http_raw_call(
@@ -1020,7 +1216,7 @@ mod tests {
         .await;
         assert!(unauth_resp.starts_with("HTTP/1.1 401 Unauthorized"));
 
-        // 3. GET /api/state with X-Corvus-Token -> 200 OK with health PID 9001
+        // 3. GET /api/state with X-Corvus-Token -> 200 OK with health PID 9001 and initial_file once
         let state_resp = http_raw_call(
             addr,
             "GET /api/state HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Corvus-Token: secret-win-token\r\nConnection: close\r\n\r\n",
@@ -1028,6 +1224,14 @@ mod tests {
         .await;
         assert!(state_resp.starts_with("HTTP/1.1 200 OK"));
         assert!(state_resp.contains("\"pid\":9001"));
+        assert!(state_resp.contains("entry.rs"));
+
+        let second_state_resp = http_raw_call(
+            addr,
+            "GET /api/state HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Corvus-Token: secret-win-token\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        assert!(second_state_resp.contains("\"initial_file\":null"));
 
         // 4. POST /api/fs/write & GET /api/fs/read on server filesystem
         let target_file = tmp.path().join("remote_from_windows.rs");
@@ -1053,5 +1257,28 @@ mod tests {
         assert!(read_resp.contains("fn from_windows()"));
 
         handle.abort();
+    }
+
+    #[test]
+    fn install_desktop_launcher_writes_svg_and_desktop_entry_in_temp_dir() {
+        let tmp = TempDir::new().expect("tempdir");
+        let fake_exe = tmp.path().join("bin/corvus-desktop");
+        let desktop_file = install_desktop_launcher_in(tmp.path(), &fake_exe)
+            .expect("instalar lanzador en tempdir");
+
+        let icon_file = tmp
+            .path()
+            .join("icons/hicolor/scalable/apps/corvus-ade.svg");
+        assert!(icon_file.is_file());
+        let icon_contents = std::fs::read_to_string(&icon_file).expect("leer svg");
+        assert!(icon_contents.contains("<svg"));
+        assert!(icon_contents.contains("corvus-wing"));
+
+        assert!(desktop_file.is_file());
+        let entry = std::fs::read_to_string(&desktop_file).expect("leer .desktop");
+        assert!(entry.contains("Name=Corvus ADE"));
+        assert!(entry.contains("StartupWMClass=CorvusADE"));
+        assert!(entry.contains("bin/corvus-desktop"));
+        assert!(entry.contains("Icon=corvus-ade"));
     }
 }

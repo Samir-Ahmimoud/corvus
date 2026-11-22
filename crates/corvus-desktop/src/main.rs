@@ -58,6 +58,14 @@ struct Cli {
     #[arg(long)]
     no_open: bool,
 
+    /// Ruta inicial de carpeta o archivo a abrir en el Workspace (igual que `corvus desktop .`).
+    #[arg(value_name = "PATH")]
+    workspace: Option<PathBuf>,
+
+    /// Instala el lanzador `.desktop` e icono SVG de Corvus ADE en el escritorio Linux.
+    #[arg(long)]
+    install_desktop: bool,
+
     /// Lanza la ventana nativa ligera `eframe/egui` en lugar del Studio Web/PWA Senior.
     #[arg(long)]
     native: bool,
@@ -89,6 +97,7 @@ impl CorvusDesktopApp {
         socket_path: PathBuf,
         model: String,
         no_autostart: bool,
+        initial_workspace: Option<PathBuf>,
     ) -> Self {
         let config_path = default_desktop_config_path();
         let settings = load_settings_from(&config_path);
@@ -107,6 +116,18 @@ impl CorvusDesktopApp {
             config_path,
         );
         state.auto_start_daemon = auto_start;
+
+        if let Some(target) = initial_workspace {
+            let resolved = std::fs::canonicalize(&target).unwrap_or(target);
+            if resolved.is_file() {
+                if let Some(parent) = resolved.parent().filter(|p| p.is_dir()) {
+                    state.set_workspace_root(parent.to_path_buf());
+                }
+                let _ = state.open_file_in_editor(resolved);
+            } else if resolved.is_dir() {
+                state.set_workspace_root(resolved);
+            }
+        }
 
         theme::apply_theme_to_ctx(&cc.egui_ctx, &state.settings.appearance);
         if let Some(warn) = theme::apply_fonts_to_ctx(&cc.egui_ctx, &state.settings.appearance) {
@@ -199,9 +220,17 @@ fn init_tracing() {
 fn main() -> Result<()> {
     init_tracing();
     let cli = Cli::parse();
+
+    if cli.install_desktop {
+        let path = web::install_desktop_launcher()?;
+        println!("Acceso directo instalado en: {}", path.display());
+        return Ok(());
+    }
+
     let socket_path = cli.socket;
     let model = cli.model;
     let no_autostart = cli.no_autostart;
+    let initial_workspace = cli.workspace;
 
     if !cli.native {
         let rt = tokio::runtime::Builder::new_multi_thread()
@@ -214,6 +243,7 @@ fn main() -> Result<()> {
             auto_start_daemon: !no_autostart,
             auth_token: cli.token,
             open_browser: !cli.no_open,
+            initial_workspace,
         }));
     }
 
@@ -232,6 +262,7 @@ fn main() -> Result<()> {
                 socket_path,
                 model,
                 no_autostart,
+                initial_workspace,
             )))
         }),
     )
@@ -540,6 +571,8 @@ mod tests {
         assert!(default_cli.token.is_none());
         assert!(!default_cli.no_open);
         assert!(!default_cli.native);
+        assert!(default_cli.workspace.is_none());
+        assert!(!default_cli.install_desktop);
 
         let custom_cli = Cli::try_parse_from([
             "corvus-desktop",
@@ -553,7 +586,9 @@ mod tests {
             "--token",
             "win-secret",
             "--no-open",
+            "--install-desktop",
             "--native",
+            "/tmp/mi-proyecto",
         ])
         .expect("parseo CLI con flags");
         assert_eq!(custom_cli.socket, PathBuf::from("/tmp/corvus-test.sock"));
@@ -565,7 +600,12 @@ mod tests {
         );
         assert_eq!(custom_cli.token.as_deref(), Some("win-secret"));
         assert!(custom_cli.no_open);
+        assert!(custom_cli.install_desktop);
         assert!(custom_cli.native);
+        assert_eq!(
+            custom_cli.workspace,
+            Some(PathBuf::from("/tmp/mi-proyecto"))
+        );
     }
 
     #[test]

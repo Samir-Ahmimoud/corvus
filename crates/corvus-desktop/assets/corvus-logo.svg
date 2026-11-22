@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="corvus-bg" x1="6" y1="4" x2="58" y2="60" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#131929"/>
+      <stop offset="100%" stop-color="#090c14"/>
+    </linearGradient>
+    <linearGradient id="corvus-wing" x1="12" y1="14" x2="52" y2="50" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#60a5fa"/>
+      <stop offset="52%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#818cf8"/>
+    </linearGradient>
+    <linearGradient id="corvus-sheen" x1="18" y1="16" x2="40" y2="44" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#e0f2fe" stop-opacity="0.9"/>
+      <stop offset="100%" stop-color="#38bdf8" stop-opacity="0.18"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="15" fill="url(#corvus-bg)" stroke="#60a5fa" stroke-opacity="0.3" stroke-width="1.5"/>
+  <!-- Outer stylized geometric raven silhouette facing right -->
+  <path d="M12 45 L18 22 L30 13 L42 15 L53 20 L44 25 L41 33 L29 44 L17 51 L22 41 L12 45 Z" fill="url(#corvus-wing)"/>
+  <!-- Wing facet / folded plumage highlight -->
+  <path d="M18 22 L30 13 L35 23 L26 36 L14 42 L18 22 Z" fill="url(#corvus-sheen)"/>
+  <!-- Crisp beak division & breast notch -->
+  <path d="M42 15 L53 20 L44 25 L40 21 Z" fill="#93c5fd" fill-opacity="0.65"/>
+  <path d="M29 44 L22 41 L26 36 L38 30 L41 33 Z" fill="#090c14" fill-opacity="0.28"/>
+  <!-- Sharp eye -->
+  <circle cx="40.5" cy="19.5" r="2.1" fill="#f8fafc"/>
+  <circle cx="40.5" cy="19.5" r="0.9" fill="#090c14"/>
+</svg>

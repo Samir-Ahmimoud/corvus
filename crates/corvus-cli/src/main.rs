@@ -148,8 +148,12 @@ enum Commands {
         command: RemoteCommand,
     },
 
-    /// Lanza la interfaz gráfica `corvus-desktop` (Senior Web/PWA Studio o modo nativo, local o servidor remoto).
+    /// Lanza la interfaz gráfica `corvus-desktop` (Workbench tipo VS Code / PWA o modo nativo).
     Desktop {
+        /// Ruta de carpeta o archivo inicial a abrir (ej. `corvus desktop .` o `corvus desktop src/main.rs`).
+        #[arg(value_name = "PATH")]
+        path: Option<PathBuf>,
+
         /// Modelo LLM por defecto al crear sesiones nuevas desde la app de escritorio.
         #[arg(long, default_value = DEFAULT_MODEL, value_name = "MODEL")]
         model: String,
@@ -166,7 +170,11 @@ enum Commands {
         #[arg(long)]
         no_open: bool,
 
-        /// Lanza la ventana nativa ligera `egui` en lugar del Studio Web Senior.
+        /// Instala el lanzador `.desktop` e icono SVG de Corvus ADE en Linux.
+        #[arg(long)]
+        install_desktop: bool,
+
+        /// Lanza la ventana nativa ligera `egui` en lugar del Workbench Web/PWA.
         #[arg(long)]
         native: bool,
     },
@@ -746,12 +754,23 @@ async fn run_cli(cli: Cli) -> Result<()> {
         Commands::Connector { command } => handle_connector_command(command, &client).await,
         Commands::Remote { command } => handle_remote_command(command, &client).await,
         Commands::Desktop {
+            path,
             model,
             bind,
             token,
             no_open,
+            install_desktop,
             native,
-        } => handle_desktop_command(&socket_path, model, bind, token, no_open, native),
+        } => handle_desktop_command(
+            &socket_path,
+            path,
+            model,
+            bind,
+            token,
+            no_open,
+            install_desktop,
+            native,
+        ),
         Commands::Tui { model } => tui::run_tui(client, model).await,
     }
 }
@@ -1849,12 +1868,15 @@ async fn handle_remote_command(command: RemoteCommand, client: &IpcClient) -> Re
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn handle_desktop_command(
     socket_path: &Path,
+    path: Option<PathBuf>,
     model: String,
     bind: String,
     token: Option<String>,
     no_open: bool,
+    install_desktop: bool,
     native: bool,
 ) -> Result<()> {
     let bin = resolve_corvus_desktop_binary();
@@ -1871,8 +1893,14 @@ fn handle_desktop_command(
     if no_open {
         cmd.arg("--no-open");
     }
+    if install_desktop {
+        cmd.arg("--install-desktop");
+    }
     if native {
         cmd.arg("--native");
+    }
+    if let Some(target_path) = path {
+        cmd.arg(target_path);
     }
     let status = cmd.status().with_context(|| {
         format!(
@@ -3520,10 +3548,12 @@ mod tests {
         assert!(matches!(
             desktop_default.command,
             Commands::Desktop {
+                path: None,
                 model,
                 bind,
                 token: None,
                 no_open: false,
+                install_desktop: false,
                 native: false
             } if model == DEFAULT_MODEL && bind == "127.0.0.1:7878"
         ));
@@ -3531,6 +3561,7 @@ mod tests {
         let desktop_custom = Cli::try_parse_from([
             "corvus",
             "desktop",
+            "/tmp/repo",
             "--model",
             "qwen2.5-coder:14b",
             "--bind",
@@ -3538,17 +3569,20 @@ mod tests {
             "--token",
             "win-key",
             "--no-open",
+            "--install-desktop",
         ])
         .unwrap();
         assert!(matches!(
             desktop_custom.command,
             Commands::Desktop {
+                path: Some(p),
                 model,
                 bind,
                 token: Some(tok),
                 no_open: true,
+                install_desktop: true,
                 native: false
-            } if model == "qwen2.5-coder:14b" && bind == "0.0.0.0:7878" && tok == "win-key"
+            } if p == Path::new("/tmp/repo") && model == "qwen2.5-coder:14b" && bind == "0.0.0.0:7878" && tok == "win-key"
         ));
     }
 
