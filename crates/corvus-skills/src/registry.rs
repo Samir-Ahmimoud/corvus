@@ -36,14 +36,24 @@ pub struct LocalSkillRegistry {
 }
 
 impl LocalSkillRegistry {
-    /// Abre o inicializa el registro de skills en `db_path` y su directorio aislado `skills_dir`.
+    /// Abre o inicializa el registro de skills en `db_path` y su directorio aislado `skills_dir` (`0o700`/`0o600`).
     pub fn open(db_path: &Path, skills_dir: &Path) -> Result<Self> {
         if let Some(parent) = db_path.parent()
             && !parent.as_os_str().is_empty()
         {
             std::fs::create_dir_all(parent)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))?;
+            }
         }
         std::fs::create_dir_all(skills_dir)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(skills_dir, std::fs::Permissions::from_mode(0o700))?;
+        }
 
         let conn = Connection::open(db_path).map_err(|e| {
             CorvusError::Storage(format!(
@@ -51,6 +61,12 @@ impl LocalSkillRegistry {
                 db_path.display()
             ))
         })?;
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(db_path, std::fs::Permissions::from_mode(0o600))?;
+        }
 
         Self::from_connection(conn, skills_dir.to_path_buf())
     }

@@ -205,6 +205,12 @@ impl ActiveRecording {
             );
         }
 
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&self.wav_path, fs::Permissions::from_mode(0o600));
+        }
+
         Ok(self.wav_path)
     }
 }
@@ -665,6 +671,12 @@ pub fn synthesize_with_piper(text: &str, settings: &VoiceSettings, out_wav: &Pat
             output.status.code(),
             stderr.trim()
         );
+    }
+
+    #[cfg(unix)]
+    if out_wav.is_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(out_wav, fs::Permissions::from_mode(0o600));
     }
 
     Ok(())

@@ -174,6 +174,10 @@ enum Commands {
         #[arg(long)]
         install_desktop: bool,
 
+        /// Lanza la interfaz en el navegador web/PWA del sistema en lugar de la ventana nativa de escritorio.
+        #[arg(long)]
+        web: bool,
+
         /// Lanza la ventana nativa ligera `egui` en lugar del Workbench Web/PWA.
         #[arg(long)]
         native: bool,
@@ -760,6 +764,7 @@ async fn run_cli(cli: Cli) -> Result<()> {
             token,
             no_open,
             install_desktop,
+            web,
             native,
         } => handle_desktop_command(
             &socket_path,
@@ -769,6 +774,7 @@ async fn run_cli(cli: Cli) -> Result<()> {
             token,
             no_open,
             install_desktop,
+            web,
             native,
         ),
         Commands::Tui { model } => tui::run_tui(client, model).await,
@@ -1877,6 +1883,7 @@ fn handle_desktop_command(
     token: Option<String>,
     no_open: bool,
     install_desktop: bool,
+    web: bool,
     native: bool,
 ) -> Result<()> {
     let bin = resolve_corvus_desktop_binary();
@@ -1895,6 +1902,9 @@ fn handle_desktop_command(
     }
     if install_desktop {
         cmd.arg("--install-desktop");
+    }
+    if web {
+        cmd.arg("--web");
     }
     if native {
         cmd.arg("--native");
@@ -3554,6 +3564,7 @@ mod tests {
                 token: None,
                 no_open: false,
                 install_desktop: false,
+                web: false,
                 native: false
             } if model == DEFAULT_MODEL && bind == "127.0.0.1:7878"
         ));
@@ -3570,6 +3581,7 @@ mod tests {
             "win-key",
             "--no-open",
             "--install-desktop",
+            "--web",
         ])
         .unwrap();
         assert!(matches!(
@@ -3581,6 +3593,7 @@ mod tests {
                 token: Some(tok),
                 no_open: true,
                 install_desktop: true,
+                web: true,
                 native: false
             } if p == Path::new("/tmp/repo") && model == "qwen2.5-coder:14b" && bind == "0.0.0.0:7878" && tok == "win-key"
         ));

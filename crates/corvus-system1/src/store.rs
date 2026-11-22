@@ -43,12 +43,17 @@ pub struct SystemOneStore {
 }
 
 impl SystemOneStore {
-    /// Abre o crea la base de datos SQLite en `db_path`, creando los directorios padres si faltan.
+    /// Abre o crea la base de datos SQLite en `db_path`, aplicando permisos privados (`0o700`/`0o600`).
     pub fn open(db_path: &Path) -> Result<Self> {
         if let Some(parent) = db_path.parent()
             && !parent.as_os_str().is_empty()
         {
             std::fs::create_dir_all(parent)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))?;
+            }
         }
 
         let conn = Connection::open(db_path).map_err(|e| {
@@ -57,6 +62,12 @@ impl SystemOneStore {
                 db_path.display()
             ))
         })?;
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(db_path, std::fs::Permissions::from_mode(0o600))?;
+        }
 
         Self::from_connection(conn)
     }

@@ -89,6 +89,11 @@ pub fn save_settings_to(path: &Path, settings: &DesktopSettings) -> Result<()> {
                 parent.display()
             )
         })?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
+        }
     }
 
     let serialized = toml::to_string_pretty(settings)
@@ -99,7 +104,15 @@ pub fn save_settings_to(path: &Path, settings: &DesktopSettings) -> Result<()> {
             "No se pudo escribir el archivo de configuración {}",
             path.display()
         )
-    })
+    })?;
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+    }
+
+    Ok(())
 }
 
 /// Entrada del árbol de archivos del workspace renderizado en la barra lateral.

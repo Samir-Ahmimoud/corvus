@@ -7,13 +7,13 @@
 
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, bail};
 use corvus_core::{
     CapabilityProfile, GraphStats, IpcPayload, IpcRequest, MemoryNodeSummary, NetworkPolicy,
     SessionId,
@@ -24,13 +24,16 @@ use tokio::net::{TcpListener, TcpStream};
 
 use crate::daemon::{DaemonBootStatus, ensure_corvusd_running, stop_corvusd};
 use crate::ipc::send_ipc_request;
+use crate::theme::{MonoFontPreset, UiFontPreset};
 use crate::voice::{
-    ActiveRecording, VoiceDiagnostics, VoiceSettings, probe_voice_environment,
+    ActiveRecording, VoiceDiagnostics, VoiceSettings, WhisperBackend, probe_voice_environment,
     synthesize_with_piper, transcribe_wav,
 };
+use crate::web_security::{MAX_WEB_FILE_BYTES, TempFileGuard};
 use crate::workspace::{
     DesktopSettings, EditorLanguage, FileTreeEntry, NewWorkspaceSpec, create_workspace,
-    default_desktop_config_path, load_settings_from, save_settings_to, scan_directory_tree,
+    default_desktop_config_path, load_settings_from, pick_file_native, pick_folder_native,
+    save_settings_to, scan_directory_tree,
 };
 
 static WEB_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -109,7 +112,7 @@ struct ChatPromptRequest {
     prompt: String,
 }
 
-/// Configuración de lanzamiento del servidor Studio Web/Remoto.
+/// Configuración de lanzamiento del servidor Studio Web/Remoto y App Nativa.
 #[derive(Debug, Clone)]
 pub struct StudioServerConfig {
     pub bind_addr: SocketAddr,
@@ -118,6 +121,7 @@ pub struct StudioServerConfig {
     pub auto_start_daemon: bool,
     pub auth_token: Option<String>,
     pub open_browser: bool,
+    pub web_only: bool,
     pub initial_workspace: Option<PathBuf>,
 }
 
@@ -125,12 +129,21 @@ struct StudioContext {
     socket_path: PathBuf,
     config_path: PathBuf,
     auto_start_daemon: bool,
-    auth_token: Option<String>,
+    is_loopback: bool,
+    bound_port: u16,
+    auth_token: String,
     workspace_root: Mutex<PathBuf>,
     initial_file: Mutex<Option<PathBuf>>,
     settings: Mutex<DesktopSettings>,
     active_recording: Mutex<Option<ActiveRecording>>,
     jobs: Mutex<HashMap<String, PromptJobState>>,
+}
+
+#[derive(Debug, Serialize)]
+struct StudioSecuritySummary {
+    token_active: bool,
+    is_loopback: bool,
+    workspace_confined: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -158,6 +171,7 @@ struct StudioStateSnapshot {
     system1: Option<corvus_core::SystemOneMetrics>,
     remote: Option<corvus_core::RemoteStatus>,
     voice_diag: VoiceDiagnostics,
+    security: StudioSecuritySummary,
 }
 
 #[derive(Debug, Deserialize)]
@@ -205,10 +219,27 @@ fn expand_first_level_dirs(root: &Path) -> HashSet<PathBuf> {
     set
 }
 
-/// Inicia el servidor HTTP/REST de Corvus Studio y devuelve la dirección local real y el `JoinHandle`.
+/// Inicia el servidor HTTP/REST de Corvus Studio y devuelve la dirección real, el token activo y el `JoinHandle`.
 pub async fn spawn_studio_server(
     cfg: StudioServerConfig,
-) -> Result<(SocketAddr, tokio::task::JoinHandle<()>)> {
+) -> Result<(SocketAddr, String, tokio::task::JoinHandle<()>)> {
+    let is_loopback = cfg.bind_addr.ip().is_loopback();
+    let provided_token = cfg
+        .auth_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(ToOwned::to_owned);
+
+    if !is_loopback && provided_token.is_none() {
+        bail!(
+            "Seguridad Zero-Trust: exponer Corvus Studio fuera de loopback ('{}') requiere especificar --token <CLAVE>.",
+            cfg.bind_addr
+        );
+    }
+
+    let effective_token = provided_token.unwrap_or_else(generate_ephemeral_token);
+
     let listener = TcpListener::bind(cfg.bind_addr)
         .await
         .with_context(|| format!("No se pudo enlazar Studio Web en {}", cfg.bind_addr))?;
@@ -221,7 +252,7 @@ pub async fn spawn_studio_server(
     }
 
     let mut initial_file = None;
-    let workspace_root = if let Some(target) = cfg.initial_workspace.as_ref() {
+    let raw_root = if let Some(target) = cfg.initial_workspace.as_ref() {
         let resolved = std::fs::canonicalize(target).unwrap_or_else(|_| target.clone());
         if resolved.is_file() {
             initial_file = Some(resolved.clone());
@@ -248,6 +279,7 @@ pub async fn spawn_studio_server(
             .or_else(|| std::env::current_dir().ok())
             .unwrap_or_else(|| PathBuf::from("."))
     };
+    let workspace_root = std::fs::canonicalize(&raw_root).unwrap_or(raw_root);
 
     if cfg.auto_start_daemon {
         let _ = ensure_corvusd_running(&cfg.socket_path).await;
@@ -257,7 +289,9 @@ pub async fn spawn_studio_server(
         socket_path: cfg.socket_path,
         config_path,
         auto_start_daemon: cfg.auto_start_daemon,
-        auth_token: cfg.auth_token.filter(|t| !t.trim().is_empty()),
+        is_loopback,
+        bound_port: local_addr.port(),
+        auth_token: effective_token.clone(),
         workspace_root: Mutex::new(workspace_root),
         initial_file: Mutex::new(initial_file),
         settings: Mutex::new(settings),
@@ -277,35 +311,89 @@ pub async fn spawn_studio_server(
         }
     });
 
-    Ok((local_addr, handle))
+    Ok((local_addr, effective_token, handle))
 }
 
-/// Ejecuta el servidor Studio en primer plano (abriendo navegador si corresponde).
+/// Lanza Corvus como **aplicación de escritorio nativa ejecutable** (GTK3 + WebKit2GTK)
+/// o como servidor Web/Remoto cuando se indica `--web`, `--no-open` o `--bind` externo.
+pub fn run_studio_desktop_app(mut cfg: StudioServerConfig) -> Result<()> {
+    let use_native_app_window = !cfg.web_only
+        && cfg.open_browser
+        && cfg.bind_addr.ip().is_loopback()
+        && crate::webview_gtk::is_native_webview_available();
+
+    if use_native_app_window {
+        // Permitir múltiples ventanas simultáneas sobre distintos proyectos (igual que VS Code)
+        // salvo que el usuario eligiera un puerto manual distinto del 7878 por defecto.
+        if cfg.bind_addr.port() == 7878 {
+            cfg.bind_addr.set_port(0);
+        }
+
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()?;
+
+        let (tx, rx) = std::sync::mpsc::channel::<Result<(SocketAddr, String)>>();
+        let cfg_clone = cfg.clone();
+        std::thread::spawn(move || {
+            rt.block_on(async move {
+                match spawn_studio_server(cfg_clone).await {
+                    Ok((addr, token, handle)) => {
+                        let _ = tx.send(Ok((addr, token)));
+                        let _ = handle.await;
+                    }
+                    Err(err) => {
+                        let _ = tx.send(Err(err));
+                    }
+                }
+            });
+        });
+
+        let (addr, token) = rx
+            .recv()
+            .context("El servidor interno Studio finalizó inesperadamente")??;
+        let url = format!("http://127.0.0.1:{}/?token={token}", addr.port());
+
+        return crate::webview_gtk::run_native_webview_window(
+            crate::webview_gtk::NativeWindowConfig {
+                title: "Corvus ADE — Entorno de Desarrollo Agéntico".to_string(),
+                url,
+                width: 1440,
+                height: 900,
+                icon_svg: STUDIO_ICON_SVG,
+            },
+        );
+    }
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+    rt.block_on(run_studio_blocking(cfg))
+}
+
+/// Ejecuta el servidor Studio en primer plano para modo `--web` o servidor remoto.
 pub async fn run_studio_blocking(cfg: StudioServerConfig) -> Result<()> {
     let open_browser = cfg.open_browser;
-    let token_for_url = cfg.auth_token.clone();
-    let (addr, handle) = spawn_studio_server(cfg).await?;
+    let is_loopback = cfg.bind_addr.ip().is_loopback();
+    let (addr, token, handle) = spawn_studio_server(cfg).await?;
 
     let display_host = if addr.ip().is_unspecified() {
         "127.0.0.1".to_string()
     } else {
         addr.ip().to_string()
     };
-    let url = match token_for_url.as_deref() {
-        Some(tok) if !tok.is_empty() => {
-            format!("http://{display_host}:{}/?token={tok}", addr.port())
-        }
-        _ => format!("http://{display_host}:{}/", addr.port()),
-    };
+    let url = format!("http://{display_host}:{}/?token={token}", addr.port());
 
     println!("================================================================");
-    println!(" Corvus ADE — Senior Web & Remote Studio activo");
-    println!(" URL Local:   {url}");
-    if addr.ip().is_unspecified() {
+    println!(" Corvus ADE — Studio Web & Remoto Zero-Trust activo");
+    if is_loopback {
+        println!(" URL Local:   {url}");
+    } else {
         println!(
-            " Acceso desde Windows / Red: http://<IP-DE-ESTE-SERVIDOR>:{}/",
+            " Acceso Remoto (Windows/VPN): http://<IP-SERVIDOR>:{}/",
             addr.port()
         );
+        println!(" Autenticación: cabecera X-Corvus-Token o ?token=<CLAVE>");
     }
     println!("================================================================");
 
@@ -572,12 +660,22 @@ async fn write_http_response(
         200 => "OK",
         400 => "Bad Request",
         401 => "Unauthorized",
+        403 => "Forbidden",
         404 => "Not Found",
         500 => "Internal Server Error",
         _ => "OK",
     };
     let header = format!(
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status} {reason}\r\n\
+         Content-Type: {content_type}\r\n\
+         Content-Length: {}\r\n\
+         Cache-Control: no-store\r\n\
+         X-Content-Type-Options: nosniff\r\n\
+         X-Frame-Options: DENY\r\n\
+         Referrer-Policy: no-referrer\r\n\
+         Cross-Origin-Resource-Policy: same-origin\r\n\
+         Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'\r\n\
+         Connection: close\r\n\r\n",
         body.len()
     );
     stream.write_all(header.as_bytes()).await?;
@@ -586,17 +684,88 @@ async fn write_http_response(
     Ok(())
 }
 
-fn is_authorized(req: &ParsedHttpRequest, expected: Option<&str>) -> bool {
-    let Some(expected_tok) = expected else {
-        return true;
+/// Genera un token efímero CSPRNG de 256 bits (64 caracteres hexadecimales).
+#[must_use]
+pub fn generate_ephemeral_token() -> String {
+    format!(
+        "{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    )
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+fn is_loopback_host_header(raw_host: &str) -> bool {
+    let host_only = if raw_host.starts_with('[') {
+        raw_host
+            .split(']')
+            .next()
+            .map(|h| h.trim_start_matches('['))
+            .unwrap_or("")
+    } else {
+        raw_host.split(':').next().unwrap_or("")
     };
+    matches!(
+        host_only.trim().to_ascii_lowercase().as_str(),
+        "127.0.0.1" | "localhost" | "::1"
+    )
+}
+
+fn extract_origin_authority(origin: &str) -> Option<&str> {
+    let rest = origin
+        .strip_prefix("http://")
+        .or_else(|| origin.strip_prefix("https://"))?;
+    Some(rest.split('/').next().unwrap_or(rest).trim())
+}
+
+fn validate_origin_and_host(
+    req: &ParsedHttpRequest,
+    ctx: &StudioContext,
+) -> Result<(), &'static str> {
+    let host_hdr = req.headers.get("host").map(String::as_str);
+    if ctx.is_loopback
+        && let Some(host) = host_hdr
+        && !is_loopback_host_header(host)
+    {
+        return Err("Cabecera Host rechazada por protección anti-DNS-Rebinding");
+    }
+
+    if req.path.starts_with("/api/")
+        && let Some(origin) = req.headers.get("origin")
+    {
+        let origin_auth = extract_origin_authority(origin).ok_or("Cabecera Origin inválida")?;
+        if ctx.is_loopback && !is_loopback_host_header(origin_auth) {
+            return Err("Origen cross-origin bloqueado en modo local");
+        }
+        if let Some(host) = host_hdr
+            && !origin_auth.eq_ignore_ascii_case(host)
+            && !origin_auth.eq_ignore_ascii_case(&format!("{host}:{}", ctx.bound_port))
+        {
+            return Err("Origen cross-origin bloqueado por política CSRF");
+        }
+    }
+
+    Ok(())
+}
+
+fn is_authorized(req: &ParsedHttpRequest, expected: &str) -> bool {
     if let Some(hdr) = req.headers.get("x-corvus-token")
-        && hdr == expected_tok
+        && constant_time_eq(hdr.as_bytes(), expected.as_bytes())
     {
         return true;
     }
     if let Some(qtok) = req.query.get("token")
-        && qtok == expected_tok
+        && constant_time_eq(qtok.as_bytes(), expected.as_bytes())
     {
         return true;
     }
@@ -607,6 +776,16 @@ async fn handle_connection(mut stream: TcpStream, ctx: Arc<StudioContext>) -> Re
     let Some(req) = read_http_request(&mut stream).await? else {
         return Ok(());
     };
+
+    if let Err(reason) = validate_origin_and_host(&req, &ctx) {
+        return write_http_response(
+            &mut stream,
+            403,
+            "text/plain; charset=utf-8",
+            reason.as_bytes(),
+        )
+        .await;
+    }
 
     match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/") => {
@@ -648,7 +827,7 @@ async fn handle_connection(mut stream: TcpStream, ctx: Arc<StudioContext>) -> Re
         _ => {}
     }
 
-    if !is_authorized(&req, ctx.auth_token.as_deref()) {
+    if !is_authorized(&req, &ctx.auth_token) {
         return write_http_response(
             &mut stream,
             401,
@@ -667,10 +846,11 @@ async fn handle_connection(mut stream: TcpStream, ctx: Arc<StudioContext>) -> Re
             ("POST", "/api/daemon/ensure") => handle_api_daemon_ensure(&ctx).await,
             ("POST", "/api/daemon/stop") => handle_api_daemon_stop(&ctx).await,
             ("POST", "/api/desktop/install") => handle_api_desktop_install(),
+            ("POST", "/api/dialog/open") => handle_api_dialog_open(&ctx, &req).await,
             ("POST", "/api/settings") => handle_api_save_settings(&ctx, &req),
             ("GET", "/api/fs/tree") => handle_api_fs_tree(&ctx, &req),
-            ("GET", "/api/fs/read") => handle_api_fs_read(&req),
-            ("POST", "/api/fs/write") => handle_api_fs_write(&req),
+            ("GET", "/api/fs/read") => handle_api_fs_read(&ctx, &req),
+            ("POST", "/api/fs/write") => handle_api_fs_write(&ctx, &req),
             ("POST", "/api/workspace/create") => handle_api_workspace_create(&ctx, &req).await,
             ("POST", "/api/voice/probe") => handle_api_voice_probe(&ctx),
             ("POST", "/api/voice/record/start") => handle_api_voice_record_start(&ctx),
@@ -861,6 +1041,11 @@ async fn handle_api_state(
         system1,
         remote,
         voice_diag,
+        security: StudioSecuritySummary {
+            token_active: true,
+            is_loopback: ctx.is_loopback,
+            workspace_confined: true,
+        },
     };
 
     Ok((
@@ -1131,11 +1316,101 @@ fn handle_api_desktop_install() -> Result<(u16, &'static str, Vec<u8>)> {
     ))
 }
 
+async fn handle_api_dialog_open(
+    ctx: &StudioContext,
+    req: &ParsedHttpRequest,
+) -> Result<(u16, &'static str, Vec<u8>)> {
+    if !ctx.is_loopback {
+        return Ok((
+            403,
+            "application/json; charset=utf-8",
+            r#"{"error":"El diálogo nativo del sistema solo está disponible en sesiones locales"}"#
+                .as_bytes()
+                .to_vec(),
+        ));
+    }
+
+    #[derive(Deserialize)]
+    struct DialogReq {
+        kind: String,
+    }
+    let parsed: DialogReq = serde_json::from_slice(&req.body)?;
+    let initial_dir = ctx
+        .workspace_root
+        .lock()
+        .expect("lock workspace_root")
+        .clone();
+    let is_folder = parsed.kind == "folder";
+
+    let picked = tokio::task::spawn_blocking(move || {
+        if is_folder {
+            pick_folder_native(Some(&initial_dir))
+        } else {
+            pick_file_native(Some(&initial_dir))
+        }
+    })
+    .await??;
+
+    if let Some(chosen) = &picked {
+        if is_folder && chosen.is_dir() {
+            let canon = std::fs::canonicalize(chosen).unwrap_or_else(|_| chosen.clone());
+            if is_allowed_workspace_dir(&canon) {
+                *ctx.workspace_root.lock().expect("lock ws") = canon;
+            }
+        } else if !is_folder
+            && chosen.is_file()
+            && let Some(parent) = chosen.parent().filter(|p| p.is_dir())
+        {
+            let ws_root = ctx.workspace_root.lock().expect("lock ws").clone();
+            let canon_chosen = std::fs::canonicalize(chosen).unwrap_or_else(|_| chosen.clone());
+            let canon_ws = std::fs::canonicalize(&ws_root).unwrap_or(ws_root);
+            if !canon_chosen.starts_with(&canon_ws) {
+                let canon_parent =
+                    std::fs::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf());
+                if is_allowed_workspace_dir(&canon_parent) {
+                    *ctx.workspace_root.lock().expect("lock ws") = canon_parent;
+                }
+            }
+        }
+    }
+
+    Ok((
+        200,
+        "application/json; charset=utf-8",
+        serde_json::to_vec(&serde_json::json!({
+            "path": picked.map(|p| p.display().to_string())
+        }))?,
+    ))
+}
+
 fn handle_api_save_settings(
     ctx: &StudioContext,
     req: &ParsedHttpRequest,
 ) -> Result<(u16, &'static str, Vec<u8>)> {
-    let updated: DesktopSettings = serde_json::from_slice(&req.body)?;
+    let mut updated: DesktopSettings = serde_json::from_slice(&req.body)?;
+    if !ctx.is_loopback {
+        // SEC-05: Un cliente remoto no puede sobreescribir binarios ni comandos ejecutables del host Linux.
+        let current = ctx.settings.lock().expect("lock settings").clone();
+        updated.auto_start_daemon = current.auto_start_daemon;
+        updated.appearance.custom_ui_font_path = current.appearance.custom_ui_font_path;
+        updated.appearance.custom_mono_font_path = current.appearance.custom_mono_font_path;
+        if updated.appearance.ui_font == UiFontPreset::Custom {
+            updated.appearance.ui_font = current.appearance.ui_font;
+        }
+        if updated.appearance.mono_font == MonoFontPreset::Custom {
+            updated.appearance.mono_font = current.appearance.mono_font;
+        }
+        updated.voice.whisper_bin = current.voice.whisper_bin;
+        updated.voice.piper_bin = current.voice.piper_bin;
+        updated.voice.recorder_bin = current.voice.recorder_bin;
+        updated.voice.player_bin = current.voice.player_bin;
+        updated.voice.whisper_custom_cmd = current.voice.whisper_custom_cmd;
+        updated.voice.whisper_model = current.voice.whisper_model;
+        updated.voice.piper_model = current.voice.piper_model;
+        if updated.voice.whisper_backend == WhisperBackend::CustomCommand {
+            updated.voice.whisper_backend = current.voice.whisper_backend;
+        }
+    }
     save_settings_to(&ctx.config_path, &updated)?;
     *ctx.settings.lock().expect("lock settings") = updated;
     Ok((
@@ -1145,15 +1420,184 @@ fn handle_api_save_settings(
     ))
 }
 
+fn is_forbidden_relative_path(rel: &Path) -> bool {
+    for comp in rel.components() {
+        let Component::Normal(os_str) = comp else {
+            return true;
+        };
+        let s = os_str.to_string_lossy();
+        if matches!(
+            s.as_ref(),
+            ".git" | ".ssh" | ".gnupg" | ".aws" | ".netrc" | "id_rsa" | "id_ed25519"
+        ) {
+            return true;
+        }
+    }
+    if let Some(name) = rel.file_name().and_then(|n| n.to_str())
+        && (matches!(
+            name,
+            "corvusd.db" | "graph.db" | "system1.db" | "skills.db" | "remote.db"
+        ) || name.ends_with(".db-wal")
+            || name.ends_with(".db-shm"))
+    {
+        return true;
+    }
+    false
+}
+
+fn is_allowed_workspace_dir(canon_dir: &Path) -> bool {
+    let s = canon_dir.to_string_lossy();
+    let blocked_prefixes = ["/etc", "/proc", "/sys", "/dev", "/boot"];
+    if blocked_prefixes
+        .iter()
+        .any(|p| s.as_ref() == *p || s.starts_with(&format!("{p}/")))
+    {
+        return false;
+    }
+    for comp in canon_dir.components() {
+        if let Component::Normal(os_str) = comp {
+            let part = os_str.to_string_lossy();
+            if matches!(part.as_ref(), ".git" | ".ssh" | ".gnupg" | ".aws") {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn resolve_safe_workspace_path(
+    workspace_root: &Path,
+    raw_path: &str,
+    must_exist: bool,
+) -> Result<PathBuf> {
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        bail!("Ruta de archivo inválida o vacía");
+    }
+
+    let canon_root = std::fs::canonicalize(workspace_root).with_context(|| {
+        format!(
+            "La raíz del workspace no existe: {}",
+            workspace_root.display()
+        )
+    })?;
+
+    let candidate_raw = Path::new(trimmed);
+    let candidate = if candidate_raw.is_absolute() {
+        candidate_raw.to_path_buf()
+    } else {
+        canon_root.join(candidate_raw)
+    };
+
+    if must_exist {
+        let canon_target = std::fs::canonicalize(&candidate)
+            .with_context(|| format!("No se pudo acceder a '{}'", candidate.display()))?;
+        let rel = canon_target.strip_prefix(&canon_root).map_err(|_| {
+            anyhow!(
+                "Acceso denegado (Zero-Trust): '{}' está fuera del workspace activo",
+                candidate.display()
+            )
+        })?;
+        if is_forbidden_relative_path(rel) {
+            bail!(
+                "Acceso denegado a ruta sensible o protegida '{}'",
+                rel.display()
+            );
+        }
+        return Ok(canon_target);
+    }
+
+    // Para escritura de archivos nuevos/existentes: verificar que el archivo final (y si es symlink) no escape de `canon_root`.
+    if candidate
+        .components()
+        .any(|c| matches!(c, Component::ParentDir))
+    {
+        bail!("Seguridad: no se permiten segmentos '..' en rutas de escritura");
+    }
+    if candidate.exists() || candidate.symlink_metadata().is_ok() {
+        let canon_target = std::fs::canonicalize(&candidate).with_context(|| {
+            format!(
+                "No se pudo verificar el destino de escritura '{}'",
+                candidate.display()
+            )
+        })?;
+        let rel = canon_target.strip_prefix(&canon_root).map_err(|_| {
+            anyhow!(
+                "Acceso denegado: '{}' está fuera del workspace activo",
+                candidate.display()
+            )
+        })?;
+        if is_forbidden_relative_path(rel) {
+            bail!("Escritura denegada en ruta protegida '{}'", rel.display());
+        }
+        return Ok(canon_target);
+    }
+
+    let mut cur = candidate.as_path();
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+    while !cur.exists() {
+        let Some(name) = cur.file_name() else {
+            bail!(
+                "No se encontró directorio ancestro válido para '{}'",
+                candidate.display()
+            );
+        };
+        tail.push(name.to_os_string());
+        cur = cur
+            .parent()
+            .ok_or_else(|| anyhow!("Ruta sin directorio padre válido"))?;
+    }
+
+    let canon_ancestor = std::fs::canonicalize(cur)?;
+    if !canon_ancestor.starts_with(&canon_root) {
+        bail!(
+            "Acceso denegado: '{}' queda fuera del workspace activo",
+            candidate.display()
+        );
+    }
+    let mut final_path = canon_ancestor;
+    for part in tail.into_iter().rev() {
+        final_path.push(part);
+    }
+    let rel = final_path.strip_prefix(&canon_root).map_err(|_| {
+        anyhow!(
+            "Acceso denegado: '{}' queda fuera del workspace activo",
+            final_path.display()
+        )
+    })?;
+    if is_forbidden_relative_path(rel) {
+        bail!("Escritura denegada en ruta protegida '{}'", rel.display());
+    }
+    Ok(final_path)
+}
+
 fn handle_api_fs_tree(
     ctx: &StudioContext,
     req: &ParsedHttpRequest,
 ) -> Result<(u16, &'static str, Vec<u8>)> {
-    let path = req
-        .query
-        .get("path")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| ctx.workspace_root.lock().expect("lock ws").clone());
+    let raw = req.query.get("path").map(PathBuf::from);
+    let path = match raw {
+        Some(p) => {
+            if !ctx.is_loopback {
+                let current_root = ctx.workspace_root.lock().expect("lock ws").clone();
+                let canon_root = std::fs::canonicalize(&current_root).unwrap_or(current_root);
+                let canon_req = std::fs::canonicalize(&p)
+                    .with_context(|| format!("El directorio '{}' no existe", p.display()))?;
+                if !canon_req.starts_with(&canon_root) {
+                    bail!("Acceso remoto restringido al workspace activo");
+                }
+                canon_req
+            } else {
+                let canon_req = std::fs::canonicalize(&p)
+                    .with_context(|| format!("El directorio '{}' no existe", p.display()))?;
+                if !is_allowed_workspace_dir(&canon_req) {
+                    bail!("Directorio restringido por política de seguridad");
+                }
+                canon_req
+            }
+        }
+        None => ctx.workspace_root.lock().expect("lock ws").clone(),
+    };
     if !path.is_dir() {
         return Err(anyhow!("El directorio '{}' no existe", path.display()));
     }
@@ -1167,20 +1611,34 @@ fn handle_api_fs_tree(
     Ok((200, "application/json; charset=utf-8", body))
 }
 
-fn handle_api_fs_read(req: &ParsedHttpRequest) -> Result<(u16, &'static str, Vec<u8>)> {
+fn handle_api_fs_read(
+    ctx: &StudioContext,
+    req: &ParsedHttpRequest,
+) -> Result<(u16, &'static str, Vec<u8>)> {
     let raw_path = req
         .query
         .get("path")
         .ok_or_else(|| anyhow!("Parámetro 'path' requerido"))?;
-    let path = Path::new(raw_path);
-    let content = std::fs::read_to_string(path)
+    let ws_root = ctx.workspace_root.lock().expect("lock ws").clone();
+    let path = resolve_safe_workspace_path(&ws_root, raw_path, true)?;
+    let meta = std::fs::metadata(&path)?;
+    if !meta.is_file() {
+        bail!("La ruta '{}' no es un archivo regular", path.display());
+    }
+    if meta.len() > MAX_WEB_FILE_BYTES {
+        bail!(
+            "El archivo supera el límite de {} bytes",
+            MAX_WEB_FILE_BYTES
+        );
+    }
+    let content = std::fs::read_to_string(&path)
         .with_context(|| format!("No se pudo leer '{}'", path.display()))?;
     let name = path
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("archivo")
         .to_string();
-    let language = EditorLanguage::from_path(path).label().to_string();
+    let language = EditorLanguage::from_path(&path).label().to_string();
     let resp = FileReadResponse {
         name,
         path: path.display().to_string(),
@@ -1194,9 +1652,19 @@ fn handle_api_fs_read(req: &ParsedHttpRequest) -> Result<(u16, &'static str, Vec
     ))
 }
 
-fn handle_api_fs_write(req: &ParsedHttpRequest) -> Result<(u16, &'static str, Vec<u8>)> {
+fn handle_api_fs_write(
+    ctx: &StudioContext,
+    req: &ParsedHttpRequest,
+) -> Result<(u16, &'static str, Vec<u8>)> {
     let payload: FileWriteRequest = serde_json::from_slice(&req.body)?;
-    let path = PathBuf::from(payload.path.trim());
+    if payload.content.len() as u64 > MAX_WEB_FILE_BYTES {
+        bail!(
+            "El contenido supera el límite de {} bytes",
+            MAX_WEB_FILE_BYTES
+        );
+    }
+    let ws_root = ctx.workspace_root.lock().expect("lock ws").clone();
+    let path = resolve_safe_workspace_path(&ws_root, &payload.path, false)?;
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {
@@ -1326,10 +1794,14 @@ async fn handle_api_voice_stt(
     let wav_bytes = req.body.clone();
     let text = tokio::task::spawn_blocking(move || -> Result<String> {
         let tmp_wav = next_web_temp_wav("corvus-remote-stt");
+        let _guard = TempFileGuard(tmp_wav.clone());
         std::fs::write(&tmp_wav, &wav_bytes)?;
-        let res = transcribe_wav(&tmp_wav, &voice);
-        let _ = std::fs::remove_file(&tmp_wav);
-        res
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&tmp_wav, std::fs::Permissions::from_mode(0o600));
+        }
+        transcribe_wav(&tmp_wav, &voice)
     })
     .await??;
 
@@ -1348,10 +1820,9 @@ async fn handle_api_voice_tts(
     let voice = ctx.settings.lock().expect("lock settings").voice.clone();
     let wav_bytes = tokio::task::spawn_blocking(move || -> Result<Vec<u8>> {
         let wav_path = next_web_temp_wav("corvus-studio-tts");
+        let _guard = TempFileGuard(wav_path.clone());
         synthesize_with_piper(&parsed.text, &voice, &wav_path)?;
-        let bytes = std::fs::read(&wav_path)?;
-        let _ = std::fs::remove_file(&wav_path);
-        Ok(bytes)
+        Ok(std::fs::read(&wav_path)?)
     })
     .await??;
 
@@ -1421,13 +1892,14 @@ mod tests {
         let demo_file = tmp.path().join("entry.rs");
         std::fs::write(&demo_file, "fn main() {}\n").expect("write entry.rs");
 
-        let (addr, handle) = spawn_studio_server(StudioServerConfig {
+        let (addr, _tok, handle) = spawn_studio_server(StudioServerConfig {
             bind_addr: "127.0.0.1:0".parse().unwrap(),
             socket_path: sock_path,
             default_model: "gemma4:e4b-it-qat".to_string(),
             auto_start_daemon: false,
             auth_token: Some("secret-win-token".to_string()),
             open_browser: false,
+            web_only: true,
             initial_workspace: Some(demo_file.clone()),
         })
         .await
@@ -1590,13 +2062,14 @@ mod tests {
             }
         });
 
-        let (addr, handle) = spawn_studio_server(StudioServerConfig {
+        let (addr, _tok, handle) = spawn_studio_server(StudioServerConfig {
             bind_addr: "127.0.0.1:0".parse().unwrap(),
             socket_path: sock_path,
             default_model: "gemma4:e4b-it-qat".to_string(),
             auto_start_daemon: false,
             auth_token: Some("job-tok".to_string()),
             open_browser: false,
+            web_only: true,
             initial_workspace: None,
         })
         .await
@@ -1639,6 +2112,120 @@ mod tests {
         assert_eq!(done["iterations"], 2);
         assert_eq!(done["total_tokens"], 128);
         assert_eq!(done["session_id"], mock_sid.to_string());
+
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn studio_server_rejects_non_loopback_without_token() {
+        let tmp = TempDir::new().expect("tempdir");
+        let res = spawn_studio_server(StudioServerConfig {
+            bind_addr: "0.0.0.0:0".parse().unwrap(),
+            socket_path: tmp.path().join("no.sock"),
+            default_model: "gemma4:e4b-it-qat".to_string(),
+            auto_start_daemon: false,
+            auth_token: None,
+            open_browser: false,
+            web_only: true,
+            initial_workspace: None,
+        })
+        .await;
+        assert!(res.is_err());
+    }
+
+    #[tokio::test]
+    async fn studio_server_blocks_path_traversal_sensitive_files_and_cross_origin_csrf() {
+        let tmp = TempDir::new().expect("tempdir");
+        let ws = tmp.path().join("ws");
+        std::fs::create_dir_all(ws.join(".git")).expect("mkdir .git");
+        std::fs::write(ws.join(".git/config"), "[core]\n").expect("write git config");
+        std::fs::write(ws.join("inside.rs"), "pub fn ok() {}\n").expect("write inside.rs");
+        std::fs::write(tmp.path().join("outside.txt"), "SECRETO_EXTERNO\n").expect("write outside");
+
+        let (addr, token, handle) = spawn_studio_server(StudioServerConfig {
+            bind_addr: "127.0.0.1:0".parse().unwrap(),
+            socket_path: tmp.path().join("missing.sock"),
+            default_model: "gemma4:e4b-it-qat".to_string(),
+            auto_start_daemon: false,
+            auth_token: None,
+            open_browser: false,
+            web_only: true,
+            initial_workspace: Some(ws.clone()),
+        })
+        .await
+        .expect("spawn studio with ephemeral token");
+        assert_eq!(token.len(), 64);
+
+        // Security headers must be present on SPA response
+        let root_resp = http_raw_call(
+            addr,
+            "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        assert!(root_resp.contains("Content-Security-Policy: default-src 'self'"));
+        assert!(root_resp.contains("X-Frame-Options: DENY"));
+        assert!(root_resp.contains("X-Content-Type-Options: nosniff"));
+
+        // DNS rebinding Host header -> 403 Forbidden
+        let rebind_resp = http_raw_call(
+            addr,
+            "GET / HTTP/1.1\r\nHost: attacker.example:7878\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        assert!(rebind_resp.starts_with("HTTP/1.1 403 Forbidden"));
+
+        // Cross-origin CSRF Origin -> 403 Forbidden
+        let csrf_resp = http_raw_call(
+            addr,
+            &format!(
+                "GET /api/state HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nOrigin: https://evil.example\r\nX-Corvus-Token: {token}\r\nConnection: close\r\n\r\n",
+                addr.port()
+            ),
+        )
+        .await;
+        assert!(csrf_resp.starts_with("HTTP/1.1 403 Forbidden"));
+
+        // Path traversal /etc/passwd & ../outside.txt & .git/config -> blocked (500 error)
+        for forbidden in [
+            "/etc/passwd",
+            &tmp.path().join("outside.txt").display().to_string(),
+            "../outside.txt",
+            ".git/config",
+        ] {
+            let req = format!(
+                "GET /api/fs/read?path={forbidden} HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Corvus-Token: {token}\r\nConnection: close\r\n\r\n"
+            );
+            let resp = http_raw_call(addr, &req).await;
+            assert!(
+                !resp.starts_with("HTTP/1.1 200 OK"),
+                "debe bloquear lectura prohibida de {forbidden}: {resp}"
+            );
+            assert!(!resp.contains("SECRETO_EXTERNO"));
+        }
+
+        // Write outside workspace -> blocked
+        let evil_write = serde_json::json!({
+            "path": tmp.path().join("pwn.txt").display().to_string(),
+            "content": "hacked"
+        })
+        .to_string();
+        let write_req = format!(
+            "POST /api/fs/write HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Corvus-Token: {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            evil_write.len(),
+            evil_write
+        );
+        let write_resp = http_raw_call(addr, &write_req).await;
+        assert!(!write_resp.starts_with("HTTP/1.1 200 OK"));
+        assert!(!tmp.path().join("pwn.txt").exists());
+
+        // Legitimate read inside workspace -> 200 OK
+        let ok_req = format!(
+            "GET /api/fs/read?path={} HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Corvus-Token: {token}\r\nConnection: close\r\n\r\n",
+            ws.join("inside.rs").display()
+        );
+        let ok_resp = http_raw_call(addr, &ok_req).await;
+        assert!(ok_resp.starts_with("HTTP/1.1 200 OK"));
+        assert!(ok_resp.contains("pub fn ok()"));
 
         handle.abort();
     }

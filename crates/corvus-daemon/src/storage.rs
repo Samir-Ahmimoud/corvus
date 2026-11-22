@@ -25,12 +25,17 @@ pub struct EventStore {
 }
 
 impl EventStore {
-    /// Abre o crea la base de datos SQLite en `db_path`, creando los directorios padres si faltan.
+    /// Abre o crea la base de datos SQLite en `db_path`, creando los directorios padres con permisos `0o700` y la BD con `0o600`.
     pub fn open(db_path: &Path) -> Result<Self> {
         if let Some(parent) = db_path.parent()
             && !parent.as_os_str().is_empty()
         {
             std::fs::create_dir_all(parent)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))?;
+            }
         }
 
         let conn = Connection::open(db_path).map_err(|e| {
@@ -39,6 +44,12 @@ impl EventStore {
                 db_path.display()
             ))
         })?;
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(db_path, std::fs::Permissions::from_mode(0o600))?;
+        }
 
         Self::from_connection(conn)
     }
@@ -914,6 +925,19 @@ mod tests {
 
         let store = EventStore::open(&db_path).expect("debe crear directorios y abrir SQLite");
         assert!(db_path.exists());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let file_mode = std::fs::metadata(&db_path).unwrap().permissions().mode() & 0o777;
+            let dir_mode = std::fs::metadata(db_path.parent().unwrap())
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(file_mode, 0o600);
+            assert_eq!(dir_mode, 0o700);
+        }
 
         let mode: String = store
             .with_conn(|conn| {

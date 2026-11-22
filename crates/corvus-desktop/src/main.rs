@@ -7,6 +7,8 @@ mod theme;
 mod views;
 mod voice;
 mod web;
+mod web_security;
+mod webview_gtk;
 mod workspace;
 
 use std::net::SocketAddr;
@@ -20,7 +22,7 @@ use tracing_subscriber::EnvFilter;
 
 use crate::ipc::{DesktopBridge, DesktopCommand, DesktopEvent};
 use crate::state::{DEFAULT_DESKTOP_MODEL, DesktopState};
-use crate::web::{StudioServerConfig, run_studio_blocking};
+use crate::web::{StudioServerConfig, run_studio_desktop_app};
 use crate::workspace::{default_desktop_config_path, load_settings_from};
 
 /// Dirección local por defecto del servidor Studio Web/PWA.
@@ -65,6 +67,10 @@ struct Cli {
     /// Instala el lanzador `.desktop` e icono SVG de Corvus ADE en el escritorio Linux.
     #[arg(long)]
     install_desktop: bool,
+
+    /// Lanza la interfaz en el navegador web/PWA del sistema en lugar de la ventana nativa de escritorio.
+    #[arg(long)]
+    web: bool,
 
     /// Lanza la ventana nativa ligera `eframe/egui` en lugar del Studio Web/PWA Senior.
     #[arg(long)]
@@ -233,18 +239,16 @@ fn main() -> Result<()> {
     let initial_workspace = cli.workspace;
 
     if !cli.native {
-        let rt = tokio::runtime::Builder::new_multi_thread()
-            .enable_all()
-            .build()?;
-        return rt.block_on(run_studio_blocking(StudioServerConfig {
+        return run_studio_desktop_app(StudioServerConfig {
             bind_addr: cli.bind,
             socket_path,
             default_model: model,
             auto_start_daemon: !no_autostart,
             auth_token: cli.token,
             open_browser: !cli.no_open,
+            web_only: cli.web,
             initial_workspace,
-        }));
+        });
     }
 
     let native_options = eframe::NativeOptions {
@@ -570,6 +574,7 @@ mod tests {
         );
         assert!(default_cli.token.is_none());
         assert!(!default_cli.no_open);
+        assert!(!default_cli.web);
         assert!(!default_cli.native);
         assert!(default_cli.workspace.is_none());
         assert!(!default_cli.install_desktop);
@@ -587,6 +592,7 @@ mod tests {
             "win-secret",
             "--no-open",
             "--install-desktop",
+            "--web",
             "--native",
             "/tmp/mi-proyecto",
         ])
@@ -601,6 +607,7 @@ mod tests {
         assert_eq!(custom_cli.token.as_deref(), Some("win-secret"));
         assert!(custom_cli.no_open);
         assert!(custom_cli.install_desktop);
+        assert!(custom_cli.web);
         assert!(custom_cli.native);
         assert_eq!(
             custom_cli.workspace,
