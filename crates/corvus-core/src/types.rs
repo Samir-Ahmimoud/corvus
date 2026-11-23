@@ -1641,6 +1641,21 @@ pub struct ExtensionsSnapshot {
     pub custom_tools: Vec<CustomToolConfig>,
 }
 
+/// Resumen de una sesión de chat persistida para la vista de Historial + Checkpoints.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatHistorySummary {
+    pub session_id: SessionId,
+    pub repo_path: PathBuf,
+    pub branch_name: String,
+    pub model: String,
+    pub status: SessionStatus,
+    pub created_at: DateTime<Utc>,
+    pub title: String,
+    pub last_message_preview: String,
+    pub message_count: usize,
+    pub checkpoint_count: usize,
+}
+
 const fn default_true_flag() -> bool {
     true
 }

@@ -15,10 +15,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow, bail};
 use corvus_core::{
-    AgentEvent, AuthMode, ByoaPreset, CapabilityProfile, CliAccountStatus, CustomToolConfig,
-    CustomToolKind, ExtensionsSnapshot, FanOutCandidateSpec, FanOutSpec, GraphStats, IpcPayload,
-    IpcRequest, McpServerConfig, McpTransport, MemoryNodeSummary, NetworkPolicy,
-    ProviderAccountInput, ProviderAccountSummary, ProviderKind, SessionId,
+    AgentEvent, AuthMode, ByoaPreset, CapabilityProfile, ChatHistorySummary, CliAccountStatus,
+    CustomToolConfig, CustomToolKind, ExtensionsSnapshot, FanOutCandidateSpec, FanOutSpec,
+    GraphStats, IpcPayload, IpcRequest, McpServerConfig, McpTransport, MemoryNodeSummary,
+    NetworkPolicy, ProviderAccountInput, ProviderAccountSummary, ProviderKind, SessionId,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -216,6 +216,7 @@ struct StudioStateSnapshot {
     boot_message: Option<String>,
     health: Option<corvus_core::HealthStatus>,
     sessions: Vec<corvus_core::SessionSummary>,
+    chat_history: Vec<ChatHistorySummary>,
     workspace_root: String,
     workspace_is_git: bool,
     git_subrepos: Vec<String>,
@@ -999,7 +1000,13 @@ async fn handle_connection(mut stream: TcpStream, ctx: Arc<StudioContext>) -> Re
     let result: Result<(u16, &'static str, Vec<u8>)> =
         match (req.method.as_str(), req.path.as_str()) {
             ("GET", "/api/state") => handle_api_state(&ctx, &req).await,
+            ("GET", "/api/chat/history") => handle_api_chat_history(&ctx).await,
+            ("GET", "/api/chat/messages") => handle_api_chat_messages(&ctx, &req).await,
             ("POST", "/api/chat/prompt") => handle_api_chat_prompt(Arc::clone(&ctx), &req),
+            ("POST", "/api/checkpoints/create") => handle_api_checkpoints_create(&ctx, &req).await,
+            ("POST", "/api/checkpoints/rollback") => {
+                handle_api_checkpoints_rollback(&ctx, &req).await
+            }
             ("GET", "/api/jobs") => handle_api_job_status(&ctx, &req).await,
             ("POST", "/api/ipc") => handle_api_ipc(&ctx, &req).await,
             ("POST", "/api/daemon/ensure") => handle_api_daemon_ensure(&ctx).await,
@@ -1120,8 +1127,19 @@ async fn handle_api_state(
     let req_remote = IpcRequest::RemoteStatus;
     let req_accounts = IpcRequest::AccountsList;
     let req_extensions = IpcRequest::ExtensionsList;
+    let req_history = IpcRequest::ListChatHistory;
 
-    let (inbox_res, skills_res, nodes_res, stats_res, sys1_res, rem_res, accounts_res, ext_res) = tokio::join!(
+    let (
+        inbox_res,
+        skills_res,
+        nodes_res,
+        stats_res,
+        sys1_res,
+        rem_res,
+        accounts_res,
+        ext_res,
+        history_res,
+    ) = tokio::join!(
         send_ipc_request(socket, &req_inbox),
         send_ipc_request(socket, &req_skills),
         send_ipc_request(socket, &req_mem_query),
@@ -1130,6 +1148,7 @@ async fn handle_api_state(
         send_ipc_request(socket, &req_remote),
         send_ipc_request(socket, &req_accounts),
         send_ipc_request(socket, &req_extensions),
+        send_ipc_request(socket, &req_history),
     );
 
     let inbox = match inbox_res {
@@ -1166,6 +1185,10 @@ async fn handle_api_state(
     let extensions = match ext_res {
         Ok(IpcPayload::Extensions(ext)) => *ext,
         _ => ExtensionsSnapshot::default(),
+    };
+    let chat_history = match history_res {
+        Ok(IpcPayload::ChatHistory(list)) => list,
+        _ => Vec::new(),
     };
 
     let (events, checkpoints, diff, annotations) = if let Some(sid) = requested_sid {
@@ -1227,6 +1250,7 @@ async fn handle_api_state(
         boot_message,
         health,
         sessions,
+        chat_history,
         workspace_root: workspace_root.display().to_string(),
         workspace_is_git,
         git_subrepos,
@@ -3594,6 +3618,127 @@ async fn handle_api_extensions_tool_delete(
     json_ok_bytes(&serde_json::json!({ "ok": true }))
 }
 
+#[derive(Debug, Deserialize)]
+struct CheckpointCreateRequest {
+    session_id: SessionId,
+    #[serde(default)]
+    label: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct CheckpointRollbackRequest {
+    session_id: SessionId,
+    checkpoint_id: corvus_core::CheckpointId,
+}
+
+async fn handle_api_chat_history(ctx: &StudioContext) -> Result<(u16, &'static str, Vec<u8>)> {
+    if ctx.auto_start_daemon {
+        let _ = ensure_corvusd_running(&ctx.socket_path).await;
+    }
+    match send_ipc_request(&ctx.socket_path, &IpcRequest::ListChatHistory).await? {
+        IpcPayload::ChatHistory(history) => json_ok_bytes(&serde_json::json!({
+            "history": history,
+        })),
+        other => bail!("Respuesta inesperada en ListChatHistory: {other:?}"),
+    }
+}
+
+async fn handle_api_chat_messages(
+    ctx: &StudioContext,
+    req: &ParsedHttpRequest,
+) -> Result<(u16, &'static str, Vec<u8>)> {
+    if ctx.auto_start_daemon {
+        let _ = ensure_corvusd_running(&ctx.socket_path).await;
+    }
+    let Some(sid) = req
+        .query
+        .get("session_id")
+        .and_then(|s| s.parse::<SessionId>().ok())
+    else {
+        return Ok(json_error_bytes(
+            400,
+            "Parámetro 'session_id' inválido o ausente",
+        ));
+    };
+
+    let req_msgs = IpcRequest::GetSessionMessages { session_id: sid };
+    let req_cps = IpcRequest::ListCheckpoints { session_id: sid };
+    let req_evs = IpcRequest::GetEvents {
+        session_id: sid,
+        limit: Some(120),
+    };
+    let (msgs_res, cps_res, evs_res) = tokio::join!(
+        send_ipc_request(&ctx.socket_path, &req_msgs),
+        send_ipc_request(&ctx.socket_path, &req_cps),
+        send_ipc_request(&ctx.socket_path, &req_evs),
+    );
+
+    let messages = match msgs_res? {
+        IpcPayload::SessionMessages { messages, .. } => messages,
+        other => bail!("Respuesta inesperada en GetSessionMessages: {other:?}"),
+    };
+    let checkpoints = match cps_res {
+        Ok(IpcPayload::Checkpoints(list)) => list,
+        _ => Vec::new(),
+    };
+    let events = match evs_res {
+        Ok(IpcPayload::Events(list)) => list,
+        _ => Vec::new(),
+    };
+
+    json_ok_bytes(&serde_json::json!({
+        "session_id": sid,
+        "messages": messages,
+        "checkpoints": checkpoints,
+        "events": events,
+    }))
+}
+
+async fn handle_api_checkpoints_create(
+    ctx: &StudioContext,
+    req: &ParsedHttpRequest,
+) -> Result<(u16, &'static str, Vec<u8>)> {
+    let parsed: CheckpointCreateRequest = serde_json::from_slice(&req.body)?;
+    match send_ipc_request(
+        &ctx.socket_path,
+        &IpcRequest::CreateCheckpoint {
+            session_id: parsed.session_id,
+            label: parsed.label,
+        },
+    )
+    .await?
+    {
+        IpcPayload::CheckpointCreated(cp) => json_ok_bytes(&cp),
+        other => bail!("Respuesta inesperada en CreateCheckpoint: {other:?}"),
+    }
+}
+
+async fn handle_api_checkpoints_rollback(
+    ctx: &StudioContext,
+    req: &ParsedHttpRequest,
+) -> Result<(u16, &'static str, Vec<u8>)> {
+    let parsed: CheckpointRollbackRequest = serde_json::from_slice(&req.body)?;
+    match send_ipc_request(
+        &ctx.socket_path,
+        &IpcRequest::Rollback {
+            session_id: parsed.session_id,
+            checkpoint_id: parsed.checkpoint_id,
+        },
+    )
+    .await?
+    {
+        IpcPayload::RolledBack {
+            session_id,
+            checkpoint_id,
+        } => json_ok_bytes(&serde_json::json!({
+            "ok": true,
+            "session_id": session_id,
+            "checkpoint_id": checkpoint_id,
+        })),
+        other => bail!("Respuesta inesperada en Rollback: {other:?}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4312,6 +4457,12 @@ mod tests {
             "opencode",
             "acct-save-test",
             "acct-preset",
+            "History",
+            "open-history-session",
+            "create-checkpoint",
+            "rollback-checkpoint",
+            "/api/chat/messages",
+            "/api/checkpoints/create",
         ] {
             assert!(
                 STUDIO_HTML.contains(marker),

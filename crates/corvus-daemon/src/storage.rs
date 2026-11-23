@@ -7,9 +7,9 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use corvus_core::{
-    AgentEvent, AgentEventEnvelope, CapabilityProfile, ChatMessage, ChatRole, CheckpointId,
-    CheckpointInfo, CorvusError, DiffAnnotation, NetworkPolicy, Result, SessionId, SessionStatus,
-    SessionSummary,
+    AgentEvent, AgentEventEnvelope, CapabilityProfile, ChatHistorySummary, ChatMessage, ChatRole,
+    CheckpointId, CheckpointInfo, CorvusError, DiffAnnotation, NetworkPolicy, Result, SessionId,
+    SessionStatus, SessionSummary,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
@@ -793,6 +793,122 @@ impl EventStore {
             Ok(resolved_count)
         })
     }
+
+    /// Lista el historial completo de chats/sesiones (más recientes primero) con resumen y conteos.
+    pub fn list_chat_history(&self) -> Result<Vec<ChatHistorySummary>> {
+        self.with_conn(|conn| {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT session_id, repo_path, worktree_path, branch_name, model,
+                            profile, network_policy_json, status, created_at
+                     FROM sessions
+                     ORDER BY created_at DESC, rowid DESC",
+                )
+                .map_err(|e| {
+                    CorvusError::Storage(format!("Error preparando list_chat_history: {e}"))
+                })?;
+
+            let rows = stmt
+                .query_map([], read_raw_session_row)
+                .map_err(|e| CorvusError::Storage(format!("Error consultando historial: {e}")))?;
+
+            let mut raw_rows = Vec::new();
+            for row in rows {
+                raw_rows.push(
+                    row.map_err(|e| CorvusError::Storage(format!("Error leyendo sesión: {e}")))?,
+                );
+            }
+
+            let sessions: Vec<SessionSummary> = raw_rows
+                .into_iter()
+                .map(parse_session_row)
+                .collect::<Result<Vec<_>>>()?;
+
+            let mut msg_stmt = conn
+                .prepare("SELECT message_json FROM messages WHERE session_id = ?1 ORDER BY seq ASC")
+                .map_err(|e| {
+                    CorvusError::Storage(format!("Error preparando mensajes de historial: {e}"))
+                })?;
+            let mut cp_stmt = conn
+                .prepare("SELECT COUNT(*) FROM checkpoints WHERE session_id = ?1")
+                .map_err(|e| {
+                    CorvusError::Storage(format!("Error preparando conteo de checkpoints: {e}"))
+                })?;
+
+            let mut history = Vec::with_capacity(sessions.len());
+            for s in sessions {
+                let sid_str = s.session_id.to_string();
+                let raw_msgs = msg_stmt
+                    .query_map(params![sid_str], |row| row.get::<_, String>(0))
+                    .map_err(|e| {
+                        CorvusError::Storage(format!(
+                            "Error consultando mensajes en historial: {e}"
+                        ))
+                    })?
+                    .collect::<std::result::Result<Vec<_>, _>>()
+                    .map_err(|e| {
+                        CorvusError::Storage(format!("Error leyendo mensaje en historial: {e}"))
+                    })?;
+
+                let mut parsed_msgs = Vec::with_capacity(raw_msgs.len());
+                for json_str in raw_msgs {
+                    if let Ok(m) = serde_json::from_str::<ChatMessage>(&json_str) {
+                        parsed_msgs.push(m);
+                    }
+                }
+
+                let first_user = parsed_msgs
+                    .iter()
+                    .find(|m| m.role == ChatRole::User && !m.content.trim().is_empty())
+                    .map(|m| truncate_history_preview(&m.content, 72));
+                let repo_leaf = s
+                    .repo_path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| s.repo_path.display().to_string());
+                let short_id: String = sid_str.chars().take(8).collect();
+                let title = first_user.unwrap_or_else(|| format!("{repo_leaf} · {short_id}"));
+
+                let last_message_preview = parsed_msgs
+                    .iter()
+                    .rev()
+                    .find(|m| !m.content.trim().is_empty())
+                    .map(|m| truncate_history_preview(&m.content, 110))
+                    .unwrap_or_default();
+
+                let cp_i64: i64 = cp_stmt
+                    .query_row(params![sid_str], |row| row.get(0))
+                    .unwrap_or(0);
+                let checkpoint_count = usize::try_from(cp_i64).unwrap_or(0);
+
+                history.push(ChatHistorySummary {
+                    session_id: s.session_id,
+                    repo_path: s.repo_path,
+                    branch_name: s.branch_name,
+                    model: s.model,
+                    status: s.status,
+                    created_at: s.created_at,
+                    title,
+                    last_message_preview,
+                    message_count: parsed_msgs.len(),
+                    checkpoint_count,
+                });
+            }
+
+            Ok(history)
+        })
+    }
+}
+
+fn truncate_history_preview(raw: &str, max_chars: usize) -> String {
+    let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    for (count, (idx, _)) in collapsed.char_indices().enumerate() {
+        if count == max_chars {
+            return format!("{}…", collapsed[..idx].trim_end());
+        }
+    }
+    collapsed
 }
 
 struct RawSessionRow {

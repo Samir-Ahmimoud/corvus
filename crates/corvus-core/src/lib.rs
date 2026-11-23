@@ -18,9 +18,9 @@ pub use traits::{
     TypedDecisionQuery,
 };
 pub use types::{
-    AccountTestResult, AuthMode, CliAccountStatus, CustomToolConfig, CustomToolKind,
-    ExtensionsSnapshot, McpDiscoveredTool, McpServerConfig, McpTransport, ProviderAccountInput,
-    ProviderAccountSummary, ProviderKind,
+    AccountTestResult, AuthMode, ChatHistorySummary, CliAccountStatus, CustomToolConfig,
+    CustomToolKind, ExtensionsSnapshot, McpDiscoveredTool, McpServerConfig, McpTransport,
+    ProviderAccountInput, ProviderAccountSummary, ProviderKind,
 };
 pub use types::{
     AgentEvent, AgentEventEnvelope, ByoaPreset, ByoaPresetInfo, ByoaRunResult, CapabilityProfile,

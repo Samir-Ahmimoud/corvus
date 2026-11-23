@@ -1509,6 +1509,53 @@
     .account-card.selected { border-color: var(--accent); }
     .account-card.active-acct { border-left: 3px solid var(--success); }
 
+    /* Chat History + Checkpoints Timeline */
+    .history-item {
+      padding: 8px 10px;
+      border: 1px solid var(--border-subtle);
+      border-radius: 6px;
+      background: var(--bg-surface);
+      margin-bottom: 6px;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      transition: border-color .15s, background .15s;
+    }
+    .history-item:hover { background: var(--bg-hover); border-color: var(--border-strong); }
+    .history-item.active { border-color: var(--accent); background: var(--accent-soft); }
+    .cp-timeline {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      padding-left: 14px;
+      border-left: 2px solid var(--border-subtle);
+      margin-left: 6px;
+    }
+    .cp-node {
+      position: relative;
+      padding: 8px 10px;
+      border: 1px solid var(--border-subtle);
+      border-radius: 6px;
+      background: var(--bg-surface);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+    }
+    .cp-node-dot {
+      position: absolute;
+      left: -20px;
+      top: 14px;
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: var(--accent);
+      border: 2px solid var(--bg-panel);
+    }
+    .cp-node.active .cp-node-dot { background: var(--success); }
+    .cp-meta { font-size: 0.75rem; color: var(--text-muted); display: flex; gap: 8px; flex-wrap: wrap; }
+
     /* Rich Prose Markdown */
     .md-prose { white-space: normal; line-height: 1.56; }
     .md-prose p { margin: 5px 0; white-space: pre-wrap; }
@@ -1591,6 +1638,7 @@
               <button class="menu-option" data-act="open-singleton" data-kind="Memory" data-title="Context Graph"><span>Context Graph (Obsidian)</span></button>
               <button class="menu-option" data-act="open-singleton" data-kind="Integrations" data-title="CDP / Conectores / E2EE"><span>CDP / Conectores / E2EE</span></button>
               <div class="menu-sep"></div>
+              <button class="menu-option" data-act="open-singleton" data-kind="History" data-title="Historial & Checkpoints"><span>Historial de Chats &amp; Checkpoints</span></button>
               <button class="menu-option" data-act="open-singleton" data-kind="Accounts" data-title="Cuentas & Modelos"><span>Cuentas & Modelos (OpenAI, Claude, Gemini, OAuth)</span></button>
               <button class="menu-option" data-act="open-singleton" data-kind="Extensions" data-title="Tools & MCPs"><span>Tools & MCPs (Servidores + Custom Tools)</span></button>
               <button class="menu-option" data-act="open-singleton" data-kind="Settings" data-title="Configuración"><span>Configuración</span></button>
@@ -1702,8 +1750,11 @@
           <button class="act-btn active" id="act-files" data-act="activity-sidebar" data-section="files" title="Explorador de Archivos">
             <svg class="icon" viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
           </button>
-          <button class="act-btn" id="act-sessions" data-act="activity-sidebar" data-section="sessions" title="Sesiones Zero-Trust & Worktrees">
+          <button class="act-btn" id="act-sessions" data-act="activity-sidebar" data-section="sessions" title="Historial de Chats &amp; Sesiones">
             <svg class="icon" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+          </button>
+          <button class="act-btn" id="act-history" data-act="open-singleton" data-kind="History" data-title="Historial & Checkpoints" title="Historial de Chats &amp; Checkpoints">
+            <svg class="icon" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></svg>
           </button>
           <button class="act-btn" id="act-diff" data-act="open-singleton" data-kind="Diff" data-title="Diff & Revisión" title="Control de Cambios & Diff">
             <svg class="icon" viewBox="0 0 24 24"><path d="M12 3v14"/><path d="M5 10h14"/><path d="M5 21h14"/></svg>
@@ -1749,7 +1800,7 @@
         </div>
         <div class="sidebar-tabs">
           <button class="sidebar-tab active" id="st-files" data-act="sidebar-section" data-section="files">Archivos</button>
-          <button class="sidebar-tab" id="st-sessions" data-act="sidebar-section" data-section="sessions">Sesiones</button>
+          <button class="sidebar-tab" id="st-sessions" data-act="sidebar-section" data-section="sessions">Historial</button>
         </div>
         <div class="sidebar-content" id="sidebar-body"></div>
       </aside>
@@ -1846,6 +1897,7 @@
       dag: '<svg class="icon" viewBox="0 0 24 24"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>',
       graph: '<svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><circle cx="19" cy="5" r="2"/><circle cx="5" cy="19" r="2"/><circle cx="5" cy="5" r="2"/><circle cx="19" cy="19" r="2"/><path d="m14.2 9.8 3.3-3.3"/><path d="m6.5 17.5 3.3-3.3"/><path d="m9.8 9.8-3.3-3.3"/><path d="m14.2 14.2 3.3 3.3"/></svg>',
       accounts: '<svg class="icon" viewBox="0 0 24 24"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>',
+      history: '<svg class="icon" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></svg>',
       extensions: '<svg class="icon" viewBox="0 0 24 24"><rect x="3" y="3" width="8" height="8" rx="1"/><rect x="13" y="3" width="8" height="8" rx="1"/><rect x="3" y="13" width="8" height="8" rx="1"/><path d="M17 13v8"/><path d="M13 17h8"/></svg>',
       plug: '<svg class="icon" viewBox="0 0 24 24"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg>',
       settings: '<svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>',
@@ -1865,6 +1917,9 @@
       state: {
         health: null,
         sessions: [],
+        chatHistory: [],
+        historyFilter: '',
+        historyPreview: null,
         selectedSessionId: null,
         workspaceRoot: '',
         workspaceIsGit: true,
@@ -2387,8 +2442,11 @@
           const data = await this.api(`/api/state${qs}`);
           this.state.health = data.health;
           this.state.sessions = data.sessions || [];
+          this.state.chatHistory = data.chat_history || [];
           if (!this.state.selectedSessionId && this.state.sessions.length > 0) {
             this.state.selectedSessionId = this.state.sessions[0].session_id;
+          } else if (!this.state.selectedSessionId && this.state.chatHistory.length > 0) {
+            this.state.selectedSessionId = this.state.chatHistory[0].session_id;
           }
           if (data.workspace_root) {
             if (data.workspace_root !== this.state.workspaceRoot) {
@@ -2656,7 +2714,7 @@
         this.chats[id] = {
           id,
           title: `Chat IA #${id}`,
-          sessionId: this.state.selectedSessionId,
+          sessionId: null,
           model: '',
           composer: '',
           attachments: [],
@@ -3425,29 +3483,57 @@
         }
       },
 
+      filterChatHistory(items) {
+        const q = String(this.state.historyFilter || '').trim().toLowerCase();
+        if (!q) return items || [];
+        return (items || []).filter(h =>
+          String(h.title || '').toLowerCase().includes(q) ||
+          String(h.last_message_preview || '').toLowerCase().includes(q) ||
+          String(h.model || '').toLowerCase().includes(q) ||
+          String(h.repo_path || '').toLowerCase().includes(q) ||
+          String(h.session_id || '').toLowerCase().includes(q)
+        );
+      },
+
+      renderSidebarHistoryCards() {
+        const items = this.filterChatHistory(this.state.chatHistory || []);
+        if (!items.length) {
+          return '<div class="card" style="color:var(--text-muted);font-size:0.81rem">No hay chats en el historial aún. Envía un prompt desde el Chat para guardarlo automáticamente.</div>';
+        }
+        return items.map(h => {
+          const active = h.session_id === this.state.selectedSessionId;
+          const repoName = String(h.repo_path || '').split('/').filter(Boolean).pop() || h.repo_path || 'repo';
+          const badgeCls = h.status === 'active' ? 'success' : (h.status === 'error' ? 'danger' : 'accent');
+          const statusTxt = h.status === 'active' ? 'activa' : (h.status || 'guardada');
+          return `
+            <div class="history-item ${active ? 'active' : ''}" data-act="open-history-session" data-id="${this.escapeAttr(h.session_id)}">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+                <strong style="font-size:0.82rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${this.escape(h.title || repoName)}</strong>
+                <span class="badge ${badgeCls}">${this.escape(statusTxt)}</span>
+              </div>
+              <div class="cp-meta">
+                <span>${this.escape(repoName)}</span>
+                <span>· ${this.escape(h.model || 'modelo')}</span>
+                <span>· 💬 ${Number(h.message_count || 0)}</span>
+                <span>· ⚑ ${Number(h.checkpoint_count || 0)}</span>
+              </div>
+              ${h.last_message_preview ? `<div style="font-size:0.74rem;color:var(--text-secondary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${this.escape(h.last_message_preview)}</div>` : ''}
+            </div>
+          `;
+        }).join('');
+      },
+
       renderSidebar() {
         const el = document.getElementById('sidebar-body');
         if (this.layout.sidebarSection === 'sessions') {
-          const cards = this.state.sessions.map(s => {
-            const active = s.session_id === this.state.selectedSessionId;
-            const repoName = s.repo_path.split('/').filter(Boolean).pop() || s.repo_path;
-            return `
-              <div class="session-item ${active ? 'active' : ''}" data-act="select-session" data-id="${this.escapeAttr(s.session_id)}">
-                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px">
-                  <strong style="font-size:0.84rem">${this.escape(repoName)}</strong>
-                  <span class="badge ${s.status === 'active' ? 'success' : (s.status === 'error' ? 'danger' : 'warning')}">${this.escape(s.status)}</span>
-                </div>
-                <div class="mono" style="font-size:0.74rem;color:var(--text-secondary)">${this.escape(s.model)}</div>
-                <div class="mono" style="font-size:0.71rem;color:var(--text-muted)">ID: ${this.escape(s.session_id.slice(0, 8))}</div>
-              </div>
-            `;
-          }).join('');
           el.innerHTML = `
-            <div style="display:flex;gap:5px">
-              <button class="btn primary sm" style="flex:1" data-act="open-new-session">+ Nueva Sesión</button>
-              <button class="btn sm" data-act="new-workspace">+ Workspace</button>
+            <div style="display:flex;gap:5px;flex-wrap:wrap">
+              <button class="btn primary sm" style="flex:1" data-act="new-chat">+ Nuevo Chat</button>
+              <button class="btn sm" data-act="open-history-tab" title="Abrir vista completa de Historial & Checkpoints">Checkpoints</button>
+              <button class="btn sm" data-act="open-new-session" title="Crear sesión manualmente">+ Sesión</button>
             </div>
-            ${cards || '<div class="card" style="color:var(--text-muted);font-size:0.81rem">No hay sesiones activas. Crea una o envía un prompt desde el Chat.</div>'}
+            <input class="input" placeholder="Buscar chats o checkpoints…" data-input="history-filter" value="${this.escapeAttr(this.state.historyFilter)}" />
+            <div id="sidebar-history-list">${this.renderSidebarHistoryCards()}</div>
           `;
         } else {
           const rootLeaf = (this.state.workspaceRoot || '').split('/').filter(Boolean).pop() || 'workspace';
@@ -3473,7 +3559,7 @@
         const iconFor = (k) => ({
           Chat: ICONS.chat, Editor: ICONS.code, Diff: ICONS.diff, Inbox: ICONS.inbox,
           Skills: ICONS.skills, Orchestration: ICONS.dag, Memory: ICONS.graph,
-          Integrations: ICONS.plug, Accounts: ICONS.accounts, Extensions: ICONS.extensions,
+          Integrations: ICONS.plug, History: ICONS.history, Accounts: ICONS.accounts, Extensions: ICONS.extensions,
           Settings: ICONS.settings, Help: ICONS.help
         }[k] || ICONS.file);
 
@@ -3520,6 +3606,7 @@
         if (tab.kind === 'Orchestration') return this.renderOrchestrationView(vp);
         if (tab.kind === 'Memory') return this.renderMemoryView(vp);
         if (tab.kind === 'Integrations') return this.renderIntegrationsView(vp);
+        if (tab.kind === 'History') return this.renderHistoryView(vp);
         if (tab.kind === 'Accounts') return this.renderAccountsView(vp);
         if (tab.kind === 'Extensions') return this.renderExtensionsView(vp);
         if (tab.kind === 'Settings') return this.renderSettingsView(vp);
@@ -3798,6 +3885,8 @@
               <div style="display:flex;gap:5px;flex-wrap:wrap">
                 <button class="btn sm ghost" data-act="quick-prompt" data-id="${chatId}" data-prompt="Analiza la arquitectura de este repositorio y resume los puntos críticos.">Arquitectura</button>
                 <button class="btn sm ghost" data-act="quick-prompt" data-id="${chatId}" data-prompt="Revisa el git diff actual y busca posibles bugs o mejoras.">Revisar diff</button>
+                <button class="btn sm ghost" data-act="create-checkpoint" data-id="${chatId}" title="Guardar checkpoint manual de Git">⚑ Checkpoint</button>
+                <button class="btn sm ghost" data-act="open-history-tab" title="Abrir Historial de Chats &amp; Checkpoints">⏱ Historial</button>
                 <button class="btn sm ghost" data-act="open-accounts-tab" title="Conectar OpenAI, Claude, Gemini o CLI">Cuentas</button>
                 <button class="btn sm ghost" data-act="open-extensions-tab" title="Añadir Tools o MCPs">Tools & MCPs</button>
                 <button class="btn sm ghost" data-act="clear-chat" data-id="${chatId}">Limpiar</button>
@@ -5126,7 +5215,8 @@ depends_on = []</textarea>
               </div>
               <div style="display:flex;flex-direction:column;gap:7px">
                 <div style="font-size:0.76rem;color:var(--text-secondary)">
-                  Usa tu OAuth Client ID con Redirect URI: <code class="mono">${this.escape(window.location.origin)}/oauth/callback</code>. Si usas una API key o token <code>sk-ant-oat…</code>, guárdalo en el panel izquierdo.
+                  Usa tu OAuth Client ID con Redirect URI: <code class="mono">${this.escape(window.location.origin)}/oauth/callback</code>.<br/>
+                  <strong>Cuenta destino:</strong> identificador interno donde guardar la credencial (por defecto <code>gemini</code>). <strong>Client ID:</strong> se obtiene en Google Cloud Console → Credenciales → ID de cliente OAuth. <em>Alternativa sin OAuth:</em> pega una API Key de Google AI Studio en el panel izquierdo o usa <code>Gemini CLI</code> abajo.
                 </div>
                 <div class="grid-2">
                   <label>Proveedor OAuth
@@ -5136,12 +5226,12 @@ depends_on = []</textarea>
                       <option value="anthropic" ${o.provider==='anthropic'?'selected':''}>Anthropic OAuth</option>
                     </select>
                   </label>
-                  <label>Cuenta destino
-                    <input class="input mono" data-input="oauth-acct" value="${this.escapeAttr(o.account_id)}" />
+                  <label>Cuenta destino (ID interno)
+                    <input class="input mono" data-input="oauth-acct" value="${this.escapeAttr(o.account_id)}" placeholder="Ej: gemini" />
                   </label>
                 </div>
                 <label>Client ID
-                  <input class="input mono" data-input="oauth-client" value="${this.escapeAttr(o.client_id)}" placeholder="Tu OAuth Client ID" />
+                  <input class="input mono" data-input="oauth-client" value="${this.escapeAttr(o.client_id)}" placeholder="Ej: 123456-abc.apps.googleusercontent.com" />
                 </label>
                 <label>Authorize URL
                   <input class="input mono" data-input="oauth-authurl" value="${this.escapeAttr(o.authorize_url)}" />
@@ -5768,6 +5858,295 @@ Arrastrar tab  Suelta cualquier pestaña en el otro panel para combinar vistas</
         `;
       },
 
+      formatHistoryTime(ts) {
+        if (!ts) return '';
+        const n = Number(ts);
+        if (!Number.isFinite(n) || n <= 0) return String(ts);
+        try {
+          return new Date(n * 1000).toLocaleString([], { month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+        } catch {
+          return String(ts);
+        }
+      },
+
+      renderHistoryListPaneHtml(selectedId) {
+        const items = this.filterChatHistory(this.state.chatHistory || []);
+        if (!items.length) {
+          return '<div style="color:var(--text-muted);font-size:0.82rem;padding:8px 0">No hay conversaciones guardadas que coincidan con el filtro.</div>';
+        }
+        return items.map(h => {
+          const active = h.session_id === selectedId;
+          const repoName = String(h.repo_path || '').split('/').filter(Boolean).pop() || h.repo_path || 'repo';
+          const badgeCls = h.status === 'active' ? 'success' : (h.status === 'error' ? 'danger' : 'accent');
+          return `
+            <div class="history-item ${active ? 'active' : ''}" data-act="select-history-preview" data-id="${this.escapeAttr(h.session_id)}">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+                <strong style="font-size:0.84rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${this.escape(h.title || repoName)}</strong>
+                <span class="badge ${badgeCls}">${this.escape(h.status || 'guardada')}</span>
+              </div>
+              <div class="cp-meta">
+                <span>📁 ${this.escape(repoName)}</span>
+                <span>🤖 ${this.escape(h.model || '')}</span>
+                <span>💬 ${Number(h.message_count || 0)}</span>
+                <span>⚑ ${Number(h.checkpoint_count || 0)}</span>
+                <span>🕒 ${this.escape(this.formatHistoryTime(h.created_at))}</span>
+              </div>
+              ${h.last_message_preview ? `<div style="font-size:0.76rem;color:var(--text-secondary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${this.escape(h.last_message_preview)}</div>` : ''}
+            </div>
+          `;
+        }).join('');
+      },
+
+      renderHistoryView(vp) {
+        const items = this.state.chatHistory || [];
+        const previewId = this.state.historyPreview?.session_id || this.state.selectedSessionId || (items[0]?.session_id || null);
+        if (previewId && this.state.historyPreview?.session_id !== previewId && this._loadingHistoryPreview !== previewId) {
+          this.selectHistoryPreview(previewId);
+        }
+        const summary = items.find(x => x.session_id === previewId) || null;
+        const preview = this.state.historyPreview?.session_id === previewId ? this.state.historyPreview : null;
+        const checkpoints = preview ? (preview.checkpoints || []) : [];
+        const messages = preview ? (preview.messages || []) : [];
+
+        const cpHtml = checkpoints.length ? `
+          <div class="cp-timeline">
+            ${checkpoints.slice().reverse().map((cp, idx) => `
+              <div class="cp-node ${idx === 0 ? 'active' : ''}">
+                <span class="cp-node-dot"></span>
+                <div style="min-width:0;flex:1">
+                  <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                    <strong>#${Number(cp.seq ?? 0)} · ${this.escape(cp.label || 'snapshot')}</strong>
+                    <span class="badge mono">${this.escape((cp.commit_hash || '').slice(0, 8))}</span>
+                  </div>
+                  <div class="cp-meta">
+                    <span class="mono">${this.escape(cp.ref_name || '')}</span>
+                    <span>${this.escape(this.formatHistoryTime(cp.created_at))}</span>
+                  </div>
+                </div>
+                <button class="btn sm" data-act="rollback-checkpoint" data-id="${this.escapeAttr(cp.id)}" data-session="${this.escapeAttr(previewId)}">Restaurar</button>
+              </div>
+            `).join('')}
+          </div>
+        ` : '<div style="color:var(--text-muted);font-size:0.82rem">Aún no hay checkpoints sombra para esta sesión. Pulsa <strong>+ Checkpoint Manual</strong> o envía un prompt con ediciones.</div>';
+
+        const msgsHtml = messages.length ? messages.map(m => {
+          const roleLabel = { user: 'Tú', assistant: 'Corvus', system: 'Sistema', tool: 'Tool' }[m.role] || m.role;
+          return `
+            <div style="padding:8px 10px;border:1px solid var(--border-subtle);border-radius:6px;background:var(--bg-surface);margin-bottom:6px">
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;font-size:0.76rem;color:var(--text-muted)">
+                <strong style="color:var(--text-primary)">${this.escape(roleLabel)}</strong>
+                ${m.images && m.images.length ? `<span class="badge">${m.images.length} imagen(es)</span>` : ''}
+              </div>
+              <div class="md-prose" style="font-size:0.84rem">${this.formatMarkdown(m.content || '')}</div>
+            </div>
+          `;
+        }).join('') : '<div style="color:var(--text-muted);font-size:0.82rem">Sin mensajes persistidos aún en esta sesión.</div>';
+
+        vp.innerHTML = `
+          <div class="card">
+            <div class="card-header">
+              <div class="card-title">${ICONS.history}<span>Historial de Chats &amp; Checkpoints Shadow Git</span></div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap">
+                <button class="btn primary sm" data-act="new-chat">+ Nuevo Chat</button>
+                <button class="btn sm" data-act="refresh-state">Actualizar</button>
+              </div>
+            </div>
+            <p style="font-size:0.82rem;color:var(--text-secondary)">
+              Reabre conversaciones guardadas en SQLite, crea snapshots manuales sin ensuciar tus commits reales y restaura cualquier estado del worktree con un clic.
+            </p>
+          </div>
+
+          <div class="accounts-grid" style="align-items:start">
+            <div class="card">
+              <div class="card-header">
+                <div class="card-title">Conversaciones Guardadas (${items.length})</div>
+              </div>
+              <input class="input" style="margin-bottom:8px" placeholder="Filtrar por título, repo o modelo…" data-input="history-filter" value="${this.escapeAttr(this.state.historyFilter)}" />
+              <div id="history-view-list">${this.renderHistoryListPaneHtml(previewId)}</div>
+            </div>
+
+            <div style="display:flex;flex-direction:column;gap:10px">
+              ${previewId ? `
+                <div class="card">
+                  <div class="card-header">
+                    <div>
+                      <div class="card-title">${this.escape(summary?.title || 'Sesión ' + previewId.slice(0, 8))}</div>
+                      <div class="cp-meta">
+                        <span class="mono">${this.escape(summary?.repo_path || '')}</span>
+                        <span>· Rama: <code>${this.escape(summary?.branch_name || '-')}</code></span>
+                        <span>· Modelo: <code>${this.escape(summary?.model || '-')}</code></span>
+                      </div>
+                    </div>
+                    <div style="display:flex;gap:5px;flex-wrap:wrap">
+                      <button class="btn primary sm" data-act="open-history-session" data-id="${this.escapeAttr(previewId)}">Abrir en Chat</button>
+                      <button class="btn sm" data-act="create-checkpoint" data-session="${this.escapeAttr(previewId)}">⚑ Checkpoint</button>
+                      ${summary?.status === 'active' ? `<button class="btn danger sm" data-act="close-history-session" data-id="${this.escapeAttr(previewId)}">Cerrar Sesión</button>` : ''}
+                    </div>
+                  </div>
+                  <div style="font-weight:600;font-size:0.82rem;margin-bottom:6px">Checkpoints de Código (${checkpoints.length})</div>
+                  ${cpHtml}
+                </div>
+
+                <div class="card">
+                  <div class="card-header">
+                    <div class="card-title">Mensajes Guardados (${messages.length})</div>
+                  </div>
+                  ${msgsHtml}
+                </div>
+              ` : '<div class="card" style="color:var(--text-muted)">Selecciona una conversación a la izquierda para ver su historial y checkpoints.</div>'}
+            </div>
+          </div>
+        `;
+      },
+
+      async selectHistoryPreview(sessionId) {
+        if (!sessionId) return;
+        this._loadingHistoryPreview = sessionId;
+        try {
+          const data = await this.api(`/api/chat/messages?session_id=${encodeURIComponent(sessionId)}`);
+          this.state.selectedSessionId = sessionId;
+          this.state.historyPreview = {
+            session_id: sessionId,
+            messages: data.messages || [],
+            checkpoints: data.checkpoints || [],
+            events: data.events || []
+          };
+          this.state.checkpoints = data.checkpoints || [];
+          this.state.events = data.events || [];
+          this.renderChrome();
+          this.renderPanes();
+          if (this.layout.showBottom) this.renderBottomDock();
+          if (this.layout.showInspector) this.renderInspector();
+        } catch (err) {
+          this.toast(`Error cargando historial: ${err.message}`, 'danger');
+        } finally {
+          if (this._loadingHistoryPreview === sessionId) this._loadingHistoryPreview = null;
+        }
+      },
+
+      async openHistorySession(sessionId) {
+        if (!sessionId) return;
+        try {
+          const data = await this.api(`/api/chat/messages?session_id=${encodeURIComponent(sessionId)}`);
+          const summary = (this.state.chatHistory || []).find(h => h.session_id === sessionId);
+          this.state.selectedSessionId = sessionId;
+          this.state.checkpoints = data.checkpoints || [];
+          this.state.events = data.events || [];
+          this.state.historyPreview = {
+            session_id: sessionId,
+            messages: data.messages || [],
+            checkpoints: data.checkpoints || [],
+            events: data.events || []
+          };
+
+          const mapped = (data.messages || []).map(m => ({
+            role: m.role || 'assistant',
+            time: summary?.created_at ? this.formatHistoryTime(summary.created_at) : '',
+            model: m.role === 'assistant' ? (summary?.model || '') : '',
+            content: m.content || '',
+            attachments: (m.images || []).map((img, i) => ({
+              id: this.state.nextAttId++,
+              kind: 'image',
+              name: `imagen_${i + 1}.png`,
+              previewUrl: String(img).startsWith('data:') ? img : `data:image/png;base64,${img}`
+            }))
+          }));
+
+          for (let p = 0; p < 2; p++) {
+            const existing = this.panes[p].tabs.find(t => t.kind === 'Chat' && this.chats[t.chatId]?.sessionId === sessionId);
+            if (existing) {
+              const chat = this.chats[existing.chatId];
+              if (chat && !chat.sending && mapped.length) chat.messages = mapped;
+              this.panes[p].activeTabId = existing.id;
+              this.layout.activePane = p;
+              this.renderChrome();
+              this.applyLayoutStyles();
+              this.renderPanes();
+              if (this.layout.showBottom) this.renderBottomDock();
+              return;
+            }
+          }
+
+          const paneIdx = this.targetPaneIdx();
+          const id = this.nextId++;
+          const titleRaw = summary?.title || `Chat ${sessionId.slice(0, 8)}`;
+          const shortTitle = titleRaw.length > 26 ? `${titleRaw.slice(0, 26)}…` : titleRaw;
+          this.chats[id] = {
+            id,
+            title: shortTitle,
+            sessionId,
+            model: summary?.model || '',
+            composer: '',
+            attachments: [],
+            agentMode: 'single',
+            tools: {
+              read_file: true,
+              write_file: true,
+              list_files: true,
+              run_in_sandbox: true,
+              git_diff: true
+            },
+            showToolsMenu: false,
+            liveTrace: null,
+            sending: false,
+            messages: mapped.length ? mapped : [{
+              role: 'system',
+              time: '',
+              content: `Sesión ${sessionId.slice(0, 8)} abierta. Envía un mensaje para continuar.`
+            }]
+          };
+          const tabId = `chat-${id}`;
+          this.panes[paneIdx].tabs.push({ id: tabId, kind: 'Chat', title: shortTitle, closable: true, chatId: id });
+          this.panes[paneIdx].activeTabId = tabId;
+          this.layout.activePane = paneIdx;
+          this.renderChrome();
+          this.applyLayoutStyles();
+          this.renderPanes();
+          if (this.layout.showBottom) this.renderBottomDock();
+          this.toast(`Conversación cargada (${mapped.length} mensajes · ${(data.checkpoints || []).length} checkpoints)`, 'success');
+        } catch (err) {
+          this.toast(`No se pudo abrir la sesión: ${err.message}`, 'danger');
+        }
+      },
+
+      async closeHistorySession(sessionId) {
+        if (!sessionId) return;
+        const ok = await this.openConfirmModal('Cerrar sesión activa', 'La sesión dejará de estar activa en memoria, pero todos sus mensajes y checkpoints permanecerán guardados en el historial.', 'Cerrar sesión');
+        if (!ok) return;
+        try {
+          await this.ipc({ op: 'close_session', args: { session_id: sessionId } });
+          this.toast('Sesión cerrada correctamente', 'info');
+          await this.refreshState(true);
+        } catch (err) {
+          this.toast(`Error cerrando sesión: ${err.message}`, 'danger');
+        }
+      },
+
+      async createManualCheckpoint(chatIdOpt = null, sessionIdOpt = null) {
+        const chatSession = chatIdOpt ? this.chats[chatIdOpt]?.sessionId : null;
+        const sessionId = sessionIdOpt || chatSession || this.state.selectedSessionId;
+        if (!sessionId) {
+          this.toast('Inicia o selecciona una sesión con repositorio Git antes de guardar un checkpoint.', 'warning');
+          return;
+        }
+        const label = await this.openPromptModal('Crear Checkpoint Shadow Git', 'Nombre o etiqueta del checkpoint:', 'snapshot-manual', 'ej: pre-refactor');
+        if (label === null) return;
+        try {
+          const cp = await this.api('/api/checkpoints/create', {
+            method: 'POST',
+            body: JSON.stringify({ session_id: sessionId, label: label.trim() || 'manual-snapshot' })
+          });
+          this.toast(`Checkpoint guardado (${(cp.commit_hash || '').slice(0, 8)} · ${cp.label})`, 'success');
+          if (this.state.historyPreview?.session_id === sessionId) {
+            await this.selectHistoryPreview(sessionId);
+          } else {
+            await this.refreshState(true);
+          }
+        } catch (err) {
+          this.toast(`Error creando checkpoint: ${err.message}`, 'danger');
+        }
+      },
+
       renderInspector() {
         const el = document.getElementById('right-inspector');
         const s = this.state.sessions.find(x => x.session_id === this.state.selectedSessionId);
@@ -5811,11 +6190,17 @@ Arrastrar tab  Suelta cualquier pestaña en el otro panel para combinar vistas</
         } else if (this.layout.bottomTab === 'checkpoints') {
           const rows = (this.state.checkpoints || []).map(c =>
             `<div style="display:flex;justify-content:space-between;align-items:center;padding:4px 0;border-bottom:1px solid var(--border-subtle)">
-              <span class="mono">${this.escape((c.commit_hash || '').slice(0, 8))} · ${this.escape(c.label || '')}</span>
-              <button class="btn sm" data-act="rollback" data-id="${this.escapeAttr(c.id)}">Rollback</button>
+              <span class="mono">#${Number(c.seq ?? 0)} · ${this.escape((c.commit_hash || '').slice(0, 8))} · ${this.escape(c.label || '')}</span>
+              <button class="btn sm" data-act="rollback-checkpoint" data-id="${this.escapeAttr(c.id)}">Rollback</button>
             </div>`
           ).join('');
-          body.innerHTML = rows || '<div style="color:var(--text-muted)">Sin checkpoints sombra aún.</div>';
+          body.innerHTML = `
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;gap:6px">
+              <span style="font-size:0.78rem;color:var(--text-secondary)">Checkpoints de sesión ${this.state.selectedSessionId ? this.escape(this.state.selectedSessionId.slice(0, 8)) : '(ninguna)'}</span>
+              <button class="btn primary sm" data-act="create-checkpoint">+ Guardar Checkpoint</button>
+            </div>
+            ${rows || '<div style="color:var(--text-muted)">Sin checkpoints sombra aún.</div>'}
+          `;
         } else if (this.layout.bottomTab === 'annotations') {
           const rows = (this.state.annotations || []).map(a =>
             `<div class="mono" style="padding:3px 0;border-bottom:1px solid var(--border-subtle)">[${this.escape(a.file_path)}:${a.line}] ${this.escape(a.comment)}</div>`
@@ -5844,14 +6229,29 @@ Arrastrar tab  Suelta cualquier pestaña en el otro panel para combinar vistas</
 
       async selectSession(id) {
         this.state.selectedSessionId = id;
+        await this.selectHistoryPreview(id);
         await this.refreshState(true);
       },
 
-      async rollback(checkpointId) {
-        if (!this.state.selectedSessionId) return;
-        await this.ipc({ op: 'rollback', args: { session_id: this.state.selectedSessionId, checkpoint_id: checkpointId } });
-        this.toast('Rollback de checkpoint ejecutado', 'success');
-        await this.refreshState(true);
+      async rollback(checkpointId, sessionIdOpt = null) {
+        const sessionId = sessionIdOpt || this.state.selectedSessionId;
+        if (!sessionId || !checkpointId) return;
+        const ok = await this.openConfirmModal('Restaurar Checkpoint (Rollback)', 'Se revertirán los archivos del worktree de la sesión al estado exacto de este checkpoint. ¿Continuar?', 'Restaurar');
+        if (!ok) return;
+        try {
+          await this.api('/api/checkpoints/rollback', {
+            method: 'POST',
+            body: JSON.stringify({ session_id: sessionId, checkpoint_id: checkpointId })
+          });
+          this.toast('Rollback de checkpoint ejecutado', 'success');
+          if (this.state.historyPreview?.session_id === sessionId) {
+            await this.selectHistoryPreview(sessionId);
+          } else {
+            await this.refreshState(true);
+          }
+        } catch (err) {
+          this.toast(`Error en rollback: ${err.message}`, 'danger');
+        }
       },
 
       async openWorkspaceProject(path) {
@@ -5986,6 +6386,8 @@ Arrastrar tab  Suelta cualquier pestaña en el otro panel para combinar vistas</
             <div class="menu-sep"></div>
             <button class="btn" data-act="palette-action" data-sub="new-chat">+ Nuevo Chat IA (Alt+T)</button>
             <button class="btn" data-act="palette-action" data-sub="new-editor">+ Nuevo Editor (Alt+N)</button>
+            <button class="btn" data-act="palette-action" data-sub="open-singleton" data-kind="History" data-title="Historial & Checkpoints">Historial de Chats &amp; Checkpoints</button>
+            <button class="btn" data-act="palette-action" data-sub="create-checkpoint">⚑ Crear Checkpoint Shadow Git</button>
             <button class="btn" data-act="palette-action" data-sub="new-workspace">Generar Nuevo Workspace Zero-Trust</button>
             <button class="btn" data-act="palette-action" data-sub="open-singleton" data-kind="Accounts" data-title="Cuentas & Modelos">Cuentas & Modelos (OpenAI, Claude, Gemini, OAuth, CLI)</button>
             <button class="btn" data-act="palette-action" data-sub="open-singleton" data-kind="Extensions" data-title="Tools & MCPs">Tools Personalizadas y Servidores MCP</button>
@@ -6078,6 +6480,11 @@ Arrastrar tab  Suelta cualquier pestaña en el otro panel para combinar vistas</
           case 'open-subrepo': if (d.path) this.openWorkspaceProject(d.path); break;
           case 'open-accounts-tab': this.openSingleton('Accounts', 'Cuentas & Modelos'); break;
           case 'open-extensions-tab': this.openSingleton('Extensions', 'Tools & MCPs'); break;
+          case 'open-history-tab': this.openSingleton('History', 'Historial & Checkpoints'); break;
+          case 'open-history-session': this.openHistorySession(d.id); break;
+          case 'select-history-preview': this.selectHistoryPreview(d.id); break;
+          case 'close-history-session': this.closeHistorySession(d.id); break;
+          case 'create-checkpoint': this.createManualCheckpoint(d.id ? Number(d.id) : null, d.session || null); break;
           case 'acct-select': this.selectAccountIntoForm(d.id); break;
           case 'acct-new': this.newCustomAccountForm(); break;
           case 'acct-preset': this.applyAccountPreset(d.preset); break;
@@ -6174,7 +6581,8 @@ Arrastrar tab  Suelta cualquier pestaña en el otro panel para combinar vistas</
             localStorage.removeItem('corvus_studio_token');
             this.toast('Token eliminado de la sesión del navegador', 'info');
             break;
-          case 'rollback': this.rollback(d.id); break;
+          case 'rollback': this.rollback(d.id, d.session || null); break;
+          case 'rollback-checkpoint': this.rollback(d.id, d.session || null); break;
           case 'quick-console': this.sendQuickConsole(); break;
           case 'modal-cancel': this.closeModal(null); break;
           case 'modal-token-save':
@@ -6229,6 +6637,15 @@ Arrastrar tab  Suelta cualquier pestaña en el otro panel para combinar vistas</
           if (kind === 'file-filter') {
             this.state.fileFilter = el.value;
             this.renderFileTreeOnly();
+          } else if (kind === 'history-filter') {
+            this.state.historyFilter = el.value;
+            const sideList = document.getElementById('sidebar-history-list');
+            if (sideList) sideList.innerHTML = this.renderSidebarHistoryCards();
+            const viewList = document.getElementById('history-view-list');
+            if (viewList) {
+              const previewId = this.state.historyPreview?.session_id || this.state.selectedSessionId || null;
+              viewList.innerHTML = this.renderHistoryListPaneHtml(previewId);
+            }
           } else if (kind === 'chat-composer') {
             const c = this.chats[Number(el.dataset.id)];
             if (c) c.composer = el.value;

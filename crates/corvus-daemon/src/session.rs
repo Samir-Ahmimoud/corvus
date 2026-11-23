@@ -553,6 +553,10 @@ async fn dispatch_request(state: &Arc<DaemonState>, req: IpcRequest) -> Result<I
             let sessions = spawn_store(state.store.clone(), |s| s.list_sessions()).await?;
             Ok(IpcPayload::Sessions(sessions))
         }
+        IpcRequest::ListChatHistory => handle_list_chat_history(state).await,
+        IpcRequest::GetSessionMessages { session_id } => {
+            handle_get_session_messages(state, session_id).await
+        }
         IpcRequest::CreateSession {
             repo_path,
             branch_name,
@@ -596,6 +600,9 @@ async fn dispatch_request(state: &Arc<DaemonState>, req: IpcRequest) -> Result<I
         IpcRequest::GetDiff { session_id } => handle_get_diff(state, session_id).await,
         IpcRequest::ListCheckpoints { session_id } => {
             handle_list_checkpoints(state, session_id).await
+        }
+        IpcRequest::CreateCheckpoint { session_id, label } => {
+            handle_create_checkpoint(state, session_id, label).await
         }
         IpcRequest::Rollback {
             session_id,
@@ -1425,20 +1432,92 @@ async fn handle_get_diff(state: &Arc<DaemonState>, session_id: SessionId) -> Res
     Ok(IpcPayload::Diff(diff))
 }
 
+async fn handle_list_chat_history(state: &Arc<DaemonState>) -> Result<IpcPayload> {
+    let history = spawn_store(state.store.clone(), |s| s.list_chat_history()).await?;
+    Ok(IpcPayload::ChatHistory(history))
+}
+
+async fn handle_get_session_messages(
+    state: &Arc<DaemonState>,
+    session_id: SessionId,
+) -> Result<IpcPayload> {
+    let _ = require_session(&state.store, session_id).await?;
+    let messages = spawn_store(state.store.clone(), move |s| s.list_messages(session_id)).await?;
+    Ok(IpcPayload::SessionMessages {
+        session_id,
+        messages,
+    })
+}
+
+async fn handle_create_checkpoint(
+    state: &Arc<DaemonState>,
+    session_id: SessionId,
+    label: String,
+) -> Result<IpcPayload> {
+    let session = require_session(&state.store, session_id).await?;
+    match session.status {
+        SessionStatus::Closed => {
+            return Err(CorvusError::PolicyDenied(format!(
+                "No se puede crear checkpoint en la sesión cerrada '{session_id}'"
+            )));
+        }
+        SessionStatus::Busy => {
+            return Err(CorvusError::PolicyDenied(format!(
+                "La sesión '{session_id}' está ocupada ejecutando otro turno"
+            )));
+        }
+        SessionStatus::Active | SessionStatus::Error => {}
+    }
+
+    let trimmed = label.trim();
+    let clean_label = if trimmed.is_empty() {
+        "manual".to_string()
+    } else {
+        trimmed.chars().take(64).collect()
+    };
+
+    let cp =
+        CheckpointManager::create_checkpoint_async(session.worktree_path, session_id, clean_label)
+            .await?;
+
+    let cp_store = cp.clone();
+    let ev = AgentEventEnvelope::new(
+        session_id,
+        AgentEvent::CheckpointCreated {
+            checkpoint_id: cp.id.clone(),
+            label: cp.label.clone(),
+            tree_hash: cp.tree_hash.clone(),
+        },
+    );
+    spawn_store(state.store.clone(), move |s| {
+        s.save_checkpoint(&cp_store)?;
+        s.append_event(&ev)?;
+        Ok(())
+    })
+    .await?;
+
+    Ok(IpcPayload::CheckpointCreated(Box::new(cp)))
+}
+
 async fn handle_list_checkpoints(
     state: &Arc<DaemonState>,
     session_id: SessionId,
 ) -> Result<IpcPayload> {
     let session = require_session(&state.store, session_id).await?;
-    if session.status == SessionStatus::Closed && !session.worktree_path.exists() {
+    if !session.worktree_path.exists() {
         let saved =
             spawn_store(state.store.clone(), move |s| s.list_checkpoints(session_id)).await?;
         return Ok(IpcPayload::Checkpoints(saved));
     }
 
-    let checkpoints =
-        CheckpointManager::list_checkpoints_async(session.worktree_path, session_id).await?;
-    Ok(IpcPayload::Checkpoints(checkpoints))
+    match CheckpointManager::list_checkpoints_async(session.worktree_path, session_id).await {
+        Ok(checkpoints) => Ok(IpcPayload::Checkpoints(checkpoints)),
+        Err(_) => {
+            let saved =
+                spawn_store(state.store.clone(), move |s| s.list_checkpoints(session_id)).await?;
+            Ok(IpcPayload::Checkpoints(saved))
+        }
+    }
 }
 
 async fn handle_rollback(
@@ -3705,5 +3784,136 @@ mod tests {
                 .await
                 .is_cloud_target_model("deepseek/deepseek-r1:free")
         );
+    }
+
+    #[tokio::test]
+    async fn chat_history_messages_and_manual_checkpoints_roundtrip() {
+        let tmp = TempDir::new().unwrap();
+        let repo = init_repo();
+        let db_path = tmp.path().join("data/corvusd.db");
+        let vault_path = tmp.path().join("vault");
+        let mock = Arc::new(SessionMockLlm::new(vec![Ok(LlmResponse {
+            content: "Historial verificado.".to_string(),
+            thinking: None,
+            tool_calls: vec![],
+            usage: LlmUsage {
+                prompt_tokens: 12,
+                completion_tokens: 6,
+                total_tokens: 18,
+            },
+            raw_finish_reason: Some("stop".to_string()),
+        })]));
+
+        let state = Arc::new(
+            DaemonState::with_vault_and_provider(
+                &db_path,
+                &vault_path,
+                tmp.path().join("corvusd.sock"),
+                "http://127.0.0.1:11434",
+                mock,
+            )
+            .unwrap(),
+        );
+
+        let session = match handle_request(
+            &state,
+            IpcRequest::CreateSession {
+                repo_path: repo.path().to_path_buf(),
+                branch_name: None,
+                model: "gemma4:e4b-it-qat".to_string(),
+                profile: CapabilityProfile::Frontier,
+                network_policy: NetworkPolicy::DenyAll,
+            },
+        )
+        .await
+        {
+            IpcResponse::Ok {
+                payload: IpcPayload::SessionCreated(s),
+            } => s,
+            other => panic!("esperaba SessionCreated, obtenido: {other:?}"),
+        };
+
+        let _ = handle_request(
+            &state,
+            IpcRequest::SendPromptAdvanced {
+                session_id: session.session_id,
+                prompt: "Resume la arquitectura del módulo principal".to_string(),
+                images: vec![],
+                enabled_tools: None,
+                system_override: None,
+                model_override: None,
+            },
+        )
+        .await;
+
+        std::fs::write(session.worktree_path.join("notas.txt"), "antes de editar\n").unwrap();
+        let created_cp = match handle_request(
+            &state,
+            IpcRequest::CreateCheckpoint {
+                session_id: session.session_id,
+                label: "manual-snapshot".to_string(),
+            },
+        )
+        .await
+        {
+            IpcResponse::Ok {
+                payload: IpcPayload::CheckpointCreated(cp),
+            } => cp,
+            other => panic!("esperaba CheckpointCreated, obtenido: {other:?}"),
+        };
+        assert_eq!(created_cp.label, "manual-snapshot");
+
+        std::fs::write(
+            session.worktree_path.join("notas.txt"),
+            "cambio posterior\n",
+        )
+        .unwrap();
+        let rb = handle_request(
+            &state,
+            IpcRequest::Rollback {
+                session_id: session.session_id,
+                checkpoint_id: created_cp.id.clone(),
+            },
+        )
+        .await;
+        assert!(matches!(
+            rb,
+            IpcResponse::Ok {
+                payload: IpcPayload::RolledBack { .. }
+            }
+        ));
+        assert_eq!(
+            std::fs::read_to_string(session.worktree_path.join("notas.txt")).unwrap(),
+            "antes de editar\n"
+        );
+
+        let history = match handle_request(&state, IpcRequest::ListChatHistory).await {
+            IpcResponse::Ok {
+                payload: IpcPayload::ChatHistory(list),
+            } => list,
+            other => panic!("esperaba ChatHistory, obtenido: {other:?}"),
+        };
+        assert_eq!(history.len(), 1);
+        assert!(history[0].title.contains("Resume la arquitectura"));
+        assert_eq!(history[0].last_message_preview, "Historial verificado.");
+        assert_eq!(history[0].message_count, 2);
+        assert!(history[0].checkpoint_count >= 2);
+
+        let msgs = match handle_request(
+            &state,
+            IpcRequest::GetSessionMessages {
+                session_id: session.session_id,
+            },
+        )
+        .await
+        {
+            IpcResponse::Ok {
+                payload: IpcPayload::SessionMessages { messages, .. },
+            } => messages,
+            other => panic!("esperaba SessionMessages, obtenido: {other:?}"),
+        };
+        assert_eq!(msgs.len(), 2);
+        assert_eq!(msgs[0].role, corvus_core::ChatRole::User);
+        assert_eq!(msgs[1].content, "Historial verificado.");
     }
 }

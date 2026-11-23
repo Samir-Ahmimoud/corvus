@@ -4,16 +4,16 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::traits::{GraphView, MemoryNodeSummary, SkillStatus};
+use crate::traits::{ChatMessage, GraphView, MemoryNodeSummary, SkillStatus};
 use crate::types::{
     AccountTestResult, AgentEventEnvelope, ByoaPreset, ByoaPresetInfo, ByoaRunResult,
-    CapabilityProfile, CdpTargetInfo, CheckpointId, CheckpointInfo, CliAccountStatus,
-    CustomToolConfig, DagRunReport, DesignNodeSnapshot, DiffAnnotation, DiffSummary,
-    EncryptedEnvelope, ExtensionsSnapshot, ExternalCommentResult, ExternalIssue, ExternalProvider,
-    FanOutReport, FanOutSpec, GraphStats, InboxProposal, InboxProposalStatus, McpServerConfig,
-    MemoryLayer, NetworkPolicy, PairedDeviceInfo, ProviderAccountInput, ProviderAccountSummary,
-    RemoteAlert, RemotePairingTicket, RemoteStatus, SecretMetadata, SessionId, SessionSummary,
-    SkillExecOutput, SkillRecord, SystemOneMetrics, VaultSyncReport,
+    CapabilityProfile, CdpTargetInfo, ChatHistorySummary, CheckpointId, CheckpointInfo,
+    CliAccountStatus, CustomToolConfig, DagRunReport, DesignNodeSnapshot, DiffAnnotation,
+    DiffSummary, EncryptedEnvelope, ExtensionsSnapshot, ExternalCommentResult, ExternalIssue,
+    ExternalProvider, FanOutReport, FanOutSpec, GraphStats, InboxProposal, InboxProposalStatus,
+    McpServerConfig, MemoryLayer, NetworkPolicy, PairedDeviceInfo, ProviderAccountInput,
+    ProviderAccountSummary, RemoteAlert, RemotePairingTicket, RemoteStatus, SecretMetadata,
+    SessionId, SessionSummary, SkillExecOutput, SkillRecord, SystemOneMetrics, VaultSyncReport,
 };
 
 /// Peticiones que la CLI o la TUI envían al daemon `corvusd`.
@@ -249,6 +249,14 @@ pub enum IpcRequest {
     CustomToolDelete {
         id: String,
     },
+    ListChatHistory,
+    GetSessionMessages {
+        session_id: SessionId,
+    },
+    CreateCheckpoint {
+        session_id: SessionId,
+        label: String,
+    },
     Shutdown,
 }
 
@@ -405,6 +413,12 @@ pub enum IpcPayload {
     CustomToolDeleted {
         id: String,
     },
+    ChatHistory(Vec<ChatHistorySummary>),
+    SessionMessages {
+        session_id: SessionId,
+        messages: Vec<ChatMessage>,
+    },
+    CheckpointCreated(Box<CheckpointInfo>),
     ShuttingDown,
 }
 
