@@ -10,171 +10,180 @@ use egui::{
 };
 use serde::{Deserialize, Serialize};
 
-/// Preajustes visuales de tema disponibles para la interfaz de escritorio.
+/// Preajustes visuales de tema Bohemian disponibles para la interfaz de escritorio.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[allow(clippy::enum_variant_names)]
 pub enum ThemePreset {
     #[default]
-    OrcaDark,
-    OrcaMidnight,
-    CarbonMono,
-    NordicFrost,
-    PaperLight,
-    WarmSand,
+    #[serde(alias = "OrcaDark")]
+    BohemianEspresso,
+    #[serde(alias = "OrcaMidnight")]
+    BohemianTerracottaDusk,
+    #[serde(alias = "CarbonMono", alias = "NordicFrost")]
+    BohemianVelvetIndigo,
+    #[serde(alias = "PaperLight")]
+    BohemianParchment,
+    BohemianSageStudio,
+    #[serde(alias = "WarmSand")]
+    BohemianOchreSun,
 }
 
 impl ThemePreset {
     /// Lista ordenada de todos los preajustes de tema disponibles.
     pub const ALL: [Self; 6] = [
-        Self::OrcaDark,
-        Self::OrcaMidnight,
-        Self::CarbonMono,
-        Self::NordicFrost,
-        Self::PaperLight,
-        Self::WarmSand,
+        Self::BohemianEspresso,
+        Self::BohemianTerracottaDusk,
+        Self::BohemianVelvetIndigo,
+        Self::BohemianParchment,
+        Self::BohemianSageStudio,
+        Self::BohemianOchreSun,
     ];
 
     /// Etiqueta legible para mostrar en el selector de tema.
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
-            Self::OrcaDark => "Corvus Dark",
-            Self::OrcaMidnight => "Corvus Midnight",
-            Self::CarbonMono => "Carbon Mono",
-            Self::NordicFrost => "Nordic Frost",
-            Self::PaperLight => "Paper Light",
-            Self::WarmSand => "Warm Sand",
+            Self::BohemianEspresso => "Bohemian Espresso",
+            Self::BohemianTerracottaDusk => "Bohemian Terracotta Dusk",
+            Self::BohemianVelvetIndigo => "Bohemian Velvet Indigo",
+            Self::BohemianParchment => "Bohemian Parchment",
+            Self::BohemianSageStudio => "Bohemian Sage Studio",
+            Self::BohemianOchreSun => "Bohemian Ochre Sun",
         }
     }
 
     /// Indica si el tema utiliza una superficie base oscura.
     #[must_use]
     pub const fn is_dark(self) -> bool {
-        !matches!(self, Self::PaperLight | Self::WarmSand)
+        matches!(
+            self,
+            Self::BohemianEspresso | Self::BohemianTerracottaDusk | Self::BohemianVelvetIndigo
+        )
     }
 
     /// Devuelve la paleta cromática completa correspondiente al preajuste.
     #[must_use]
     pub const fn palette(self) -> ThemePalette {
         match self {
-            Self::OrcaDark => ThemePalette {
-                bg_canvas: Color32::from_rgb(15, 17, 23),
-                bg_sidebar: Color32::from_rgb(19, 23, 32),
-                bg_card: Color32::from_rgb(24, 29, 40),
-                bg_elevated: Color32::from_rgb(31, 38, 52),
-                bg_input: Color32::from_rgb(12, 15, 20),
-                border: Color32::from_rgb(48, 56, 74),
-                border_subtle: Color32::from_rgb(39, 45, 59),
-                text_primary: Color32::from_rgb(230, 237, 243),
-                text_secondary: Color32::from_rgb(157, 167, 184),
-                text_muted: Color32::from_rgb(110, 120, 138),
-                accent: Color32::from_rgb(76, 154, 255),
-                accent_soft: Color32::from_rgb(26, 45, 74),
-                success: Color32::from_rgb(63, 185, 80),
-                warning: Color32::from_rgb(227, 179, 65),
-                danger: Color32::from_rgb(248, 81, 73),
-                magenta: Color32::from_rgb(188, 140, 255),
-                user_bubble: Color32::from_rgb(24, 42, 68),
-                assistant_bubble: Color32::from_rgb(24, 29, 40),
+            Self::BohemianEspresso => ThemePalette {
+                bg_canvas: Color32::from_rgb(23, 18, 15),
+                bg_sidebar: Color32::from_rgb(29, 23, 19),
+                bg_card: Color32::from_rgb(38, 31, 26),
+                bg_elevated: Color32::from_rgb(50, 41, 35),
+                bg_input: Color32::from_rgb(17, 13, 11),
+                border: Color32::from_rgb(76, 62, 53),
+                border_subtle: Color32::from_rgb(56, 45, 38),
+                text_primary: Color32::from_rgb(247, 238, 220),
+                text_secondary: Color32::from_rgb(200, 184, 164),
+                text_muted: Color32::from_rgb(143, 126, 108),
+                accent: Color32::from_rgb(217, 114, 72),
+                accent_soft: Color32::from_rgb(61, 36, 27),
+                success: Color32::from_rgb(122, 168, 116),
+                warning: Color32::from_rgb(229, 178, 76),
+                danger: Color32::from_rgb(212, 92, 82),
+                magenta: Color32::from_rgb(194, 132, 154),
+                user_bubble: Color32::from_rgb(51, 34, 26),
+                assistant_bubble: Color32::from_rgb(38, 31, 26),
             },
-            Self::OrcaMidnight => ThemePalette {
-                bg_canvas: Color32::from_rgb(9, 11, 16),
-                bg_sidebar: Color32::from_rgb(13, 16, 24),
-                bg_card: Color32::from_rgb(18, 22, 33),
-                bg_elevated: Color32::from_rgb(25, 31, 46),
-                bg_input: Color32::from_rgb(7, 9, 14),
-                border: Color32::from_rgb(43, 52, 74),
-                border_subtle: Color32::from_rgb(30, 36, 51),
-                text_primary: Color32::from_rgb(236, 242, 248),
-                text_secondary: Color32::from_rgb(155, 166, 188),
-                text_muted: Color32::from_rgb(102, 114, 138),
-                accent: Color32::from_rgb(56, 189, 248),
-                accent_soft: Color32::from_rgb(19, 46, 66),
-                success: Color32::from_rgb(52, 211, 153),
-                warning: Color32::from_rgb(251, 191, 36),
-                danger: Color32::from_rgb(251, 113, 133),
-                magenta: Color32::from_rgb(192, 132, 252),
-                user_bubble: Color32::from_rgb(18, 41, 61),
-                assistant_bubble: Color32::from_rgb(18, 22, 33),
+            Self::BohemianTerracottaDusk => ThemePalette {
+                bg_canvas: Color32::from_rgb(30, 20, 17),
+                bg_sidebar: Color32::from_rgb(38, 25, 21),
+                bg_card: Color32::from_rgb(48, 32, 27),
+                bg_elevated: Color32::from_rgb(61, 41, 34),
+                bg_input: Color32::from_rgb(22, 14, 12),
+                border: Color32::from_rgb(94, 64, 54),
+                border_subtle: Color32::from_rgb(69, 46, 39),
+                text_primary: Color32::from_rgb(251, 240, 226),
+                text_secondary: Color32::from_rgb(212, 184, 166),
+                text_muted: Color32::from_rgb(156, 126, 110),
+                accent: Color32::from_rgb(232, 168, 69),
+                accent_soft: Color32::from_rgb(74, 49, 25),
+                success: Color32::from_rgb(130, 173, 112),
+                warning: Color32::from_rgb(234, 179, 70),
+                danger: Color32::from_rgb(224, 98, 83),
+                magenta: Color32::from_rgb(208, 141, 163),
+                user_bubble: Color32::from_rgb(65, 39, 30),
+                assistant_bubble: Color32::from_rgb(48, 32, 27),
             },
-            Self::CarbonMono => ThemePalette {
-                bg_canvas: Color32::from_rgb(18, 18, 20),
-                bg_sidebar: Color32::from_rgb(23, 23, 26),
-                bg_card: Color32::from_rgb(29, 29, 33),
-                bg_elevated: Color32::from_rgb(39, 39, 44),
-                bg_input: Color32::from_rgb(14, 14, 16),
-                border: Color32::from_rgb(62, 62, 70),
-                border_subtle: Color32::from_rgb(44, 44, 50),
-                text_primary: Color32::from_rgb(240, 240, 242),
-                text_secondary: Color32::from_rgb(165, 165, 175),
-                text_muted: Color32::from_rgb(118, 118, 128),
-                accent: Color32::from_rgb(220, 222, 228),
-                accent_soft: Color32::from_rgb(48, 48, 56),
-                success: Color32::from_rgb(74, 222, 128),
-                warning: Color32::from_rgb(250, 204, 21),
-                danger: Color32::from_rgb(248, 113, 113),
-                magenta: Color32::from_rgb(216, 180, 254),
-                user_bubble: Color32::from_rgb(38, 38, 44),
-                assistant_bubble: Color32::from_rgb(28, 28, 32),
+            Self::BohemianVelvetIndigo => ThemePalette {
+                bg_canvas: Color32::from_rgb(21, 20, 31),
+                bg_sidebar: Color32::from_rgb(27, 26, 41),
+                bg_card: Color32::from_rgb(35, 33, 52),
+                bg_elevated: Color32::from_rgb(46, 43, 66),
+                bg_input: Color32::from_rgb(15, 14, 23),
+                border: Color32::from_rgb(71, 66, 99),
+                border_subtle: Color32::from_rgb(52, 48, 74),
+                text_primary: Color32::from_rgb(244, 239, 230),
+                text_secondary: Color32::from_rgb(190, 182, 201),
+                text_muted: Color32::from_rgb(136, 128, 156),
+                accent: Color32::from_rgb(217, 164, 82),
+                accent_soft: Color32::from_rgb(60, 50, 36),
+                success: Color32::from_rgb(117, 176, 149),
+                warning: Color32::from_rgb(230, 181, 92),
+                danger: Color32::from_rgb(217, 107, 117),
+                magenta: Color32::from_rgb(196, 149, 214),
+                user_bubble: Color32::from_rgb(47, 40, 66),
+                assistant_bubble: Color32::from_rgb(35, 33, 52),
             },
-            Self::NordicFrost => ThemePalette {
-                bg_canvas: Color32::from_rgb(26, 32, 43),
-                bg_sidebar: Color32::from_rgb(31, 38, 51),
-                bg_card: Color32::from_rgb(38, 46, 61),
-                bg_elevated: Color32::from_rgb(46, 56, 74),
-                bg_input: Color32::from_rgb(22, 27, 36),
-                border: Color32::from_rgb(67, 79, 102),
-                border_subtle: Color32::from_rgb(51, 61, 79),
-                text_primary: Color32::from_rgb(236, 239, 244),
-                text_secondary: Color32::from_rgb(180, 190, 208),
-                text_muted: Color32::from_rgb(129, 141, 163),
-                accent: Color32::from_rgb(136, 192, 208),
-                accent_soft: Color32::from_rgb(42, 64, 82),
-                success: Color32::from_rgb(163, 190, 140),
-                warning: Color32::from_rgb(235, 203, 139),
-                danger: Color32::from_rgb(191, 97, 106),
-                magenta: Color32::from_rgb(180, 142, 173),
-                user_bubble: Color32::from_rgb(42, 58, 78),
-                assistant_bubble: Color32::from_rgb(38, 46, 61),
+            Self::BohemianParchment => ThemePalette {
+                bg_canvas: Color32::from_rgb(247, 240, 226),
+                bg_sidebar: Color32::from_rgb(240, 231, 213),
+                bg_card: Color32::from_rgb(255, 252, 245),
+                bg_elevated: Color32::from_rgb(234, 223, 201),
+                bg_input: Color32::from_rgb(255, 253, 248),
+                border: Color32::from_rgb(212, 194, 168),
+                border_subtle: Color32::from_rgb(229, 215, 193),
+                text_primary: Color32::from_rgb(36, 27, 21),
+                text_secondary: Color32::from_rgb(93, 77, 64),
+                text_muted: Color32::from_rgb(138, 119, 102),
+                accent: Color32::from_rgb(184, 74, 39),
+                accent_soft: Color32::from_rgb(245, 223, 211),
+                success: Color32::from_rgb(59, 110, 76),
+                warning: Color32::from_rgb(176, 120, 20),
+                danger: Color32::from_rgb(179, 58, 50),
+                magenta: Color32::from_rgb(135, 67, 99),
+                user_bubble: Color32::from_rgb(244, 229, 210),
+                assistant_bubble: Color32::from_rgb(255, 252, 245),
             },
-            Self::PaperLight => ThemePalette {
-                bg_canvas: Color32::from_rgb(246, 248, 250),
-                bg_sidebar: Color32::from_rgb(239, 243, 248),
-                bg_card: Color32::from_rgb(255, 255, 255),
-                bg_elevated: Color32::from_rgb(241, 245, 249),
+            Self::BohemianSageStudio => ThemePalette {
+                bg_canvas: Color32::from_rgb(237, 241, 233),
+                bg_sidebar: Color32::from_rgb(229, 236, 224),
+                bg_card: Color32::from_rgb(250, 252, 248),
+                bg_elevated: Color32::from_rgb(220, 229, 213),
                 bg_input: Color32::from_rgb(255, 255, 255),
-                border: Color32::from_rgb(208, 215, 222),
-                border_subtle: Color32::from_rgb(226, 232, 240),
-                text_primary: Color32::from_rgb(24, 30, 41),
-                text_secondary: Color32::from_rgb(75, 85, 99),
-                text_muted: Color32::from_rgb(110, 122, 138),
-                accent: Color32::from_rgb(37, 99, 235),
-                accent_soft: Color32::from_rgb(219, 234, 254),
-                success: Color32::from_rgb(22, 163, 74),
-                warning: Color32::from_rgb(180, 110, 10),
-                danger: Color32::from_rgb(220, 38, 38),
-                magenta: Color32::from_rgb(147, 51, 234),
-                user_bubble: Color32::from_rgb(235, 243, 255),
-                assistant_bubble: Color32::from_rgb(255, 255, 255),
+                border: Color32::from_rgb(191, 201, 182),
+                border_subtle: Color32::from_rgb(213, 222, 208),
+                text_primary: Color32::from_rgb(30, 38, 31),
+                text_secondary: Color32::from_rgb(74, 89, 76),
+                text_muted: Color32::from_rgb(116, 132, 118),
+                accent: Color32::from_rgb(71, 107, 75),
+                accent_soft: Color32::from_rgb(216, 230, 215),
+                success: Color32::from_rgb(47, 112, 72),
+                warning: Color32::from_rgb(168, 116, 26),
+                danger: Color32::from_rgb(180, 70, 52),
+                magenta: Color32::from_rgb(131, 76, 108),
+                user_bubble: Color32::from_rgb(226, 235, 220),
+                assistant_bubble: Color32::from_rgb(250, 252, 248),
             },
-            Self::WarmSand => ThemePalette {
-                bg_canvas: Color32::from_rgb(247, 243, 234),
-                bg_sidebar: Color32::from_rgb(240, 234, 222),
-                bg_card: Color32::from_rgb(253, 251, 246),
-                bg_elevated: Color32::from_rgb(235, 228, 214),
-                bg_input: Color32::from_rgb(255, 254, 250),
-                border: Color32::from_rgb(212, 202, 184),
-                border_subtle: Color32::from_rgb(227, 219, 204),
-                text_primary: Color32::from_rgb(44, 38, 30),
-                text_secondary: Color32::from_rgb(96, 86, 72),
-                text_muted: Color32::from_rgb(135, 123, 106),
-                accent: Color32::from_rgb(180, 83, 9),
-                accent_soft: Color32::from_rgb(247, 228, 204),
-                success: Color32::from_rgb(21, 128, 61),
-                warning: Color32::from_rgb(161, 98, 7),
-                danger: Color32::from_rgb(185, 28, 28),
-                magenta: Color32::from_rgb(134, 58, 148),
-                user_bubble: Color32::from_rgb(245, 235, 218),
-                assistant_bubble: Color32::from_rgb(253, 251, 246),
+            Self::BohemianOchreSun => ThemePalette {
+                bg_canvas: Color32::from_rgb(246, 235, 210),
+                bg_sidebar: Color32::from_rgb(239, 225, 194),
+                bg_card: Color32::from_rgb(255, 251, 240),
+                bg_elevated: Color32::from_rgb(232, 215, 179),
+                bg_input: Color32::from_rgb(255, 253, 246),
+                border: Color32::from_rgb(209, 186, 143),
+                border_subtle: Color32::from_rgb(227, 208, 171),
+                text_primary: Color32::from_rgb(43, 32, 19),
+                text_secondary: Color32::from_rgb(99, 78, 53),
+                text_muted: Color32::from_rgb(143, 120, 91),
+                accent: Color32::from_rgb(179, 84, 30),
+                accent_soft: Color32::from_rgb(243, 222, 197),
+                success: Color32::from_rgb(60, 110, 71),
+                warning: Color32::from_rgb(166, 111, 12),
+                danger: Color32::from_rgb(179, 57, 46),
+                magenta: Color32::from_rgb(130, 66, 92),
+                user_bubble: Color32::from_rgb(242, 226, 196),
+                assistant_bubble: Color32::from_rgb(255, 251, 240),
             },
         }
     }
@@ -211,6 +220,8 @@ pub enum UiFontPreset {
     Lato,
     DejaVuSans,
     LiberationSans,
+    LiberationSerif,
+    DejaVuSerif,
     Ubuntu,
     Default,
     Custom,
@@ -218,11 +229,13 @@ pub enum UiFontPreset {
 
 impl UiFontPreset {
     /// Lista ordenada de preajustes tipográficos de interfaz.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 9] = [
         Self::NotoSans,
         Self::Lato,
         Self::DejaVuSans,
         Self::LiberationSans,
+        Self::LiberationSerif,
+        Self::DejaVuSerif,
         Self::Ubuntu,
         Self::Default,
         Self::Custom,
@@ -236,6 +249,8 @@ impl UiFontPreset {
             Self::Lato => "Lato Medium",
             Self::DejaVuSans => "DejaVu Sans",
             Self::LiberationSans => "Liberation Sans",
+            Self::LiberationSerif => "Liberation Serif (Editorial)",
+            Self::DejaVuSerif => "DejaVu Serif",
             Self::Ubuntu => "Noto Sans Display",
             Self::Default => "Predeterminada (egui)",
             Self::Custom => "Personalizada (.ttf)",
@@ -252,6 +267,10 @@ impl UiFontPreset {
             Self::LiberationSans => {
                 Some("/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf")
             }
+            Self::LiberationSerif => {
+                Some("/usr/share/fonts/truetype/liberation/LiberationSerif-Regular.ttf")
+            }
+            Self::DejaVuSerif => Some("/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf"),
             Self::Ubuntu => Some("/usr/share/fonts/truetype/noto/NotoSansDisplay-Regular.ttf"),
             Self::Default | Self::Custom => None,
         }
@@ -386,7 +405,7 @@ impl Default for AppearanceSettings {
 pub fn apply_theme_to_ctx(ctx: &egui::Context, settings: &AppearanceSettings) {
     let palette = settings.theme.palette();
     let is_dark = settings.theme.is_dark();
-    let radius = CornerRadius::same(8);
+    let radius = CornerRadius::same(10);
 
     let mut style = egui::Style::default();
     let mut visuals = if is_dark {
@@ -594,7 +613,7 @@ pub fn card_frame(palette: &ThemePalette, density: LayoutDensity) -> egui::Frame
     egui::Frame::default()
         .fill(palette.bg_card)
         .stroke(Stroke::new(1.0, palette.border_subtle))
-        .corner_radius(CornerRadius::same(8))
+        .corner_radius(CornerRadius::same(10))
         .inner_margin(Margin::same(density.card_pad()))
         .shadow(Shadow::NONE)
 }
@@ -604,7 +623,7 @@ pub fn elevated_frame(palette: &ThemePalette) -> egui::Frame {
     egui::Frame::default()
         .fill(palette.bg_elevated)
         .stroke(Stroke::new(1.0, palette.border))
-        .corner_radius(CornerRadius::same(8))
+        .corner_radius(CornerRadius::same(10))
         .inner_margin(Margin::same(12))
         .shadow(Shadow::NONE)
 }
@@ -614,7 +633,7 @@ pub fn bubble_frame(fill: Color32, border: Color32) -> egui::Frame {
     egui::Frame::default()
         .fill(fill)
         .stroke(Stroke::new(1.0, border))
-        .corner_radius(CornerRadius::same(8))
+        .corner_radius(CornerRadius::same(10))
         .inner_margin(Margin::symmetric(12, 8))
         .shadow(Shadow::NONE)
 }
@@ -623,7 +642,7 @@ pub fn bubble_frame(fill: Color32, border: Color32) -> egui::Frame {
 pub fn pill_badge(ui: &mut egui::Ui, text: &str, bg: Color32, fg: Color32) {
     egui::Frame::default()
         .fill(bg)
-        .corner_radius(CornerRadius::same(10))
+        .corner_radius(CornerRadius::same(12))
         .inner_margin(Margin::symmetric(8, 2))
         .shadow(Shadow::NONE)
         .show(ui, |ui| {
@@ -648,16 +667,16 @@ pub fn accent_button<'a>(text: &str, palette: &ThemePalette) -> egui::Button<'a>
     egui::Button::new(RichText::new(text).color(fg).strong())
         .fill(palette.accent)
         .stroke(Stroke::new(1.0, palette.accent))
-        .corner_radius(CornerRadius::same(8))
+        .corner_radius(CornerRadius::same(10))
 }
 
 fn contrasting_fg(bg: Color32) -> Color32 {
     let luminance =
         0.299 * f32::from(bg.r()) + 0.587 * f32::from(bg.g()) + 0.114 * f32::from(bg.b());
-    if luminance > 160.0 {
-        Color32::from_rgb(15, 17, 23)
+    if luminance > 130.0 {
+        Color32::from_rgb(23, 18, 15)
     } else {
-        Color32::from_rgb(248, 250, 252)
+        Color32::from_rgb(247, 238, 220)
     }
 }
 
@@ -673,6 +692,9 @@ mod tests {
 
     #[test]
     fn all_theme_presets_have_unique_labels_and_valid_palettes() {
+        assert_eq!(ThemePreset::ALL.len(), 6);
+        assert_eq!(ThemePreset::default(), ThemePreset::BohemianEspresso);
+
         let mut labels = HashSet::new();
 
         for preset in ThemePreset::ALL {
@@ -689,11 +711,19 @@ mod tests {
                     "{} debe tener fondo oscuro (lum={canvas_lum})",
                     preset.label()
                 );
+                assert_eq!(
+                    contrasting_fg(palette.accent),
+                    Color32::from_rgb(23, 18, 15)
+                );
             } else {
                 assert!(
                     canvas_lum > 200.0,
                     "{} debe tener fondo claro (lum={canvas_lum})",
                     preset.label()
+                );
+                assert_eq!(
+                    contrasting_fg(palette.accent),
+                    Color32::from_rgb(247, 238, 220)
                 );
             }
         }
@@ -705,7 +735,7 @@ mod tests {
     fn apply_theme_to_ctx_sets_visuals_spacing_and_clamped_typography() {
         let ctx = egui::Context::default();
         let settings = AppearanceSettings {
-            theme: ThemePreset::PaperLight,
+            theme: ThemePreset::BohemianParchment,
             ui_font_size: 4.0,
             code_font_size: 42.0,
             density: LayoutDensity::Spacious,
@@ -715,10 +745,16 @@ mod tests {
         apply_theme_to_ctx(&ctx, &settings);
 
         let style = ctx.style_of(egui::Theme::Light);
-        let palette = ThemePreset::PaperLight.palette();
+        let palette = ThemePreset::BohemianParchment.palette();
         assert!(!style.visuals.dark_mode);
         assert_eq!(style.visuals.panel_fill, palette.bg_canvas);
         assert_eq!(style.visuals.window_fill, palette.bg_card);
+        assert_eq!(style.visuals.window_corner_radius, CornerRadius::same(10));
+        assert_eq!(style.visuals.menu_corner_radius, CornerRadius::same(10));
+        assert_eq!(
+            style.visuals.widgets.inactive.corner_radius,
+            CornerRadius::same(10)
+        );
         assert_eq!(style.spacing.item_spacing, egui::vec2(12.0, 12.0));
         assert_eq!(
             style.text_styles.get(&TextStyle::Body).map(|f| f.size),
@@ -756,6 +792,29 @@ mod tests {
         };
         assert_eq!(apply_fonts_to_ctx(&ctx, &defaults), None);
 
+        assert!(UiFontPreset::ALL.contains(&UiFontPreset::LiberationSerif));
+        assert!(UiFontPreset::ALL.contains(&UiFontPreset::DejaVuSerif));
+        assert_eq!(
+            UiFontPreset::LiberationSerif.system_path(),
+            Some("/usr/share/fonts/truetype/liberation/LiberationSerif-Regular.ttf")
+        );
+        assert_eq!(
+            UiFontPreset::DejaVuSerif.system_path(),
+            Some("/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf")
+        );
+        let ui_labels: HashSet<&str> = UiFontPreset::ALL.iter().map(|f| f.label()).collect();
+        assert_eq!(ui_labels.len(), UiFontPreset::ALL.len());
+
+        for serif in [UiFontPreset::LiberationSerif, UiFontPreset::DejaVuSerif] {
+            assert!(!serif.label().is_empty());
+            let serif_settings = AppearanceSettings {
+                ui_font: serif,
+                mono_font: MonoFontPreset::Default,
+                ..Default::default()
+            };
+            assert_eq!(apply_fonts_to_ctx(&ctx, &serif_settings), None);
+        }
+
         let missing_custom = AppearanceSettings {
             ui_font: UiFontPreset::Custom,
             custom_ui_font_path: "/ruta/inexistente/corvus-font-missing.ttf".to_string(),
@@ -781,8 +840,8 @@ mod tests {
     #[test]
     fn appearance_settings_serde_roundtrip_and_density_presets() {
         let original = AppearanceSettings {
-            theme: ThemePreset::NordicFrost,
-            ui_font: UiFontPreset::Ubuntu,
+            theme: ThemePreset::BohemianVelvetIndigo,
+            ui_font: UiFontPreset::LiberationSerif,
             mono_font: MonoFontPreset::DejaVuSansMono,
             custom_ui_font_path: String::new(),
             custom_mono_font_path: String::new(),
@@ -799,9 +858,32 @@ mod tests {
         let partial: AppearanceSettings =
             serde_json::from_str("{}").expect("deserializar defaults parciales");
         assert_eq!(partial, AppearanceSettings::default());
+        assert_eq!(partial.theme, ThemePreset::BohemianEspresso);
 
         assert!(LayoutDensity::Compact.item_gap() < LayoutDensity::Comfortable.item_gap());
         assert!(LayoutDensity::Comfortable.item_gap() < LayoutDensity::Spacious.item_gap());
         assert!(LayoutDensity::Compact.card_pad() < LayoutDensity::Spacious.card_pad());
+    }
+
+    #[test]
+    fn legacy_theme_preset_serde_aliases_deserialize_to_bohemian() {
+        for (legacy_name, expected) in [
+            ("OrcaDark", ThemePreset::BohemianEspresso),
+            ("OrcaMidnight", ThemePreset::BohemianTerracottaDusk),
+            ("CarbonMono", ThemePreset::BohemianVelvetIndigo),
+            ("NordicFrost", ThemePreset::BohemianVelvetIndigo),
+            ("PaperLight", ThemePreset::BohemianParchment),
+            ("WarmSand", ThemePreset::BohemianOchreSun),
+        ] {
+            let json_val = format!("\"{legacy_name}\"");
+            let from_json: ThemePreset =
+                serde_json::from_str(&json_val).expect("deserializar alias JSON");
+            assert_eq!(from_json, expected);
+
+            let toml_raw = format!("theme = \"{legacy_name}\"\n");
+            let from_toml: AppearanceSettings =
+                toml::from_str(&toml_raw).expect("deserializar alias TOML");
+            assert_eq!(from_toml.theme, expected);
+        }
     }
 }

@@ -1,196 +1,263 @@
 <!DOCTYPE html>
-<html lang="es" data-theme="OrcaDark" data-density="Comfortable">
+<html lang="es" data-theme="BohemianEspresso" data-density="Comfortable">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Corvus ADE — Workbench Zero-Trust</title>
+  <title>Corvus ADE — Bohemian Zero-Trust Studio</title>
   <link rel="manifest" href="/manifest.json" />
   <link rel="icon" type="image/svg+xml" href="/icon.svg" />
-  <meta name="theme-color" content="#38bdf8" />
+  <meta name="theme-color" id="meta-theme-color" content="#d97248" />
   <style>
     :root,
-    [data-theme="OrcaDark"] {
+    [data-theme="BohemianEspresso"] {
       color-scheme: dark;
-      --bg-canvas: #0b0d12;
-      --bg-activity: #090b10;
-      --bg-sidebar: #10131b;
-      --bg-surface: #151923;
-      --bg-elevated: #1c2230;
-      --bg-input: #090b10;
-      --bg-glass: rgba(21, 25, 35, 0.86);
-      --border-subtle: rgba(255, 255, 255, 0.065);
-      --border-strong: rgba(255, 255, 255, 0.14);
-      --text-primary: #eef2f7;
-      --text-secondary: #9ba6ba;
-      --text-muted: #647087;
-      --accent: #4c9aff;
-      --accent-hover: #70b0ff;
-      --accent-soft: rgba(76, 154, 255, 0.14);
-      --accent-border: rgba(76, 154, 255, 0.42);
-      --success: #3fb950;
-      --success-soft: rgba(63, 185, 80, 0.14);
-      --warning: #e3b341;
-      --warning-soft: rgba(227, 179, 65, 0.15);
-      --danger: #f85149;
-      --danger-soft: rgba(248, 81, 73, 0.15);
-      --purple: #bc8cff;
-      --purple-soft: rgba(188, 140, 255, 0.15);
-      --user-bubble: rgba(76, 154, 255, 0.11);
-      --assistant-bubble: #151923;
-      --shadow-elevated: 0 14px 36px rgba(0, 0, 0, 0.48);
+      --bg-canvas: #17120f;
+      --bg-activity: #120e0c;
+      --bg-sidebar: #1d1713;
+      --bg-surface: #261f1a;
+      --bg-elevated: #322923;
+      --bg-input: #110d0b;
+      --bg-glass: color-mix(in srgb, #261f1a 88%, transparent);
+      --border-subtle: #382d26;
+      --border-strong: #4c3e35;
+      --text-primary: #f7eedc;
+      --text-secondary: #c8b8a4;
+      --text-muted: #8f7e6c;
+      --accent: #d97248;
+      --accent-hover: #e88960;
+      --accent-soft: #3d241b;
+      --accent-border: color-mix(in srgb, #d97248 44%, transparent);
+      --success: #7aa874;
+      --success-soft: color-mix(in srgb, #7aa874 15%, transparent);
+      --warning: #e5b24c;
+      --warning-ink: #e5b24c;
+      --warning-soft: color-mix(in srgb, #e5b24c 16%, transparent);
+      --danger: #d45c52;
+      --danger-soft: color-mix(in srgb, #d45c52 15%, transparent);
+      --purple: #c2849a;
+      --purple-soft: color-mix(in srgb, #c2849a 15%, transparent);
+      --user-bubble: #33221a;
+      --assistant-bubble: #261f1a;
+      --btn-primary-fg: #17120f;
+      --scrim-bg: rgba(16, 12, 10, 0.55);
+      --shadow-elevated: 0 14px 36px rgba(10, 6, 4, 0.46), 0 2px 8px rgba(10, 6, 4, 0.28);
     }
 
-    [data-theme="OrcaMidnight"] {
+    [data-theme="BohemianTerracottaDusk"] {
       color-scheme: dark;
-      --bg-canvas: #06080d;
-      --bg-activity: #04060a;
-      --bg-sidebar: #0b0e17;
-      --bg-surface: #101522;
-      --bg-elevated: #171e30;
-      --bg-input: #05070b;
-      --bg-glass: rgba(16, 21, 34, 0.88);
-      --border-subtle: rgba(148, 163, 184, 0.08);
-      --border-strong: rgba(148, 163, 184, 0.17);
-      --text-primary: #f1f5f9;
-      --text-secondary: #94a3b8;
-      --text-muted: #64748b;
-      --accent: #38bdf8;
-      --accent-hover: #7dd3fc;
-      --accent-soft: rgba(56, 189, 248, 0.14);
-      --accent-border: rgba(56, 189, 248, 0.42);
-      --user-bubble: rgba(56, 189, 248, 0.12);
-      --assistant-bubble: #101522;
+      --bg-canvas: #1e1411;
+      --bg-activity: #170f0d;
+      --bg-sidebar: #261915;
+      --bg-surface: #30201b;
+      --bg-elevated: #3d2922;
+      --bg-input: #160e0c;
+      --bg-glass: color-mix(in srgb, #30201b 88%, transparent);
+      --border-subtle: #452e27;
+      --border-strong: #5e4036;
+      --text-primary: #fbf0e2;
+      --text-secondary: #d4b8a6;
+      --text-muted: #9c7e6e;
+      --accent: #e8a845;
+      --accent-hover: #f2be63;
+      --accent-soft: #4a3119;
+      --accent-border: color-mix(in srgb, #e8a845 44%, transparent);
+      --success: #82ad70;
+      --success-soft: color-mix(in srgb, #82ad70 15%, transparent);
+      --warning: #eab346;
+      --warning-ink: #eab346;
+      --warning-soft: color-mix(in srgb, #eab346 16%, transparent);
+      --danger: #e06253;
+      --danger-soft: color-mix(in srgb, #e06253 15%, transparent);
+      --purple: #d08da3;
+      --purple-soft: color-mix(in srgb, #d08da3 15%, transparent);
+      --user-bubble: #41271e;
+      --assistant-bubble: #30201b;
+      --btn-primary-fg: #17120f;
+      --scrim-bg: rgba(16, 12, 10, 0.55);
+      --shadow-elevated: 0 14px 36px rgba(10, 6, 4, 0.46), 0 2px 8px rgba(10, 6, 4, 0.28);
     }
 
-    [data-theme="CarbonMono"] {
+    [data-theme="BohemianVelvetIndigo"] {
       color-scheme: dark;
-      --bg-canvas: #101012;
-      --bg-activity: #0c0c0e;
-      --bg-sidebar: #151518;
-      --bg-surface: #1b1b1f;
-      --bg-elevated: #242429;
-      --bg-input: #0c0c0e;
-      --bg-glass: rgba(27, 27, 31, 0.88);
-      --border-subtle: rgba(255, 255, 255, 0.07);
-      --border-strong: rgba(255, 255, 255, 0.15);
-      --text-primary: #f4f4f6;
-      --text-secondary: #a1a1aa;
-      --text-muted: #71717a;
-      --accent: #e4e4e7;
-      --accent-hover: #ffffff;
-      --accent-soft: rgba(228, 228, 231, 0.13);
-      --accent-border: rgba(228, 228, 231, 0.35);
-      --user-bubble: rgba(255, 255, 255, 0.08);
-      --assistant-bubble: #1b1b1f;
+      --bg-canvas: #15141f;
+      --bg-activity: #100f18;
+      --bg-sidebar: #1b1a29;
+      --bg-surface: #232134;
+      --bg-elevated: #2e2b42;
+      --bg-input: #0f0e17;
+      --bg-glass: color-mix(in srgb, #232134 88%, transparent);
+      --border-subtle: #34304a;
+      --border-strong: #474263;
+      --text-primary: #f4efe6;
+      --text-secondary: #beb6c9;
+      --text-muted: #88809c;
+      --accent: #d9a452;
+      --accent-hover: #e8ba6e;
+      --accent-soft: #3c3224;
+      --accent-border: color-mix(in srgb, #d9a452 44%, transparent);
+      --success: #75b095;
+      --success-soft: color-mix(in srgb, #75b095 15%, transparent);
+      --warning: #e6b55c;
+      --warning-ink: #e6b55c;
+      --warning-soft: color-mix(in srgb, #e6b55c 16%, transparent);
+      --danger: #d96b75;
+      --danger-soft: color-mix(in srgb, #d96b75 15%, transparent);
+      --purple: #c495d6;
+      --purple-soft: color-mix(in srgb, #c495d6 15%, transparent);
+      --user-bubble: #2f2842;
+      --assistant-bubble: #232134;
+      --btn-primary-fg: #17120f;
+      --scrim-bg: rgba(16, 12, 10, 0.55);
+      --shadow-elevated: 0 14px 36px rgba(10, 6, 4, 0.46), 0 2px 8px rgba(10, 6, 4, 0.28);
     }
 
-    [data-theme="NordicFrost"] {
-      color-scheme: dark;
-      --bg-canvas: #191e28;
-      --bg-activity: #141820;
-      --bg-sidebar: #1e2430;
-      --bg-surface: #242b3a;
-      --bg-elevated: #2e3748;
-      --bg-input: #141820;
-      --bg-glass: rgba(36, 43, 58, 0.88);
-      --border-subtle: rgba(216, 222, 233, 0.08);
-      --border-strong: rgba(216, 222, 233, 0.16);
-      --text-primary: #eceff4;
-      --text-secondary: #b4bed0;
-      --text-muted: #7c889e;
-      --accent: #88c0d0;
-      --accent-hover: #8fbcbb;
-      --accent-soft: rgba(136, 192, 208, 0.15);
-      --accent-border: rgba(136, 192, 208, 0.4);
-      --user-bubble: rgba(136, 192, 208, 0.14);
-      --assistant-bubble: #242b3a;
-    }
-
-    [data-theme="PaperLight"] {
+    [data-theme="BohemianParchment"] {
       color-scheme: light;
-      --bg-canvas: #f6f8fa;
-      --bg-activity: #e8edf4;
-      --bg-sidebar: #eef1f6;
-      --bg-surface: #ffffff;
-      --bg-elevated: #f1f5f9;
+      --bg-canvas: #f7f0e2;
+      --bg-activity: #ebe1ce;
+      --bg-sidebar: #f0e7d5;
+      --bg-surface: #fffcf5;
+      --bg-elevated: #eadfc9;
+      --bg-input: #fffdf8;
+      --bg-glass: color-mix(in srgb, #fffcf5 88%, transparent);
+      --border-subtle: #e5d7c1;
+      --border-strong: #d4c2a8;
+      --text-primary: #241b15;
+      --text-secondary: #5d4d40;
+      --text-muted: #8a7766;
+      --accent: #b84a27;
+      --accent-hover: #9a3b1d;
+      --accent-soft: #f5dfd3;
+      --accent-border: color-mix(in srgb, #b84a27 44%, transparent);
+      --success: #3b6e4c;
+      --success-soft: color-mix(in srgb, #3b6e4c 15%, transparent);
+      --warning: #b07814;
+      --warning-ink: #7c520a;
+      --warning-soft: color-mix(in srgb, #b07814 16%, transparent);
+      --danger: #b33a32;
+      --danger-soft: color-mix(in srgb, #b33a32 15%, transparent);
+      --purple: #874363;
+      --purple-soft: color-mix(in srgb, #874363 15%, transparent);
+      --user-bubble: #f4e5d2;
+      --assistant-bubble: #fffcf5;
+      --btn-primary-fg: #fffcf5;
+      --scrim-bg: rgba(36, 27, 21, 0.28);
+      --shadow-elevated: 0 12px 30px rgba(36, 27, 21, 0.09), 0 2px 8px rgba(36, 27, 21, 0.05);
+    }
+
+    [data-theme="BohemianSageStudio"] {
+      color-scheme: light;
+      --bg-canvas: #edf1e9;
+      --bg-activity: #dfe6d9;
+      --bg-sidebar: #e5ece0;
+      --bg-surface: #fafcf8;
+      --bg-elevated: #dce5d5;
       --bg-input: #ffffff;
-      --bg-glass: rgba(255, 255, 255, 0.9);
-      --border-subtle: rgba(15, 23, 42, 0.08);
-      --border-strong: rgba(15, 23, 42, 0.16);
-      --text-primary: #0f172a;
-      --text-secondary: #475569;
-      --text-muted: #64748b;
-      --accent: #2563eb;
-      --accent-hover: #1d4ed8;
-      --accent-soft: rgba(37, 99, 235, 0.1);
-      --accent-border: rgba(37, 99, 235, 0.35);
-      --success: #16a34a;
-      --warning: #ca8a04;
-      --danger: #dc2626;
-      --purple: #7c3aed;
-      --user-bubble: #eff6ff;
-      --assistant-bubble: #ffffff;
-      --shadow-elevated: 0 10px 28px rgba(15, 23, 42, 0.12);
+      --bg-glass: color-mix(in srgb, #fafcf8 88%, transparent);
+      --border-subtle: #d5ded0;
+      --border-strong: #bfc9b6;
+      --text-primary: #1e261f;
+      --text-secondary: #4a594c;
+      --text-muted: #748476;
+      --accent: #476b4b;
+      --accent-hover: #36553a;
+      --accent-soft: #d8e6d7;
+      --accent-border: color-mix(in srgb, #476b4b 44%, transparent);
+      --success: #2f7048;
+      --success-soft: color-mix(in srgb, #2f7048 15%, transparent);
+      --warning: #a8741a;
+      --warning-ink: #7c520a;
+      --warning-soft: color-mix(in srgb, #a8741a 16%, transparent);
+      --danger: #b44634;
+      --danger-soft: color-mix(in srgb, #b44634 15%, transparent);
+      --purple: #834c6c;
+      --purple-soft: color-mix(in srgb, #834c6c 15%, transparent);
+      --user-bubble: #e2ebdc;
+      --assistant-bubble: #fafcf8;
+      --btn-primary-fg: #ffffff;
+      --scrim-bg: rgba(36, 27, 21, 0.28);
+      --shadow-elevated: 0 12px 30px rgba(36, 27, 21, 0.09), 0 2px 8px rgba(36, 27, 21, 0.05);
     }
 
-    [data-theme="WarmSand"] {
+    [data-theme="BohemianOchreSun"] {
       color-scheme: light;
-      --bg-canvas: #f6f2e9;
-      --bg-activity: #e7dfd0;
-      --bg-sidebar: #ede6d8;
-      --bg-surface: #fcfaf5;
-      --bg-elevated: #e6decb;
-      --bg-input: #fffdf9;
-      --bg-glass: rgba(252, 250, 245, 0.9);
-      --border-subtle: rgba(68, 55, 38, 0.1);
-      --border-strong: rgba(68, 55, 38, 0.18);
-      --text-primary: #29231b;
-      --text-secondary: #5c5142;
-      --text-muted: #8a7c68;
-      --accent: #b45309;
-      --accent-hover: #92400e;
-      --accent-soft: rgba(180, 83, 9, 0.12);
-      --accent-border: rgba(180, 83, 9, 0.35);
-      --success: #15803d;
-      --warning: #a16207;
-      --danger: #b91c1c;
-      --purple: #7e22ce;
-      --user-bubble: #f4ead8;
-      --assistant-bubble: #fcfaf5;
-      --shadow-elevated: 0 10px 28px rgba(41, 35, 27, 0.1);
+      --bg-canvas: #f6ebd2;
+      --bg-activity: #e9d8b5;
+      --bg-sidebar: #efe1c2;
+      --bg-surface: #fffbf0;
+      --bg-elevated: #e8d7b3;
+      --bg-input: #fffdf6;
+      --bg-glass: color-mix(in srgb, #fffbf0 88%, transparent);
+      --border-subtle: #e3d0ab;
+      --border-strong: #d1ba8f;
+      --text-primary: #2b2013;
+      --text-secondary: #634e35;
+      --text-muted: #8f785b;
+      --accent: #b3541e;
+      --accent-hover: #924113;
+      --accent-soft: #f3dec5;
+      --accent-border: color-mix(in srgb, #b3541e 44%, transparent);
+      --success: #3c6e47;
+      --success-soft: color-mix(in srgb, #3c6e47 15%, transparent);
+      --warning: #a66f0c;
+      --warning-ink: #7c520a;
+      --warning-soft: color-mix(in srgb, #a66f0c 16%, transparent);
+      --danger: #b3392e;
+      --danger-soft: color-mix(in srgb, #b3392e 15%, transparent);
+      --purple: #82425c;
+      --purple-soft: color-mix(in srgb, #82425c 15%, transparent);
+      --user-bubble: #f2e2c4;
+      --assistant-bubble: #fffbf0;
+      --btn-primary-fg: #fffbf0;
+      --scrim-bg: rgba(36, 27, 21, 0.28);
+      --shadow-elevated: 0 12px 30px rgba(36, 27, 21, 0.09), 0 2px 8px rgba(36, 27, 21, 0.05);
     }
 
     :root {
-      --font-sans: "Inter", "Noto Sans", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      --font-mono: "JetBrains Mono", "DejaVu Sans Mono", "Noto Sans Mono", "Fira Code", monospace;
-      --font-size-ui: 14px;
-      --font-size-code: 13px;
+      --font-display: Georgia, "Liberation Serif", "DejaVu Serif", "Noto Serif", serif;
+      --font-sans: "Lato", "Noto Sans", "DejaVu Sans", "Liberation Sans", system-ui, sans-serif;
+      --font-mono: "JetBrains Mono", "DejaVu Sans Mono", "Noto Sans Mono", "Liberation Mono", monospace;
+      --font-size-ui: 14.5px;
+      --font-size-code: 13.5px;
       --pad-card: 12px;
       --gap-base: 9px;
+      --turn-pad: 14px 16px;
+      --fleet-row-h: 32px;
       --radius-sm: 6px;
-      --radius-md: 8px;
-      --radius-lg: 12px;
+      --radius-md: 10px;
+      --radius-lg: 14px;
+      --radius-pill: 999px;
       --transition: 130ms cubic-bezier(0.16, 1, 0.3, 1);
-      --sidebar-w: 265px;
+      --sidebar-w: 278px;
       --inspector-w: 275px;
-      --bottom-h: 210px;
+      --bottom-h: 225px;
       --split-ratio: 50%;
     }
 
     [data-density="Compact"] {
       --pad-card: 8px;
       --gap-base: 6px;
+      --turn-pad: 10px 14px;
+      --fleet-row-h: 26px;
     }
     [data-density="Comfortable"] {
       --pad-card: 12px;
       --gap-base: 9px;
+      --turn-pad: 14px 16px;
+      --fleet-row-h: 32px;
     }
     [data-density="Spacious"] {
       --pad-card: 18px;
       --gap-base: 13px;
+      --turn-pad: 18px 22px;
+      --fleet-row-h: 38px;
     }
 
     * { box-sizing: border-box; margin: 0; padding: 0; }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { transition: none !important; animation: none !important; }
+    }
 
     html, body {
       width: 100%;
@@ -424,13 +491,14 @@
       white-space: nowrap;
     }
     .badge.accent { background: var(--accent-soft); color: var(--accent); border-color: var(--accent-border); }
-    .badge.success { background: var(--success-soft); color: var(--success); border-color: rgba(63,185,80,0.3); }
-    .badge.warning { background: var(--warning-soft); color: var(--warning); border-color: rgba(227,179,65,0.35); }
-    .badge.danger { background: var(--danger-soft); color: var(--danger); border-color: rgba(248,81,73,0.35); }
-    .badge.purple { background: var(--purple-soft); color: var(--purple); border-color: rgba(188,140,255,0.35); }
+    .badge.success { background: var(--success-soft); color: var(--success); border-color: color-mix(in srgb, var(--success) 32%, transparent); }
+    .badge.warning { background: var(--warning-soft); color: var(--warning-ink); border-color: color-mix(in srgb, var(--warning) 36%, transparent); }
+    .badge.danger { background: var(--danger-soft); color: var(--danger); border-color: color-mix(in srgb, var(--danger) 36%, transparent); }
+    .badge.purple { background: var(--purple-soft); color: var(--purple); border-color: color-mix(in srgb, var(--purple) 36%, transparent); }
 
-    .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--text-muted); }
+    .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--text-muted); flex-shrink: 0; }
     .dot.online { background: var(--success); box-shadow: 0 0 8px var(--success); }
+    .dot.warn { background: var(--warning); box-shadow: 0 0 7px color-mix(in srgb, var(--warning) 60%, transparent); }
     .dot.offline { background: var(--danger); }
 
     .btn {
@@ -451,11 +519,11 @@
       white-space: nowrap;
     }
     .btn:hover { border-color: var(--accent); background: var(--bg-surface); }
-    .btn.primary { background: var(--accent); border-color: var(--accent); color: #090b10; font-weight: 600; }
+    .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--btn-primary-fg); font-weight: 600; }
     .btn.primary:hover { background: var(--accent-hover); }
     .btn.ghost { background: transparent; border-color: transparent; color: var(--text-secondary); }
     .btn.ghost:hover { background: var(--bg-elevated); color: var(--text-primary); }
-    .btn.danger { background: var(--danger-soft); border-color: rgba(248, 81, 73, 0.4); color: var(--danger); }
+    .btn.danger { background: var(--danger-soft); border-color: color-mix(in srgb, var(--danger) 42%, transparent); color: var(--danger); }
     .btn.sm { padding: 3px 8px; font-size: 0.77rem; }
 
     /* Workbench Frame */
@@ -521,7 +589,7 @@
       padding: 0 3px;
       border-radius: 99px;
       background: var(--accent);
-      color: #090b10;
+      color: var(--btn-primary-fg);
       font-size: 0.65rem;
       font-weight: 700;
       display: flex;
@@ -920,7 +988,7 @@
       padding: 0;
     }
     .chat-turn {
-      padding: 14px 16px;
+      padding: var(--turn-pad);
       border-bottom: 1px solid var(--border-subtle);
       display: flex;
       flex-direction: column;
@@ -928,12 +996,12 @@
       background: transparent;
     }
     .chat-turn.user {
-      background: color-mix(in srgb, var(--bg-surface) 70%, transparent);
+      background: color-mix(in srgb, var(--user-bubble) 72%, transparent);
       border-left: 2px solid var(--accent);
       padding-left: 14px;
     }
     .chat-turn.system {
-      background: color-mix(in srgb, var(--warning) 7%, transparent);
+      background: color-mix(in srgb, var(--warning) 8%, transparent);
       border-left: 2px solid var(--warning);
       padding-left: 14px;
     }
@@ -1073,11 +1141,11 @@
       padding: 2px 10px;
       white-space: pre-wrap;
       cursor: pointer;
-      border-left: 3px solid transparent;
+      border-left: 2px solid transparent;
     }
     .diff-line:hover { background: var(--bg-elevated); }
-    .diff-line.add { background: rgba(63, 185, 80, 0.12); color: var(--success); border-left-color: var(--success); }
-    .diff-line.del { background: rgba(248, 81, 73, 0.12); color: var(--danger); border-left-color: var(--danger); }
+    .diff-line.add { background: color-mix(in srgb, var(--success) 13%, transparent); color: var(--success); border-left-color: var(--success); }
+    .diff-line.del { background: color-mix(in srgb, var(--danger) 13%, transparent); color: var(--danger); border-left-color: var(--danger); }
     .diff-line.hunk { color: var(--accent); font-weight: 600; background: var(--accent-soft); }
 
     /* Graph Canvas */
@@ -1120,7 +1188,7 @@
       display: none;
       position: fixed;
       inset: 0;
-      background: rgba(0, 0, 0, 0.62);
+      background: var(--scrim-bg);
       backdrop-filter: blur(4px);
       z-index: 200;
       align-items: center;
@@ -1130,8 +1198,8 @@
     .modal-backdrop.open { display: flex; }
     .modal-card {
       width: 100%;
-      max-width: 560px;
-      background: var(--bg-surface);
+      max-width: 580px;
+      background: var(--bg-elevated);
       border: 1px solid var(--border-strong);
       border-radius: var(--radius-lg);
       box-shadow: var(--shadow-elevated);
@@ -1590,6 +1658,322 @@
     }
     .md-prose th { background: var(--bg-elevated); font-weight: 600; }
     .md-prose hr { border: none; border-top: 1px solid var(--border-subtle); margin: 8px 0; }
+
+    /* Editorial Bohemian Display & Tactile Swatch Gallery */
+    .display-heading {
+      font-family: var(--font-display);
+      font-weight: 600;
+      letter-spacing: -0.02em;
+      line-height: 1.25;
+      color: var(--text-primary);
+    }
+    .bohemian-gallery-group {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+      gap: 8px;
+    }
+    .bohemian-swatch {
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      padding: 10px 11px;
+      border-radius: var(--radius-md);
+      border: 1px solid var(--border-strong);
+      background: var(--bg-input);
+      color: var(--text-primary);
+      text-align: left;
+      cursor: pointer;
+      transition: all var(--transition);
+    }
+    .bohemian-swatch:hover {
+      border-color: var(--accent);
+      background: var(--bg-elevated);
+      transform: translateY(-1px);
+    }
+    .bohemian-swatch.active {
+      border-color: var(--accent);
+      box-shadow: inset 0 0 0 1px var(--accent);
+      background: var(--accent-soft);
+    }
+    .swatch-chips {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .swatch-chip {
+      width: 18px;
+      height: 18px;
+      border-radius: 5px;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      flex-shrink: 0;
+    }
+
+    /* Needs You Queue & Worktree Fleet */
+    .needs-you-panel {
+      border: 1px solid color-mix(in srgb, var(--warning) 42%, var(--border-subtle));
+      background: color-mix(in srgb, var(--warning) 8%, var(--bg-surface));
+      border-radius: var(--radius-md);
+      padding: 7px 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .needs-you-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      cursor: pointer;
+      font-size: 0.77rem;
+      font-weight: 700;
+      color: var(--warning-ink);
+    }
+    .needs-you-item {
+      padding: 6px 8px;
+      border-radius: var(--radius-sm);
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      cursor: pointer;
+      transition: border-color var(--transition);
+    }
+    .needs-you-item:hover { border-color: var(--warning); }
+    .fleet-section-title {
+      font-size: 0.71rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--text-muted);
+      margin-top: 4px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .fleet-card {
+      padding: 7px 9px;
+      min-height: var(--fleet-row-h);
+      border-radius: var(--radius-md);
+      border: 1px solid var(--border-subtle);
+      background: var(--bg-surface);
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      cursor: pointer;
+      transition: all var(--transition);
+    }
+    .fleet-card:hover { border-color: var(--border-strong); background: var(--bg-elevated); }
+    .fleet-card.active { border-color: var(--accent); background: var(--accent-soft); }
+    .folder-ws-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 7px;
+      border-radius: var(--radius-pill);
+      font-size: 0.71rem;
+      font-weight: 600;
+      background: var(--purple-soft);
+      color: var(--purple);
+      border: 1px solid color-mix(in srgb, var(--purple) 36%, transparent);
+    }
+
+    /* Jump / Command Palette */
+    .jump-palette-wrap {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .jump-palette-input-wrap {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 4px 10px;
+      background: var(--bg-input);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-md);
+    }
+    .jump-palette-input-wrap:focus-within { border-color: var(--accent); }
+    .jump-palette-input {
+      flex: 1;
+      border: none;
+      background: transparent;
+      color: var(--text-primary);
+      font-family: inherit;
+      font-size: 0.92rem;
+      padding: 6px 2px;
+      outline: none;
+    }
+    .jump-palette-pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+    }
+    .jump-palette-pill {
+      padding: 3px 9px;
+      border-radius: var(--radius-pill);
+      border: 1px solid var(--border-strong);
+      background: var(--bg-surface);
+      color: var(--text-secondary);
+      font-size: 0.75rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all var(--transition);
+    }
+    .jump-palette-pill.active {
+      background: var(--accent-soft);
+      color: var(--accent);
+      border-color: var(--accent-border);
+    }
+    .jump-palette-list {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      max-height: 46vh;
+      overflow-y: auto;
+    }
+    .jump-palette-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      width: 100%;
+      padding: 8px 10px;
+      border-radius: var(--radius-sm);
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text-primary);
+      text-align: left;
+      cursor: pointer;
+      font-family: inherit;
+    }
+    .jump-palette-item:hover { background: var(--bg-surface); }
+    .jump-palette-item[data-selected="true"] {
+      background: var(--accent-soft);
+      border-color: var(--accent-border);
+      box-shadow: inset 2px 0 0 var(--accent);
+    }
+    .jump-palette-footer {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+      padding-top: 8px;
+      border-top: 1px solid var(--border-subtle);
+      font-size: 0.73rem;
+      color: var(--text-muted);
+    }
+    .keycap {
+      font-family: var(--font-mono);
+      font-size: 0.7rem;
+      background: var(--bg-input);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-sm);
+      padding: 1px 5px;
+      color: var(--text-secondary);
+    }
+
+    /* Diff Review + Split Diff + Commit & Draft PR Composer */
+    .diff-workbench {
+      display: grid;
+      grid-template-columns: minmax(170px, 220px) 1fr;
+      gap: 10px;
+      align-items: start;
+    }
+    @media (max-width: 900px) {
+      .diff-workbench { grid-template-columns: 1fr; }
+    }
+    .diff-file-nav {
+      background: var(--bg-input);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-sm);
+      padding: 6px;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      max-height: 360px;
+      overflow-y: auto;
+    }
+    .diff-file-btn {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      width: 100%;
+      padding: 5px 7px;
+      border-radius: var(--radius-sm);
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text-secondary);
+      font-family: var(--font-mono);
+      font-size: 0.74rem;
+      cursor: pointer;
+      text-align: left;
+    }
+    .diff-file-btn:hover { background: var(--bg-elevated); color: var(--text-primary); }
+    .diff-file-btn.active { background: var(--accent-soft); color: var(--accent); border-color: var(--accent-border); }
+    .diff-split-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      border-bottom: 1px solid var(--border-subtle);
+    }
+    .diff-split-cell {
+      font-family: var(--font-mono);
+      font-size: var(--font-size-code);
+      padding: 2px 8px;
+      white-space: pre-wrap;
+      word-break: break-word;
+      border-right: 1px solid var(--border-subtle);
+      cursor: pointer;
+    }
+    .diff-split-cell.add { background: color-mix(in srgb, var(--success) 13%, transparent); color: var(--success); border-left: 2px solid var(--success); }
+    .diff-split-cell.del { background: color-mix(in srgb, var(--danger) 13%, transparent); color: var(--danger); border-left: 2px solid var(--danger); }
+    .diff-composer-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+      gap: 10px;
+    }
+
+    /* Terminal / Sandbox Console & Design Mode Floating Toolbar */
+    .console-shell {
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      height: 100%;
+    }
+    .console-log {
+      flex: 1;
+      min-height: 70px;
+      max-height: 140px;
+      overflow-y: auto;
+      background: var(--bg-input);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-sm);
+      padding: 7px 10px;
+      font-family: var(--font-mono);
+      font-size: var(--font-size-code);
+      line-height: 1.42;
+      color: var(--text-secondary);
+      white-space: pre-wrap;
+    }
+    .design-mode-toolbar {
+      position: fixed;
+      bottom: 38px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 160;
+      display: inline-flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+      padding: 6px 10px;
+      border-radius: var(--radius-pill);
+      background: var(--bg-elevated);
+      border: 1.5px solid var(--accent-border);
+      box-shadow: var(--shadow-elevated);
+    }
   </style>
 </head>
 <body>
@@ -1649,12 +2033,13 @@
           <div class="menu-item">
             <button class="menu-trigger">Estilos</button>
             <div class="menu-dropdown">
-              <button class="menu-option" data-act="set-theme" data-theme="OrcaDark"><span>Tema: Corvus Dark</span></button>
-              <button class="menu-option" data-act="set-theme" data-theme="OrcaMidnight"><span>Tema: Corvus Midnight</span></button>
-              <button class="menu-option" data-act="set-theme" data-theme="CarbonMono"><span>Tema: Carbon Mono</span></button>
-              <button class="menu-option" data-act="set-theme" data-theme="NordicFrost"><span>Tema: Nordic Frost</span></button>
-              <button class="menu-option" data-act="set-theme" data-theme="PaperLight"><span>Tema: Paper Light</span></button>
-              <button class="menu-option" data-act="set-theme" data-theme="WarmSand"><span>Tema: Warm Sand</span></button>
+              <button class="menu-option" data-act="set-theme" data-theme="BohemianEspresso"><span>Bohemian Espresso · Oscuro</span></button>
+              <button class="menu-option" data-act="set-theme" data-theme="BohemianTerracottaDusk"><span>Bohemian Terracotta Dusk · Oscuro</span></button>
+              <button class="menu-option" data-act="set-theme" data-theme="BohemianVelvetIndigo"><span>Bohemian Velvet Indigo · Oscuro</span></button>
+              <div class="menu-sep"></div>
+              <button class="menu-option" data-act="set-theme" data-theme="BohemianParchment"><span>Bohemian Parchment · Claro</span></button>
+              <button class="menu-option" data-act="set-theme" data-theme="BohemianSageStudio"><span>Bohemian Sage Studio · Claro</span></button>
+              <button class="menu-option" data-act="set-theme" data-theme="BohemianOchreSun"><span>Bohemian Ochre Sun · Claro</span></button>
               <div class="menu-sep"></div>
               <button class="menu-option" data-act="font-delta" data-delta="1"><span>Aumentar fuente (+)</span></button>
               <button class="menu-option" data-act="font-delta" data-delta="-1"><span>Reducir fuente (-)</span></button>
@@ -1710,6 +2095,7 @@
       </div>
 
       <div class="topbar-right">
+        <span id="needs-you-top-pill" class="badge warning hidden" data-act="focus-needs-you" style="cursor:pointer" title="Elementos que requieren tu atención (Needs You)">⚠ <span id="needs-you-top-n">0</span> Needs You</span>
         <span id="daemon-badge" class="badge danger" data-act="ensure-daemon" style="cursor:pointer" title="Clic para iniciar o reconectar corvusd">
           <span class="dot offline"></span>
           <span class="hide-md">corvusd offline</span>
@@ -1814,6 +2200,7 @@
             <div class="tabbar">
               <div class="tabbar-list" id="tabbar-0"></div>
               <div class="tabbar-actions">
+                <button class="btn sm ghost" data-act="toggle-chat-terminal" title="Alternar Chat ↔ Terminal/Sandbox (Ctrl+J)">⌨ Terminal</button>
                 <button class="icon-btn" data-act="new-editor-in" data-pane="0" title="Nuevo archivo en Grupo 1">+</button>
                 <button class="icon-btn" data-act="move-active-tab" data-pane="0" title="Mover pestaña al otro grupo (⇄)">⇄</button>
                 <button class="icon-btn" data-act="cycle-split" title="Dividir / Cambiar diseño (Ctrl+\)">◫</button>
@@ -1829,6 +2216,7 @@
             <div class="tabbar">
               <div class="tabbar-list" id="tabbar-1"></div>
               <div class="tabbar-actions">
+                <button class="btn sm ghost" data-act="toggle-chat-terminal" title="Alternar Chat ↔ Terminal/Sandbox (Ctrl+J)">⌨ Terminal</button>
                 <button class="icon-btn" data-act="new-chat-in" data-pane="1" title="Nuevo Chat en Grupo 2">+</button>
                 <button class="icon-btn" data-act="move-active-tab" data-pane="1" title="Mover pestaña al Grupo 1 (⇄)">⇄</button>
                 <button class="icon-btn" data-act="set-split" data-mode="single" title="Cerrar división">×</button>
@@ -1848,7 +2236,7 @@
               <button class="bottom-tab" id="bt-checkpoints" data-act="bottom-tab" data-tab="checkpoints">Checkpoints (<span id="bt-cp-n">0</span>)</button>
               <button class="bottom-tab" id="bt-annotations" data-act="bottom-tab" data-tab="annotations">Anotaciones (<span id="bt-ann-n">0</span>)</button>
               <button class="bottom-tab" id="bt-logs" data-act="bottom-tab" data-tab="logs">Salida</button>
-              <button class="bottom-tab" id="bt-console" data-act="bottom-tab" data-tab="console">Consola Rápida</button>
+              <button class="bottom-tab" id="bt-console" data-act="bottom-tab" data-tab="console">Terminal / Sandbox</button>
             </div>
             <button class="icon-btn" data-act="toggle-bottom" title="Ocultar panel inferior (Ctrl+J)">×</button>
           </div>
@@ -1882,6 +2270,9 @@
     <div class="modal-card" id="modal-content"></div>
   </div>
 
+  <!-- Design Mode Floating Toolbar -->
+  <div class="design-mode-toolbar hidden" id="design-mode-toolbar"></div>
+
   <!-- Toast Notifications -->
   <div class="toast-stack" id="toast-stack" aria-live="polite"></div>
 
@@ -1908,6 +2299,24 @@
       plus: '<svg class="icon" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>'
     };
 
+    const BOHEMIAN_THEMES = [
+      { id: 'BohemianEspresso', name: 'Bohemian Espresso', mode: 'dark', desc: 'Espresso tostado + terracota cálida', accent: '#d97248', swatches: ['#17120f', '#1d1713', '#261f1a', '#d97248', '#7aa874'] },
+      { id: 'BohemianTerracottaDusk', name: 'Bohemian Terracotta Dusk', mode: 'dark', desc: 'Arcilla adobe + oro azafrán', accent: '#e8a845', swatches: ['#1e1411', '#261915', '#30201b', '#e8a845', '#82ad70'] },
+      { id: 'BohemianVelvetIndigo', name: 'Bohemian Velvet Indigo', mode: 'dark', desc: 'Índigo botánico + latón antiguo', accent: '#d9a452', swatches: ['#15141f', '#1b1a29', '#232134', '#d9a452', '#75b095'] },
+      { id: 'BohemianParchment', name: 'Bohemian Parchment', mode: 'light', desc: 'Papel algodón + tinta nogal', accent: '#b84a27', swatches: ['#f7f0e2', '#f0e7d5', '#fffcf5', '#b84a27', '#3b6e4c'] },
+      { id: 'BohemianSageStudio', name: 'Bohemian Sage Studio', mode: 'light', desc: 'Yeso salvia + oliva botánico', accent: '#476b4b', swatches: ['#edf1e9', '#e5ece0', '#fafcf8', '#476b4b', '#2f7048'] },
+      { id: 'BohemianOchreSun', name: 'Bohemian Ochre Sun', mode: 'light', desc: 'Arenisca ocre + cobre quemado', accent: '#b3541e', swatches: ['#f6ebd2', '#efe1c2', '#fffbf0', '#b3541e', '#3c6e47'] }
+    ];
+
+    const LEGACY_THEME_MAP = {
+      OrcaDark: 'BohemianEspresso',
+      OrcaMidnight: 'BohemianTerracottaDusk',
+      CarbonMono: 'BohemianVelvetIndigo',
+      NordicFrost: 'BohemianVelvetIndigo',
+      PaperLight: 'BohemianParchment',
+      WarmSand: 'BohemianOchreSun'
+    };
+
     const App = {
       token: '',
       deferredInstallPrompt: null,
@@ -1923,7 +2332,37 @@
         selectedSessionId: null,
         workspaceRoot: '',
         workspaceIsGit: true,
+        gitBranch: null,
+        gitRemoteSlug: null,
         gitSubrepos: [],
+        needsYouCollapsed: false,
+        diffViewMode: 'unified',
+        diffSelectedFile: null,
+        diffCommitMsg: '',
+        diffCommitStageAll: true,
+        prForm: {
+          repo: '',
+          base: 'main',
+          head: '',
+          title: '',
+          body: '',
+          isDraft: true,
+          secretName: 'GITHUB_TOKEN',
+          linkedIssue: ''
+        },
+        prIssues: [],
+        consoleMode: 'sandbox',
+        consoleByoaPreset: 'claude',
+        consoleEntries: [],
+        jumpPalette: { open: false, query: '', scope: 'all', selectedIdx: 0, items: [] },
+        designModeActive: false,
+        designCdpHost: '127.0.0.1:9222',
+        designCdpSelector: 'body',
+        designCdpInstruction: '',
+        designCdpTargets: [],
+        designSelectedWsUrl: '',
+        designSnapshot: null,
+        designViewport: '1440',
         fileTree: [],
         expandedDirs: {},
         dirChildren: {},
@@ -1998,11 +2437,11 @@
         logs: [],
         settings: {
           appearance: {
-            theme: 'OrcaDark',
+            theme: 'BohemianEspresso',
             ui_font: 'NotoSans',
             mono_font: 'DejaVuSansMono',
-            ui_font_size: 14,
-            code_font_size: 13,
+            ui_font_size: 14.5,
+            code_font_size: 13.5,
             density: 'Comfortable'
           },
           voice: {
@@ -2117,9 +2556,36 @@
         }
       },
 
+      normalizeBohemianTheme(theme) {
+        const raw = String(theme || '').trim();
+        if (LEGACY_THEME_MAP[raw]) return LEGACY_THEME_MAP[raw];
+        if (BOHEMIAN_THEMES.some(t => t.id === raw)) return raw;
+        return 'BohemianEspresso';
+      },
+
+      migrateLocalStorageTheme() {
+        try {
+          const savedLegacy = localStorage.getItem('corvus_theme') || localStorage.getItem('corvus_bohemian_theme_v1');
+          if (savedLegacy) {
+            const migrated = this.normalizeBohemianTheme(savedLegacy);
+            this.state.settings.appearance.theme = migrated;
+            localStorage.setItem('corvus_bohemian_theme_v1', migrated);
+            if (localStorage.getItem('corvus_theme')) localStorage.removeItem('corvus_theme');
+          }
+          const layoutRaw = JSON.parse(localStorage.getItem('corvus_workbench_layout_v1') || 'null');
+          if (layoutRaw && typeof layoutRaw === 'object' && layoutRaw.theme) {
+            layoutRaw.theme = this.normalizeBohemianTheme(layoutRaw.theme);
+            this.state.settings.appearance.theme = layoutRaw.theme;
+            localStorage.setItem('corvus_workbench_layout_v1', JSON.stringify(layoutRaw));
+          }
+        } catch (_) {}
+      },
+
       async init() {
         this.initTokenSecurity();
         this.loadLayout();
+        this.migrateLocalStorageTheme();
+        this.applyAppearance();
         if (window.innerWidth < 820) {
           this.layout.splitMode = 'single';
           this.layout.showSidebar = false;
@@ -2327,6 +2793,7 @@
 
       closeModal(result = null) {
         document.getElementById('modal-backdrop').classList.remove('open');
+        if (this.state.jumpPalette) this.state.jumpPalette.open = false;
         if (this._modalResolver) {
           const resolve = this._modalResolver;
           this._modalResolver = null;
@@ -2460,7 +2927,16 @@
             this.state.workspaceRoot = data.workspace_root;
           }
           this.state.workspaceIsGit = data.workspace_is_git !== false;
+          this.state.gitBranch = data.git_branch || null;
+          this.state.gitRemoteSlug = data.git_remote_slug || null;
           this.state.gitSubrepos = data.git_subrepos || [];
+          if (!this.state.prForm.repo && data.git_remote_slug) {
+            this.state.prForm.repo = data.git_remote_slug;
+          }
+          const activeSess = this.state.sessions.find(s => s.session_id === this.state.selectedSessionId);
+          if (!this.state.prForm.head && (activeSess?.branch_name || data.git_branch)) {
+            this.state.prForm.head = activeSess?.branch_name || data.git_branch || '';
+          }
           this.state.accounts = data.accounts || [];
           this.state.cliAccounts = data.cli_accounts || [];
           if (data.extensions) this.state.extensions = data.extensions;
@@ -2476,6 +2952,8 @@
               .catch(() => {});
           }
           if (data.settings) {
+            const migrated = this.normalizeBohemianTheme(data.settings.appearance?.theme);
+            data.settings.appearance = { ...(data.settings.appearance || {}), theme: migrated };
             this.state.settings = data.settings;
             this.applyAppearance();
           }
@@ -2514,15 +2992,23 @@
 
       applyAppearance() {
         const app = this.state.settings.appearance;
-        document.documentElement.setAttribute('data-theme', app.theme || 'OrcaDark');
+        const themeId = this.normalizeBohemianTheme(app.theme);
+        app.theme = themeId;
+        document.documentElement.setAttribute('data-theme', themeId);
         document.documentElement.setAttribute('data-density', app.density || 'Comfortable');
-        document.documentElement.style.setProperty('--font-size-ui', `${app.ui_font_size || 14}px`);
-        document.documentElement.style.setProperty('--font-size-code', `${app.code_font_size || 13}px`);
+        const themeMeta = BOHEMIAN_THEMES.find(t => t.id === themeId);
+        const metaEl = document.getElementById('meta-theme-color');
+        if (metaEl && themeMeta) metaEl.setAttribute('content', themeMeta.accent);
+        try { localStorage.setItem('corvus_bohemian_theme_v1', themeId); } catch (_) {}
+        document.documentElement.style.setProperty('--font-size-ui', `${app.ui_font_size || 14.5}px`);
+        document.documentElement.style.setProperty('--font-size-code', `${app.code_font_size || 13.5}px`);
         const fontMap = {
-          NotoSans: '"Inter", "Noto Sans", system-ui, sans-serif',
-          Lato: '"Lato", "Inter", system-ui, sans-serif',
+          NotoSans: '"Lato", "Noto Sans", "DejaVu Sans", system-ui, sans-serif',
+          Lato: '"Lato", "Noto Sans", system-ui, sans-serif',
           DejaVuSans: '"DejaVu Sans", system-ui, sans-serif',
           LiberationSans: '"Liberation Sans", Arial, sans-serif',
+          LiberationSerif: 'Georgia, "Liberation Serif", "DejaVu Serif", serif',
+          DejaVuSerif: '"DejaVu Serif", Georgia, serif',
           Ubuntu: '"Noto Sans Display", "Ubuntu", sans-serif'
         };
         const monoMap = {
@@ -2546,9 +3032,10 @@
       },
 
       setTheme(theme) {
-        this.state.settings.appearance.theme = theme;
+        this.state.settings.appearance.theme = this.normalizeBohemianTheme(theme);
         this.saveSettings();
         this.renderChrome();
+        this.renderPanes();
       },
       setDensity(density) {
         this.state.settings.appearance.density = density;
@@ -2556,13 +3043,13 @@
       },
       adjustFontSize(delta) {
         const a = this.state.settings.appearance;
-        a.ui_font_size = Math.min(22, Math.max(11, (a.ui_font_size || 14) + delta));
-        a.code_font_size = Math.min(22, Math.max(10, (a.code_font_size || 13) + delta));
+        a.ui_font_size = Math.min(22, Math.max(11, (a.ui_font_size || 14.5) + delta));
+        a.code_font_size = Math.min(22, Math.max(10, (a.code_font_size || 13.5) + delta));
         this.saveSettings();
       },
       resetTypography() {
-        this.state.settings.appearance.ui_font_size = 14;
-        this.state.settings.appearance.code_font_size = 13;
+        this.state.settings.appearance.ui_font_size = 14.5;
+        this.state.settings.appearance.code_font_size = 13.5;
         this.saveSettings();
       },
 
@@ -3346,6 +3833,7 @@
         this.renderSidebar();
         this.renderInspector();
         this.renderBottomDock();
+        this.renderDesignModeToolbar();
       },
 
       renderPanes() {
@@ -3356,6 +3844,46 @@
           this.renderTabBar(1);
           this.renderViewport(1);
         }
+      },
+
+      getNeedsYouItems() {
+        const items = [];
+        for (const p of (this.state.inbox || [])) {
+          if (p.status === 'pending') {
+            items.push({
+              kind: 'inbox',
+              id: p.id,
+              title: p.title || 'Aprobación Inbox',
+              detail: `${p.kind || 'gate'} · System-One ${(Number(p.confidence || 0) * 100).toFixed(0)}%`,
+              severity: 'warning'
+            });
+          }
+        }
+        const seenSessions = new Set();
+        for (const s of (this.state.sessions || [])) {
+          if (s.status === 'error') {
+            seenSessions.add(s.session_id);
+            items.push({
+              kind: 'session',
+              id: s.session_id,
+              title: s.branch_name || `Sesión ${String(s.session_id).slice(0, 8)}`,
+              detail: 'Sesión bloqueada o con error',
+              severity: 'danger'
+            });
+          }
+        }
+        for (const h of (this.state.chatHistory || [])) {
+          if (h.status === 'error' && !seenSessions.has(h.session_id)) {
+            items.push({
+              kind: 'session',
+              id: h.session_id,
+              title: h.title || `Chat ${String(h.session_id).slice(0, 8)}`,
+              detail: 'Requiere revisión tras fallo',
+              severity: 'warning'
+            });
+          }
+        }
+        return items;
       },
 
       renderTopBadges() {
@@ -3381,14 +3909,23 @@
         const activeSession = this.state.sessions.find(s => s.session_id === this.state.selectedSessionId);
         const model = activeSession ? activeSession.model : (this.state.settings.default_model || 'gemma4:e4b-it-qat');
         document.getElementById('status-model').textContent = model;
-        document.getElementById('status-branch').textContent = activeSession
+        const branchText = activeSession
           ? `⑂ ${activeSession.branch_name || activeSession.session_id.slice(0, 8)}`
-          : `⑂ ${wsLeaf}`;
+          : (this.state.workspaceIsGit ? `⑂ ${this.state.gitBranch || wsLeaf}` : `📁 ${wsLeaf} (Folder)`);
+        document.getElementById('status-branch').textContent = branchText;
 
         const pendingInbox = (this.state.inbox || []).filter(p => p.status === 'pending').length;
         const inboxBadge = document.getElementById('act-inbox-count');
         inboxBadge.textContent = String(pendingInbox);
         inboxBadge.classList.toggle('hidden', pendingInbox === 0);
+
+        const needsYouItems = this.getNeedsYouItems();
+        const nyPill = document.getElementById('needs-you-top-pill');
+        const nyNum = document.getElementById('needs-you-top-n');
+        if (nyPill && nyNum) {
+          nyNum.textContent = String(needsYouItems.length);
+          nyPill.classList.toggle('hidden', needsYouItems.length === 0);
+        }
 
         document.getElementById('bt-events-n').textContent = String((this.state.events || []).length);
         document.getElementById('bt-cp-n').textContent = String((this.state.checkpoints || []).length);
@@ -3495,6 +4032,102 @@
         );
       },
 
+      renderNeedsYouSectionHtml() {
+        const items = this.getNeedsYouItems();
+        if (!items.length) return '';
+        const capped = items.slice(0, 5);
+        const extra = items.length - capped.length;
+        return `
+          <div class="needs-you-panel" id="needs-you-queue">
+            <div class="needs-you-header" data-act="toggle-needs-you-fold">
+              <span style="display:flex;align-items:center;gap:6px">
+                <span class="dot warn"></span>
+                <span>Needs You (${items.length})</span>
+              </span>
+              <span>${this.state.needsYouCollapsed ? '▸' : '▾'}</span>
+            </div>
+            ${this.state.needsYouCollapsed ? '' : `
+              <div style="display:flex;flex-direction:column;gap:5px">
+                ${capped.map(it => `
+                  <div class="needs-you-item" data-act="needs-you-open" data-kind="${this.escapeAttr(it.kind)}" data-id="${this.escapeAttr(it.id)}">
+                    <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+                      <strong style="font-size:0.78rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${this.escape(it.title)}</strong>
+                      <span class="badge ${it.severity === 'danger' ? 'danger' : 'warning'}">${it.kind === 'inbox' ? 'Inbox' : 'Bloqueo'}</span>
+                    </div>
+                    <div style="font-size:0.72rem;color:var(--text-secondary)">${this.escape(it.detail)}</div>
+                  </div>
+                `).join('')}
+                ${extra > 0 ? `<button class="btn sm ghost" data-act="open-singleton" data-kind="Inbox" data-title="Inbox">+${extra} más en Inbox Zero-Trust…</button>` : ''}
+              </div>
+            `}
+          </div>
+        `;
+      },
+
+      renderWorktreeFleetCards() {
+        const wsLeaf = (this.state.workspaceRoot || '').split('/').filter(Boolean).pop() || 'workspace';
+        const isGit = this.state.workspaceIsGit;
+        const sessions = this.state.sessions || [];
+        const diff = this.state.diff;
+        const pendingCount = (this.state.inbox || []).filter(p => p.status === 'pending').length;
+
+        const wsCard = `
+          <div class="fleet-card" style="cursor:default">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+              <strong style="font-size:0.8rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${this.escape(wsLeaf)}</strong>
+              ${isGit
+                ? `<span class="badge accent mono">⑂ ${this.escape(this.state.gitBranch || 'git')}</span>`
+                : `<span class="folder-ws-badge">📁 Folder Workspace</span>`}
+            </div>
+            ${!isGit ? `
+              <div style="font-size:0.72rem;color:var(--text-secondary)">Carpeta sin <code>.git</code>. Explora o inicializa Git para worktrees.</div>
+              <div style="display:flex;gap:4px;flex-wrap:wrap">
+                <button class="btn sm" data-act="init-workspace-git">Inicializar Git</button>
+                ${(this.state.gitSubrepos || []).slice(0, 2).map(sr => `<button class="btn sm ghost" data-act="open-subrepo" data-path="${this.escapeAttr(this.state.workspaceRoot + '/' + sr)}">↳ ${this.escape(sr)}</button>`).join('')}
+              </div>
+            ` : ''}
+          </div>
+        `;
+
+        const sessionCards = sessions.map(s => {
+          const active = s.session_id === this.state.selectedSessionId;
+          const isSending = Object.values(this.chats || {}).some(c => c.sessionId === s.session_id && c.sending);
+          const isBusy = s.status === 'busy' || isSending;
+          const isErr = s.status === 'error';
+          const statusPill = isErr
+            ? '<span class="badge danger">Needs You</span>'
+            : (isBusy ? '<span class="badge success">En curso</span>' : '<span class="badge">Listo</span>');
+          const diffBadge = active && diff && (diff.total_additions + diff.total_deletions > 0)
+            ? `<span class="badge accent mono">Diff +${diff.total_additions}/-${diff.total_deletions}</span>`
+            : '';
+          const dotCls = isErr ? 'offline' : (isBusy ? 'online' : (pendingCount > 0 && active ? 'warn' : ''));
+          return `
+            <div class="fleet-card ${active ? 'active' : ''}" data-act="open-history-session" data-id="${this.escapeAttr(s.session_id)}">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+                <span style="display:flex;align-items:center;gap:6px;min-width:0">
+                  <span class="dot ${dotCls}"></span>
+                  <strong class="mono" style="font-size:0.77rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${this.escape(s.branch_name || s.session_id.slice(0, 8))}</strong>
+                </span>
+                <div style="display:flex;gap:4px;flex-shrink:0">${diffBadge}${statusPill}</div>
+              </div>
+              <div class="cp-meta">
+                <span>⑂ Git Worktree</span>
+                <span>· ${this.escape(s.model || 'modelo')}</span>
+              </div>
+            </div>
+          `;
+        }).join('');
+
+        return `
+          <div class="fleet-section-title">
+            <span>Flota Worktrees &amp; Workspace</span>
+            <span class="mono">${sessions.length}</span>
+          </div>
+          ${wsCard}
+          ${sessionCards}
+        `;
+      },
+
       renderSidebarHistoryCards() {
         const items = this.filterChatHistory(this.state.chatHistory || []);
         if (!items.length) {
@@ -3503,8 +4136,10 @@
         return items.map(h => {
           const active = h.session_id === this.state.selectedSessionId;
           const repoName = String(h.repo_path || '').split('/').filter(Boolean).pop() || h.repo_path || 'repo';
-          const badgeCls = h.status === 'active' ? 'success' : (h.status === 'error' ? 'danger' : 'accent');
-          const statusTxt = h.status === 'active' ? 'activa' : (h.status || 'guardada');
+          const isSending = Object.values(this.chats || {}).some(c => c.sessionId === h.session_id && c.sending);
+          const badgeCls = h.status === 'error' ? 'danger' : ((h.status === 'active' || isSending) ? 'success' : 'accent');
+          const statusTxt = h.status === 'error' ? 'Needs You' : (isSending ? 'En curso' : (h.status === 'active' ? 'Listo' : (h.status || 'Listo')));
+          const hasBranch = Boolean(h.branch_name && h.branch_name !== '-');
           return `
             <div class="history-item ${active ? 'active' : ''}" data-act="open-history-session" data-id="${this.escapeAttr(h.session_id)}">
               <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
@@ -3512,7 +4147,7 @@
                 <span class="badge ${badgeCls}">${this.escape(statusTxt)}</span>
               </div>
               <div class="cp-meta">
-                <span>${this.escape(repoName)}</span>
+                <span>${hasBranch ? '⑂ ' + this.escape(h.branch_name) : '📁 ' + this.escape(repoName)}</span>
                 <span>· ${this.escape(h.model || 'modelo')}</span>
                 <span>· 💬 ${Number(h.message_count || 0)}</span>
                 <span>· ⚑ ${Number(h.checkpoint_count || 0)}</span>
@@ -3532,16 +4167,33 @@
               <button class="btn sm" data-act="open-history-tab" title="Abrir vista completa de Historial & Checkpoints">Checkpoints</button>
               <button class="btn sm" data-act="open-new-session" title="Crear sesión manualmente">+ Sesión</button>
             </div>
+            ${this.renderNeedsYouSectionHtml()}
+            ${this.renderWorktreeFleetCards()}
+            <div class="fleet-section-title"><span>Sesiones &amp; Historial</span></div>
             <input class="input" placeholder="Buscar chats o checkpoints…" data-input="history-filter" value="${this.escapeAttr(this.state.historyFilter)}" />
             <div id="sidebar-history-list">${this.renderSidebarHistoryCards()}</div>
           `;
         } else {
           const rootLeaf = (this.state.workspaceRoot || '').split('/').filter(Boolean).pop() || 'workspace';
+          const isGit = this.state.workspaceIsGit;
+          const subrepos = this.state.gitSubrepos || [];
           el.innerHTML = `
             <div class="tree-root-bar" title="${this.escapeAttr(this.state.workspaceRoot)}">
-              <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">🔒 ${this.escape(rootLeaf)}</span>
-              <button class="icon-btn" data-act="refresh-state" title="Refrescar árbol">↻</button>
+              <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${isGit ? '⑂' : '📁'} ${this.escape(rootLeaf)}</span>
+              <span style="display:inline-flex;align-items:center;gap:4px">
+                <span class="badge ${isGit ? 'accent' : 'purple'}" style="font-size:0.65rem;padding:1px 5px">${isGit ? 'Git' : 'Folder'}</span>
+                <button class="icon-btn" data-act="refresh-state" title="Refrescar árbol">↻</button>
+              </span>
             </div>
+            ${!isGit ? `
+              <div style="display:flex;flex-direction:column;gap:4px;padding:5px 7px;border-radius:var(--radius-sm);border:1px solid var(--border-subtle);background:var(--bg-surface)">
+                <div style="font-size:0.72rem;color:var(--text-secondary)">Folder Workspace · puedes editar archivos o inicializar Git.</div>
+                <div style="display:flex;gap:4px;flex-wrap:wrap">
+                  <button class="btn sm" data-act="init-workspace-git">Inicializar Git</button>
+                  ${subrepos.slice(0, 2).map(sr => `<button class="btn sm ghost" data-act="open-subrepo" data-path="${this.escapeAttr(this.state.workspaceRoot + '/' + sr)}">📁 ${this.escape(sr)}</button>`).join('')}
+                </div>
+              </div>
+            ` : ''}
             <div style="display:flex;gap:4px;flex-wrap:wrap">
               <button class="btn sm" style="flex:1" data-act="new-editor">+ Archivo</button>
               <button class="btn sm" data-act="open-path" data-dir="true">Abrir proyecto…</button>
@@ -3585,9 +4237,9 @@
         const tab = pane.tabs.find(t => t.id === pane.activeTabId) || pane.tabs[0];
         if (!tab) {
           vp.innerHTML = `
-            <div class="card" style="text-align:center;margin:auto;max-width:420px">
+            <div class="card" style="text-align:center;margin:auto;max-width:440px">
               <img src="/icon.svg" style="width:48px;height:48px;margin-bottom:8px" alt="Corvus"/>
-              <div style="font-weight:600;margin-bottom:6px">Grupo vacío</div>
+              <div class="display-heading" style="font-size:1.15rem;margin-bottom:6px">Corvus Bohemian Studio</div>
               <div style="color:var(--text-secondary);font-size:0.84rem;margin-bottom:12px">Arrastra cualquier pestaña aquí o abre una nueva vista para combinar tu espacio de trabajo.</div>
               <div style="display:flex;gap:8px;justify-content:center">
                 <button class="btn primary sm" data-act="new-editor-in" data-pane="${paneIdx}">+ Nuevo Editor</button>
@@ -3864,13 +4516,19 @@
         const nonGitBanner = !this.state.workspaceIsGit ? `
           <div class="flat-banner warn">
             <div style="min-width:0">
-              <strong>Carpeta actual sin repositorio Git</strong>
-              <div style="font-size:0.77rem;color:var(--text-secondary)">
-                Los agentes ejecutan cada tarea sobre Git worktrees aislados. ${subrepos.length ? 'Repositorios Git detectados dentro de esta carpeta:' : 'Abre un proyecto con .git o crea un Workspace Git.'}
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                <span class="folder-ws-badge">📁 Folder Workspace</span>
+                <strong>Carpeta actual sin repositorio Git</strong>
+              </div>
+              <div style="font-size:0.77rem;color:var(--text-secondary);margin-top:3px">
+                Puedes inspeccionar y editar archivos libremente. Para ejecutar agentes en Git worktrees aislados con checkpoints Zero-Trust: ${subrepos.length ? 'elige un sub-repositorio Git detectado o inicializa Git aquí.' : 'inicializa Git aquí o crea un Workspace Git.'}
               </div>
               ${subrepos.length ? `<div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:5px">${subrepos.map(sr => `<button class="btn sm" data-act="open-subrepo" data-path="${this.escapeAttr(this.state.workspaceRoot + '/' + sr)}">📁 Abrir ${this.escape(sr)}</button>`).join('')}</div>` : ''}
             </div>
-            <button class="btn sm" data-act="new-workspace">Crear Workspace Git</button>
+            <div style="display:flex;gap:5px;flex-wrap:wrap;flex-shrink:0">
+              <button class="btn primary sm" data-act="init-workspace-git">Inicializar Git aquí</button>
+              <button class="btn sm" data-act="new-workspace">Crear Workspace Git</button>
+            </div>
           </div>
         ` : '';
 
@@ -3881,8 +4539,12 @@
                 <img src="/icon.svg" style="width:17px;height:17px" alt="Corvus"/>
                 <strong style="font-size:0.86rem">${this.escape(chat.title)}</strong>
                 <span class="badge accent">${chat.sessionId ? 'Sesión ' + this.escape(chat.sessionId.slice(0, 8)) : 'Nueva sesión'}</span>
+                ${this.state.workspaceIsGit
+                  ? (this.state.gitBranch ? `<span class="badge mono">⑂ ${this.escape(this.state.gitBranch)}</span>` : '')
+                  : '<span class="folder-ws-badge">📁 Folder</span>'}
               </div>
               <div style="display:flex;gap:5px;flex-wrap:wrap">
+                <button class="btn sm ${this.layout.showBottom && this.layout.bottomTab === 'console' ? 'primary' : ''}" data-act="toggle-chat-terminal" title="Cambiar rápidamente entre Chat y Terminal/Sandbox">⌨ Terminal / Chat</button>
                 <button class="btn sm ghost" data-act="quick-prompt" data-id="${chatId}" data-prompt="Analiza la arquitectura de este repositorio y resume los puntos críticos.">Arquitectura</button>
                 <button class="btn sm ghost" data-act="quick-prompt" data-id="${chatId}" data-prompt="Revisa el git diff actual y busca posibles bugs o mejoras.">Revisar diff</button>
                 <button class="btn sm ghost" data-act="create-checkpoint" data-id="${chatId}" title="Guardar checkpoint manual de Git">⚑ Checkpoint</button>
@@ -4160,19 +4822,99 @@
         });
       },
 
+      buildSplitRows(parsedLines) {
+        const rows = [];
+        let i = 0;
+        while (i < parsedLines.length) {
+          const item = parsedLines[i];
+          if (item.type === 'file' || item.type === 'hunk' || item.type === 'meta') {
+            rows.push({ kind: item.type, item });
+            i++;
+            continue;
+          }
+          if (item.cls === 'del') {
+            const dels = [];
+            while (i < parsedLines.length && parsedLines[i].type === 'line' && parsedLines[i].cls === 'del') {
+              dels.push(parsedLines[i]);
+              i++;
+            }
+            const adds = [];
+            while (i < parsedLines.length && parsedLines[i].type === 'line' && parsedLines[i].cls === 'add') {
+              adds.push(parsedLines[i]);
+              i++;
+            }
+            const maxLen = Math.max(dels.length, adds.length);
+            for (let k = 0; k < maxLen; k++) {
+              rows.push({ kind: 'pair', left: dels[k] || null, right: adds[k] || null });
+            }
+            continue;
+          }
+          if (item.cls === 'add') {
+            rows.push({ kind: 'pair', left: null, right: item });
+            i++;
+            continue;
+          }
+          rows.push({ kind: 'pair', left: item, right: item });
+          i++;
+        }
+        return rows;
+      },
+
       renderDiffView(vp) {
         const diff = this.state.diff;
         const rawPatch = diff?.unified_patch || diff?.raw_patch || '';
-        const parsed = rawPatch ? this.parseDiffLines(rawPatch) : [];
-        const patchHtml = parsed.map(item => {
-          if (item.type === 'file') {
-            return `<div class="diff-file-hdr">📄 ${this.escape(item.file)}</div>`;
+        const parsedAll = rawPatch ? this.parseDiffLines(rawPatch) : [];
+        const selectedFile = this.state.diffSelectedFile;
+        const parsed = selectedFile
+          ? parsedAll.filter(item => item.file === selectedFile)
+          : parsedAll;
+
+        const viewMode = this.state.diffViewMode || 'unified';
+        let patchHtml = '';
+        if (parsed.length) {
+          if (viewMode === 'split') {
+            const splitRows = this.buildSplitRows(parsed);
+            patchHtml = splitRows.map(r => {
+              if (r.kind === 'file') return `<div class="diff-file-hdr">📄 ${this.escape(r.item.file)}</div>`;
+              if (r.kind === 'hunk' || r.kind === 'meta') {
+                return `<div class="diff-line ${r.item.cls}">${this.escape(r.item.line || ' ')}</div>`;
+              }
+              const leftHtml = r.left
+                ? `<div class="diff-split-cell ${r.left.cls}" data-act="annotate-diff" data-idx="${r.left.idx}"><span class="diff-lnum">${r.left.lineNo}</span>${this.escape(r.left.line || ' ')}</div>`
+                : '<div class="diff-split-cell"></div>';
+              const rightHtml = r.right
+                ? `<div class="diff-split-cell ${r.right.cls}" data-act="annotate-diff" data-idx="${r.right.idx}"><span class="diff-lnum">${r.right.lineNo}</span>${this.escape(r.right.line || ' ')}</div>`
+                : '<div class="diff-split-cell"></div>';
+              return `<div class="diff-split-row">${leftHtml}${rightHtml}</div>`;
+            }).join('');
+          } else {
+            patchHtml = parsed.map(item => {
+              if (item.type === 'file') {
+                return `<div class="diff-file-hdr">📄 ${this.escape(item.file)}</div>`;
+              }
+              if (item.lineNo !== null) {
+                return `<div class="diff-line ${item.cls}" data-act="annotate-diff" data-idx="${item.idx}"><span class="diff-lnum">${item.lineNo}</span>${this.escape(item.line || ' ')}</div>`;
+              }
+              return `<div class="diff-line ${item.cls}">${this.escape(item.line || ' ')}</div>`;
+            }).join('');
           }
-          if (item.lineNo !== null) {
-            return `<div class="diff-line ${item.cls}" data-act="annotate-diff" data-idx="${item.idx}"><span class="diff-lnum">${item.lineNo}</span>${this.escape(item.line || ' ')}</div>`;
-          }
-          return `<div class="diff-line ${item.cls}">${this.escape(item.line || ' ')}</div>`;
-        }).join('');
+        }
+
+        const files = diff?.files || [];
+        const fileListHtml = files.length ? `
+          <div class="diff-file-nav">
+            <button class="diff-file-btn ${!selectedFile ? 'active' : ''}" data-act="diff-select-file" data-file="">
+              <span>Todos los archivos</span>
+              <span class="mono">${files.length}</span>
+            </button>
+            ${files.map(f => `
+              <button class="diff-file-btn ${selectedFile === f.path ? 'active' : ''}" data-act="diff-select-file" data-file="${this.escapeAttr(f.path)}" title="${this.escapeAttr(f.path)}">
+                <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${this.escape(f.path)}</span>
+                <span class="mono" style="flex-shrink:0">+${Number(f.additions || 0)}/-${Number(f.deletions || 0)}</span>
+              </button>
+            `).join('')}
+          </div>
+        ` : '<div class="diff-file-nav"><div style="font-size:0.75rem;color:var(--text-muted);padding:4px">Sin archivos modificados</div></div>';
 
         const anns = (this.state.annotations || []).map(a => `
           <div class="card" style="padding:9px;display:flex;justify-content:space-between;align-items:center">
@@ -4184,25 +4926,253 @@
           </div>
         `).join('');
 
+        const activeSession = (this.state.sessions || []).find(s => s.session_id === this.state.selectedSessionId);
+        const branchName = activeSession?.branch_name || this.state.gitBranch || 'worktree';
+        const pr = this.state.prForm;
+        const prIssues = this.state.prIssues || [];
+
         vp.innerHTML = `
           <div class="card">
             <div class="card-header">
-              <div class="card-title">${ICONS.diff}<span>Diff Visual del Worktree & Anotaciones</span></div>
-              <div style="display:flex;gap:6px">
+              <div class="card-title">${ICONS.diff}<span>Diff Visual del Worktree &amp; Revisión</span></div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+                <div class="layout-toggles" title="Modo de vista Diff">
+                  <button class="btn sm ${viewMode === 'unified' ? 'primary' : 'ghost'}" data-act="diff-view-mode" data-mode="unified">Unificado</button>
+                  <button class="btn sm ${viewMode === 'split' ? 'primary' : 'ghost'}" data-act="diff-view-mode" data-mode="split">Split</button>
+                </div>
                 <button class="btn primary sm" data-act="send-diff-review">Enviar Revisión</button>
                 <button class="btn sm" data-act="refresh-state">Refrescar</button>
               </div>
             </div>
-            ${diff ? `<div style="margin-bottom:8px"><span class="badge success">+${diff.total_additions}</span> <span class="badge danger">-${diff.total_deletions}</span> <span class="badge">${diff.files.length} archivos</span></div>` : ''}
-            <div style="background:var(--bg-input);border:1px solid var(--border-strong);border-radius:var(--radius-sm);max-height:360px;overflow:auto">
-              ${patchHtml || '<div style="padding:12px;color:var(--text-muted)">El worktree está limpio o no hay sesión activa.</div>'}
+            ${diff ? `<div style="margin-bottom:8px;display:flex;gap:6px;flex-wrap:wrap"><span class="badge success">+${diff.total_additions}</span> <span class="badge danger">-${diff.total_deletions}</span> <span class="badge">${diff.files.length} archivos</span><span class="badge accent mono">⑂ ${this.escape(branchName)}</span></div>` : ''}
+            <div class="diff-workbench">
+              ${fileListHtml}
+              <div style="background:var(--bg-input);border:1px solid var(--border-strong);border-radius:var(--radius-sm);max-height:360px;overflow:auto">
+                ${patchHtml || '<div style="padding:12px;color:var(--text-muted)">El worktree está limpio o no hay sesión activa.</div>'}
+              </div>
             </div>
           </div>
+
+          <div class="diff-composer-grid">
+            <div class="card">
+              <div class="card-header">
+                <div class="card-title">Commit Local &amp; Borrador IA</div>
+                <div style="display:flex;gap:5px;flex-wrap:wrap">
+                  <button class="btn sm" data-act="ai-commit-draft" title="Generar borrador de mensaje desde el diff">✨ AI Draft from Diff</button>
+                  <button class="btn sm ghost" data-act="ai-commit-agent" title="Enviar prompt al Chat para refinar">🤖 Agente</button>
+                  <button class="btn sm ghost" data-act="copy-commit-draft">Copiar</button>
+                </div>
+              </div>
+              <div style="display:flex;flex-direction:column;gap:8px">
+                <textarea class="textarea mono" rows="4" data-input="diff-commit-msg" placeholder="feat(scope): resumen conciso del cambio…">${this.escape(this.state.diffCommitMsg || '')}</textarea>
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+                  <label style="display:inline-flex;flex-direction:row;align-items:center;gap:6px;font-size:0.79rem;color:var(--text-secondary)">
+                    <input type="checkbox" data-change="diff-commit-stage" ${this.state.diffCommitStageAll ? 'checked' : ''} /> Preparar cambios (<code>git add -A</code>, sin push)
+                  </label>
+                  <button class="btn primary sm" data-act="commit-worktree">Confirmar Commit Local</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <div class="card-title display-heading">Draft PR (GitHubConnector · Sin auto-push)</div>
+                <div style="display:flex;gap:5px;flex-wrap:wrap">
+                  <button class="btn sm" data-act="ai-pr-draft">✨ AI Draft PR</button>
+                  <button class="btn sm ghost" data-act="pr-load-issues">Issues</button>
+                </div>
+              </div>
+              <div style="display:flex;flex-direction:column;gap:7px">
+                <div class="grid-2">
+                  <label>Repo (owner/repo)
+                    <input class="input mono" data-input="pr-repo" value="${this.escapeAttr(pr.repo || '')}" placeholder="owner/repo" />
+                  </label>
+                  <label>Secreto Vault
+                    <input class="input mono" data-input="pr-secret" value="${this.escapeAttr(pr.secretName || 'GITHUB_TOKEN')}" />
+                  </label>
+                </div>
+                <div class="grid-2">
+                  <label>Base
+                    <input class="input mono" data-input="pr-base" value="${this.escapeAttr(pr.base || 'main')}" />
+                  </label>
+                  <label>Head (rama worktree)
+                    <input class="input mono" data-input="pr-head" value="${this.escapeAttr(pr.head || branchName)}" />
+                  </label>
+                </div>
+                <input class="input" data-input="pr-title" value="${this.escapeAttr(pr.title || '')}" placeholder="Título del Draft PR…" />
+                <textarea class="textarea" rows="3" data-input="pr-body" placeholder="Resumen del diff y verificación…">${this.escape(pr.body || '')}</textarea>
+                ${prIssues.length ? `
+                  <div style="display:flex;gap:4px;flex-wrap:wrap">
+                    ${prIssues.slice(0, 5).map(it => `<button class="btn sm ${String(pr.linkedIssue) === String(it.number_or_key) ? 'primary' : ''}" data-act="pr-link-issue" data-id="${this.escapeAttr(it.number_or_key)}">#${this.escape(it.number_or_key)}</button>`).join('')}
+                  </div>
+                ` : ''}
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+                  <label style="display:inline-flex;flex-direction:row;align-items:center;gap:6px;font-size:0.79rem;color:var(--text-secondary)">
+                    <input type="checkbox" data-change="pr-is-draft" ${pr.isDraft !== false ? 'checked' : ''} /> Marcar como Draft PR
+                  </label>
+                  <button class="btn primary sm" data-act="create-draft-pr">Confirmar Draft PR…</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
           <div class="card">
             <div class="card-title" style="margin-bottom:7px">Anotaciones (${(this.state.annotations || []).length})</div>
             <div style="display:flex;flex-direction:column;gap:6px">${anns || '<div style="color:var(--text-muted)">Haz clic en una línea del parche para anotar.</div>'}</div>
           </div>
         `;
+      },
+
+      synthesizeDiffDraft() {
+        const diff = this.state.diff;
+        const files = diff?.files || [];
+        const add = Number(diff?.total_additions || 0);
+        const del = Number(diff?.total_deletions || 0);
+        const activeSession = (this.state.sessions || []).find(s => s.session_id === this.state.selectedSessionId);
+        const branch = activeSession?.branch_name || this.state.gitBranch || 'worktree';
+        if (!files.length) {
+          return {
+            commitMsg: 'chore: actualizar worktree local',
+            prTitle: `[Draft] Cambios en ${branch}`,
+            prBody: `## Resumen\n- Rama: \`${branch}\`\n- Sin archivos en diff activo.\n`
+          };
+        }
+        const firstArea = String(files[0].path || 'core').split('/').slice(0, 2).join('/');
+        const bulletList = files.slice(0, 12).map(f => `- \`${f.path}\` (${f.status || 'modified'}, +${f.additions || 0}/-${f.deletions || 0})`).join('\n');
+        const commitMsg = `feat(${firstArea}): actualizar ${files.length} archivo(s) (+${add}/-${del})\n\n${bulletList}`;
+        const prTitle = `feat(${firstArea}): cambios en ${branch} (+${add}/-${del})`;
+        const prBody = `## Resumen de cambios (${files.length} archivos · +${add}/-${del})\n${bulletList}\n\n## Verificación Zero-Trust\n- Revisión generada desde Diff Visual de Corvus ADE.\n- Sin auto-push: publicación manual tras revisar.`;
+        return { commitMsg, prTitle, prBody };
+      },
+
+      generateAiCommitDraft(sendToAgent = false) {
+        const draft = this.synthesizeDiffDraft();
+        this.state.diffCommitMsg = draft.commitMsg;
+        if (!this.state.prForm.title) this.state.prForm.title = draft.prTitle;
+        if (!this.state.prForm.body) this.state.prForm.body = draft.prBody;
+        if (sendToAgent) {
+          const patchPreview = String(this.state.diff?.unified_patch || '').slice(0, 6000);
+          const chatId = this.findPreferredChatId();
+          const chat = this.chats[chatId];
+          if (chat) {
+            chat.composer = `Redacta un mensaje de commit Conventional Commit conciso y un cuerpo de Draft PR para este diff:\n\n\`\`\`diff\n${patchPreview}\n\`\`\``;
+            this.ensureKindInPane(this.targetPaneIdx(), 'Chat');
+            this.toast('Prompt de Commit & PR enviado al compositor del Chat', 'info');
+          }
+        } else {
+          this.toast('Borrador generado desde el diff activo', 'success');
+        }
+        this.renderPanes();
+      },
+
+      generateAiPrDraft() {
+        const draft = this.synthesizeDiffDraft();
+        this.state.prForm.title = draft.prTitle;
+        this.state.prForm.body = draft.prBody;
+        this.toast('Título y cuerpo de Draft PR generados desde el diff', 'success');
+        this.renderPanes();
+      },
+
+      async commitWorktreeChanges() {
+        const msg = String(this.state.diffCommitMsg || '').trim();
+        if (!msg) {
+          this.toast('Escribe o genera un mensaje de commit antes de confirmar.', 'warning');
+          return;
+        }
+        const ok = await this.openConfirmModal(
+          'Confirmar Commit Local (Sin push)',
+          `Se creará un commit git local en el worktree activo con el mensaje:\n\n"${msg.split('\n')[0]}"\n\nNunca se ejecutará git push automáticamente.`,
+          'Crear Commit Local'
+        );
+        if (!ok) return;
+        try {
+          const res = await this.api('/api/git/commit', {
+            method: 'POST',
+            body: JSON.stringify({
+              session_id: this.state.selectedSessionId || null,
+              message: msg,
+              stage_all: Boolean(this.state.diffCommitStageAll)
+            })
+          });
+          this.toast(`Commit local creado (${res.commit_hash || 'HEAD'}) en ${res.branch || 'rama'}`, 'success');
+          await this.refreshState(true);
+        } catch (err) {
+          this.toast(`Error creando commit local: ${err.message}`, 'danger');
+        }
+      },
+
+      async loadPrIssues() {
+        const repo = String(this.state.prForm.repo || '').trim();
+        const secret = String(this.state.prForm.secretName || 'GITHUB_TOKEN').trim();
+        if (!repo) {
+          this.toast('Indica owner/repo para cargar issues desde GitHubConnector.', 'warning');
+          return;
+        }
+        try {
+          const res = await this.ipc({
+            op: 'connector_list_issues',
+            args: { provider: 'github', target: repo, secret_name: secret, api_base_url: null, limit: 10 }
+          });
+          this.state.prIssues = res.data || [];
+          this.toast(`${this.state.prIssues.length} issues cargados desde ${repo}`, 'success');
+          this.renderPanes();
+        } catch (err) {
+          this.toast(`GitHubConnector: ${err.message}`, 'danger');
+        }
+      },
+
+      async confirmDraftPr() {
+        const pr = this.state.prForm;
+        const repo = String(pr.repo || '').trim();
+        const base = String(pr.base || 'main').trim();
+        const head = String(pr.head || this.state.gitBranch || '').trim();
+        const title = String(pr.title || '').trim();
+        const body = String(pr.body || '').trim();
+        if (!repo || !title || !head) {
+          this.toast('Completa Repo (owner/repo), Rama Head y Título del Draft PR.', 'warning');
+          return;
+        }
+        const ok = await this.openConfirmModal(
+          'Confirmar Borrador de PR (GitHubConnector · Sin auto-push)',
+          `Repo: ${repo}\nBase: ${base} ← Head: ${head}\nDraft: ${pr.isDraft !== false ? 'Sí' : 'No'}\nTítulo: ${title}\n\nCorvus nunca ejecuta git push automáticamente.`,
+          'Confirmar Draft PR'
+        );
+        if (!ok) return;
+
+        const payload = {
+          connector: 'GitHubConnector',
+          repo,
+          base,
+          head,
+          title,
+          body,
+          draft: pr.isDraft !== false,
+          linked_issue: pr.linkedIssue || null
+        };
+        if (pr.linkedIssue) {
+          try {
+            await this.ipc({
+              op: 'connector_comment',
+              args: {
+                provider: 'github',
+                target: repo,
+                issue_id: String(pr.linkedIssue),
+                body: `Draft PR preparado en Corvus ADE (\`${head}\` → \`${base}\`):\n\n**${title}**\n\n${body}`,
+                secret_name: String(pr.secretName || 'GITHUB_TOKEN').trim(),
+                api_base_url: null
+              }
+            });
+            this.toast(`Resumen Draft PR publicado vía GitHubConnector en #${pr.linkedIssue}`, 'success');
+          } catch (err) {
+            this.toast(`Nota: ${err.message}`, 'warning');
+          }
+        }
+        const cliCmd = `gh pr create --repo ${repo} --base ${base} --head ${head} ${payload.draft ? '--draft ' : ''}--title ${JSON.stringify(title)} --body ${JSON.stringify(body)}`;
+        navigator.clipboard?.writeText(cliCmd).catch(() => {});
+        this.openDetailModal(
+          'Payload Draft PR Confirmado (Zero-Trust · Sin auto-push)',
+          `${JSON.stringify(payload, null, 2)}\n\n# Comando listo tras push manual:\n${cliCmd}`
+        );
       },
 
       async annotateDiffLine(idx) {
@@ -4615,17 +5585,52 @@ depends_on = []</textarea>
         const devices = this.state.remoteDevices || [];
         const alerts = this.state.remoteAlerts || [];
         const issues = this.state.externalIssues || [];
+        const targets = this.state.designCdpTargets || [];
+        const snap = this.state.designSnapshot;
         vp.innerHTML = `
           <div class="grid-2">
             <div class="card">
-              <div class="card-title" style="margin-bottom:7px">${ICONS.plug}<span>Design Mode CDP (Chrome DevTools)</span></div>
+              <div class="card-header">
+                <div class="card-title">${ICONS.plug}<span>Design Mode CDP (Chrome DevTools)</span></div>
+                <button class="btn sm ${this.state.designModeActive ? 'primary' : ''}" data-act="design-mode-toggle">
+                  ${this.state.designModeActive ? 'Toolbar Activa' : 'Activar Toolbar'}
+                </button>
+              </div>
+              <div class="flat-banner" style="margin-bottom:8px;border-radius:var(--radius-sm)">
+                <span style="font-size:0.75rem;color:var(--text-secondary)">🔒 Zero-Trust CDP: inspección confinada al puerto local autorizado (<code>${this.escape(this.state.designCdpHost)}</code>).</span>
+                <div style="display:flex;gap:4px;flex-wrap:wrap">
+                  ${['1440', '1280', '768', '390'].map(sz => `<button class="btn sm ${this.state.designViewport === sz ? 'primary' : 'ghost'}" data-act="design-viewport" data-size="${sz}">${sz}px</button>`).join('')}
+                </div>
+              </div>
               <div style="display:flex;flex-direction:column;gap:7px">
-                <input class="input mono" id="cdp-host" value="127.0.0.1:9222" />
-                <input class="input mono" id="cdp-sel" value="body" />
-                <div style="display:flex;gap:6px">
+                <input class="input mono" id="cdp-host" data-input="cdp-host" value="${this.escapeAttr(this.state.designCdpHost || '127.0.0.1:9222')}" />
+                <input class="input mono" id="cdp-sel" data-input="cdp-sel" value="${this.escapeAttr(this.state.designCdpSelector || 'body')}" placeholder="Selector CSS (ej: .chat-composer)" />
+                <input class="input" id="cdp-inst" data-input="cdp-inst" value="${this.escapeAttr(this.state.designCdpInstruction || '')}" placeholder="Nota de diseño opcional para el prompt…" />
+                <div style="display:flex;gap:6px;flex-wrap:wrap">
                   <button class="btn sm" data-act="cdp-list">Listar Pestañas</button>
                   <button class="btn primary sm" data-act="cdp-inspect">Inspeccionar DOM/CSS</button>
+                  <button class="btn sm" data-act="design-pick-element">Pick Element</button>
                 </div>
+                ${targets.length ? `
+                  <div style="display:flex;gap:4px;flex-wrap:wrap">
+                    ${targets.slice(0, 4).map((t, i) => `<button class="btn sm ${this.state.designSelectedWsUrl === t.web_socket_debugger_url ? 'primary' : ''}" data-act="design-select-target" data-idx="${i}">${this.escape(t.title || t.url || 'Target')}</button>`).join('')}
+                  </div>
+                ` : ''}
+                ${snap ? `
+                  <div class="card" style="background:var(--bg-input);border-color:var(--accent-border)">
+                    <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:5px">
+                      <strong class="mono" style="font-size:0.77rem">&lt;${this.escape(snap.tag_name || 'el')}&gt; ${this.escape(snap.selector)}</strong>
+                      <div style="display:flex;gap:4px">
+                        <button class="btn sm" data-act="design-copy-prompt">Copy Design Prompt</button>
+                        <button class="btn primary sm" data-act="design-send-chat">Enviar a Chat</button>
+                      </div>
+                    </div>
+                    <div class="mono" style="font-size:0.72rem;color:var(--purple)">
+                      ${snap.bounding_box ? `Caja: ${snap.bounding_box.width}×${snap.bounding_box.height}px @ (${snap.bounding_box.x}, ${snap.bounding_box.y})` : ''}
+                    </div>
+                    <pre class="mono" style="font-size:0.71rem;color:var(--text-secondary);max-height:140px;overflow:auto;margin-top:4px">${this.escape((snap.computed_styles || []).slice(0, 14).map(([k, v]) => `${k}: ${v}`).join('\n'))}</pre>
+                  </div>
+                ` : ''}
               </div>
             </div>
 
@@ -4702,26 +5707,115 @@ depends_on = []</textarea>
         `;
       },
 
+      renderDesignModeToolbar() {
+        const el = document.getElementById('design-mode-toolbar');
+        if (!el) return;
+        const active = Boolean(this.state.designModeActive);
+        el.classList.toggle('hidden', !active);
+        if (!active) {
+          el.innerHTML = '';
+          return;
+        }
+        const sel = this.state.designSnapshot?.selector || this.state.designCdpSelector || 'body';
+        el.innerHTML = `
+          <span class="badge purple">Design Mode · ${this.escape(this.state.designViewport || '1440')}px</span>
+          <span class="mono" style="font-size:0.75rem;color:var(--text-secondary);max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${this.escape(sel)}</span>
+          <button class="btn sm primary" data-act="design-pick-element">Pick Element</button>
+          <button class="btn sm" data-act="design-copy-prompt">Copy Design Prompt</button>
+          <button class="btn sm" data-act="design-send-chat">Enviar a Chat</button>
+          <button class="btn sm ghost" data-act="design-mode-close">Hecho</button>
+        `;
+      },
+
+      buildDesignPromptPayload() {
+        const snap = this.state.designSnapshot;
+        const sel = snap?.selector || this.state.designCdpSelector || 'body';
+        const styles = (snap?.computed_styles || []).slice(0, 18).map(([k, v]) => `  ${k}: ${v};`).join('\n');
+        const box = snap?.bounding_box ? `${snap.bounding_box.width}x${snap.bounding_box.height} (${snap.bounding_box.x}, ${snap.bounding_box.y})` : 'n/a';
+        const inst = String(this.state.designCdpInstruction || '').trim();
+        return [
+          `# Design Mode CDP Context (${this.state.designViewport || '1440'}px)`,
+          `Selector: \`${sel}\``,
+          snap?.tag_name ? `Tag: \`<${snap.tag_name}>\`` : '',
+          `Bounding Box: ${box}`,
+          snap?.page_url ? `URL: ${snap.page_url}` : '',
+          inst ? `Instrucción: ${inst}` : '',
+          styles ? `\nComputed CSS:\n\`\`\`css\n${sel} {\n${styles}\n}\n\`\`\`` : '',
+          snap?.outer_html ? `\nHTML:\n\`\`\`html\n${String(snap.outer_html).slice(0, 1200)}\n\`\`\`` : ''
+        ].filter(Boolean).join('\n');
+      },
+
       async cdpList() {
         try {
-          const host = document.getElementById('cdp-host').value.trim();
+          const host = (document.getElementById('cdp-host')?.value || this.state.designCdpHost || '127.0.0.1:9222').trim();
+          this.state.designCdpHost = host;
           const url = host.startsWith('http') ? host : `http://${host}`;
           const res = await this.ipc({ op: 'design_targets', args: { cdp_http_url: url } });
+          this.state.designCdpTargets = res.data || [];
+          if (this.state.designCdpTargets.length && !this.state.designSelectedWsUrl) {
+            this.state.designSelectedWsUrl = this.state.designCdpTargets[0].web_socket_debugger_url || '';
+          }
+          this.state.designModeActive = true;
+          this.renderDesignModeToolbar();
+          this.renderPanes();
           this.openDetailModal('Pestañas CDP Detectadas', JSON.stringify(res.data, null, 2));
         } catch (err) {
           this.toast(`CDP Error: ${err.message}`, 'danger');
         }
       },
-      async cdpInspect() {
+      async cdpInspect(activateOnly = false) {
         try {
-          const host = document.getElementById('cdp-host').value.trim();
-          const selector = document.getElementById('cdp-sel').value.trim();
-          const ws = host.startsWith('ws') ? host : `ws://${host}/devtools/page/1`;
-          const res = await this.ipc({ op: 'design_inspect', args: { cdp_ws_url: ws, selector, session_id: this.state.selectedSessionId, instruction: null } });
-          this.openDetailModal(`Inspección CDP (${selector})`, JSON.stringify(res.data, null, 2));
+          const host = (document.getElementById('cdp-host')?.value || this.state.designCdpHost || '127.0.0.1:9222').trim();
+          const selector = (document.getElementById('cdp-sel')?.value || this.state.designCdpSelector || 'body').trim();
+          this.state.designCdpHost = host;
+          this.state.designCdpSelector = selector;
+          this.state.designModeActive = true;
+          const ws = this.state.designSelectedWsUrl || (host.startsWith('ws') ? host : `ws://${host}/devtools/page/1`);
+          const res = await this.ipc({
+            op: 'design_inspect',
+            args: {
+              cdp_ws_url: ws,
+              selector,
+              session_id: this.state.selectedSessionId,
+              instruction: this.state.designCdpInstruction || null
+            }
+          });
+          this.state.designSnapshot = res.data?.snapshot || res.data || { selector, tag_name: 'element', computed_styles: [] };
+          this.renderDesignModeToolbar();
+          this.renderPanes();
+          if (!activateOnly) {
+            this.toast(`Elemento inspeccionado: ${selector}`, 'success');
+          }
         } catch (err) {
-          this.toast(`CDP Inspect Error: ${err.message}`, 'danger');
+          this.state.designModeActive = true;
+          this.renderDesignModeToolbar();
+          this.toast(`CDP Inspect: ${err.message}`, 'warning');
         }
+      },
+      copyDesignPrompt() {
+        const text = this.buildDesignPromptPayload();
+        navigator.clipboard?.writeText(text)
+          .then(() => this.toast('Design Prompt copiado al portapapeles', 'success'))
+          .catch(() => this.openDetailModal('Design Prompt', text));
+      },
+      sendDesignToChat() {
+        const payload = this.buildDesignPromptPayload();
+        const sel = this.state.designSnapshot?.selector || this.state.designCdpSelector || 'element';
+        const chatId = this.findPreferredChatId();
+        const chat = this.chats[chatId];
+        if (!chat) return;
+        chat.attachments.push({
+          id: this.state.nextAttId++,
+          kind: 'file_text',
+          name: `design:${sel.slice(0, 28)}`,
+          startLine: 1,
+          endLine: Math.max(1, payload.split('\n').length),
+          language: 'markdown',
+          content: payload
+        });
+        this.ensureKindInPane(this.targetPaneIdx(), 'Chat');
+        this.toast(`Contexto Design Mode (${sel}) adjuntado al Chat`, 'success');
+        this.renderPanes();
       },
       async listExternalIssues() {
         try {
@@ -5705,19 +6799,49 @@ depends_on = []</textarea>
         const v = this.state.settings.voice;
         const diag = this.state.voiceDiag;
         const sec = this.state.security || { token_active: true, is_loopback: true, workspace_confined: true };
+        const darkThemes = BOHEMIAN_THEMES.filter(t => t.mode === 'dark');
+        const lightThemes = BOHEMIAN_THEMES.filter(t => t.mode === 'light');
+        const renderSwatchCard = (t) => `
+          <button class="bohemian-swatch ${a.theme === t.id ? 'active' : ''}" data-act="set-theme" data-theme="${t.id}">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+              <strong style="font-size:0.82rem">${this.escape(t.name)}</strong>
+              ${a.theme === t.id ? '<span class="badge accent">Activo</span>' : ''}
+            </div>
+            <div class="swatch-chips">
+              ${t.swatches.map(hex => `<span class="swatch-chip" style="background:${hex}"></span>`).join('')}
+            </div>
+            <div style="font-size:0.74rem;color:var(--text-secondary)">${this.escape(t.desc)}</div>
+          </button>
+        `;
         vp.innerHTML = `
+          <div class="card" style="margin-bottom:var(--gap-base)">
+            <div class="card-header">
+              <div class="card-title display-heading" style="font-size:1.05rem">${ICONS.settings}<span>Galería Bohemian (6 Tonalidades Artesanales)</span></div>
+              <span class="badge accent">${this.escape(a.theme)}</span>
+            </div>
+            <div style="display:flex;flex-direction:column;gap:10px">
+              <div>
+                <div style="font-size:0.74rem;font-weight:700;text-transform:uppercase;color:var(--text-muted);margin-bottom:6px">3 Tonalidades Oscuras</div>
+                <div class="bohemian-gallery-group">${darkThemes.map(renderSwatchCard).join('')}</div>
+              </div>
+              <div>
+                <div style="font-size:0.74rem;font-weight:700;text-transform:uppercase;color:var(--text-muted);margin-bottom:6px">3 Tonalidades Claras</div>
+                <div class="bohemian-gallery-group">${lightThemes.map(renderSwatchCard).join('')}</div>
+              </div>
+            </div>
+          </div>
           <div class="grid-2">
             <div class="card">
               <div class="card-title" style="margin-bottom:9px">${ICONS.settings}<span>Temas, Tipografía y Diseño Adaptativo</span></div>
               <div style="display:flex;flex-direction:column;gap:9px">
                 <label>Tema visual
                   <select class="select" data-change="setting-theme">
-                    ${['OrcaDark','OrcaMidnight','CarbonMono','NordicFrost','PaperLight','WarmSand'].map(t => `<option value="${t}" ${a.theme===t?'selected':''}>${t.replace('Orca','Corvus ')}</option>`).join('')}
+                    ${BOHEMIAN_THEMES.map(t => `<option value="${t.id}" ${a.theme===t.id?'selected':''}>${t.name} (${t.mode === 'dark' ? 'Oscuro' : 'Claro'})</option>`).join('')}
                   </select>
                 </label>
                 <label>Fuente de interfaz (UI)
                   <select class="select" data-change="setting-uifont">
-                    ${['NotoSans','Lato','DejaVuSans','LiberationSans','Ubuntu'].map(f => `<option value="${f}" ${a.ui_font===f?'selected':''}>${f}</option>`).join('')}
+                    ${['NotoSans','Lato','DejaVuSans','LiberationSans','LiberationSerif','DejaVuSerif','Ubuntu'].map(f => `<option value="${f}" ${a.ui_font===f?'selected':''}>${f}</option>`).join('')}
                   </select>
                 </label>
                 <label>Fuente de código (Monospace)
@@ -6209,22 +7333,129 @@ Arrastrar tab  Suelta cualquier pestaña en el otro panel para combinar vistas</
         } else if (this.layout.bottomTab === 'logs') {
           body.innerHTML = `<pre class="mono" style="color:var(--text-secondary)">${this.escape((this.state.logs || []).join('\n'))}</pre>`;
         } else {
+          const activeSess = (this.state.sessions || []).find(s => s.session_id === this.state.selectedSessionId);
+          const diff = this.state.diff;
+          const mode = this.state.consoleMode || 'sandbox';
+          const entries = (this.state.consoleEntries || []).slice(-40);
+          const logText = entries.length
+            ? entries.join('\n')
+            : 'Terminal / Sandbox listo (bwrap Zero-Trust). Selecciona modo Sandbox DAG, BYOA CLI o Prompt rápido al Chat.';
           body.innerHTML = `
-            <div style="display:flex;gap:6px;align-items:center">
-              <input class="input mono" id="quick-console-input" placeholder="Enviar prompt rápido a la sesión activa…" />
-              <button class="btn primary sm" data-act="quick-console">Ejecutar</button>
+            <div class="console-shell">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap">
+                <div style="display:flex;gap:5px;align-items:center;flex-wrap:wrap">
+                  <button class="btn sm ${mode === 'sandbox' ? 'primary' : ''}" data-act="console-mode" data-mode="sandbox">Sandbox bwrap</button>
+                  <button class="btn sm ${mode === 'byoa' ? 'primary' : ''}" data-act="console-mode" data-mode="byoa">BYOA CLI</button>
+                  <button class="btn sm ${mode === 'chat' ? 'primary' : ''}" data-act="console-mode" data-mode="chat">Chat Rápido</button>
+                  ${mode === 'byoa' ? `
+                    <select class="select" style="width:auto;padding:2px 24px 2px 7px;font-size:0.75rem" data-change="console-byoa-preset">
+                      ${['claude','codex','gemini','opencode'].map(p => `<option value="${p}" ${this.state.consoleByoaPreset===p?'selected':''}>${p}</option>`).join('')}
+                    </select>
+                  ` : ''}
+                  <span class="badge accent mono">${activeSess ? `${activeSess.branch_name || activeSess.session_id.slice(0, 8)}` : 'Sin sesión'}</span>
+                  ${diff ? `<span class="badge mono">+${diff.total_additions}/-${diff.total_deletions}</span>` : ''}
+                </div>
+                <div style="display:flex;gap:5px">
+                  <button class="btn sm" data-act="console-clear">Limpiar</button>
+                  <button class="btn sm primary" data-act="toggle-chat-terminal">💬 Volver a Chat</button>
+                </div>
+              </div>
+              <div class="console-log" id="console-log-view">${this.escape(logText)}</div>
+              <div style="display:flex;gap:6px;align-items:center">
+                <input class="input mono" id="quick-console-input" placeholder="${mode === 'sandbox' ? 'Comando sandbox (ej: cargo check)…' : (mode === 'byoa' ? 'Prompt para CLI oficial (bwrap + PTY)…' : 'Enviar prompt rápido al Chat activo…')}" />
+                <button class="btn primary sm" data-act="quick-console">Ejecutar</button>
+              </div>
             </div>
           `;
+          const logEl = document.getElementById('console-log-view');
+          if (logEl) logEl.scrollTop = logEl.scrollHeight;
         }
       },
 
-      sendQuickConsole() {
+      toggleChatTerminal() {
+        const inTerminal = this.layout.showBottom && this.layout.bottomTab === 'console' && this.layout.chatTerminalFlipped;
+        if (!inTerminal) {
+          this._bottomOpenedByToggle = !this.layout.showBottom;
+          this.layout.showBottom = true;
+          this.layout.bottomTab = 'console';
+          this.layout.chatTerminalFlipped = true;
+          this.applyLayoutStyles();
+          this.saveLayout();
+          this.renderBottomDock();
+          setTimeout(() => document.getElementById('quick-console-input')?.focus(), 20);
+        } else {
+          this.layout.chatTerminalFlipped = false;
+          if (this._bottomOpenedByToggle) {
+            this.layout.showBottom = false;
+          }
+          this._bottomOpenedByToggle = false;
+          this.ensureKindInPane(this.targetPaneIdx(), 'Chat');
+          this.applyLayoutStyles();
+          this.saveLayout();
+          this.renderPanes();
+          const chatId = this.findPreferredChatId();
+          setTimeout(() => document.getElementById(`chat-input-${chatId}`)?.focus(), 20);
+        }
+      },
+
+      appendConsoleLine(line) {
+        this.state.consoleEntries.push(line);
+        if (this.state.consoleEntries.length > 120) this.state.consoleEntries.shift();
+        if (this.layout.showBottom && this.layout.bottomTab === 'console') {
+          this.renderBottomDock();
+        }
+      },
+
+      async sendQuickConsole() {
         const inp = document.getElementById('quick-console-input');
         if (!inp || !inp.value.trim()) return;
-        const chatId = this.findPreferredChatId();
-        this.chats[chatId].composer = inp.value.trim();
+        const raw = inp.value.trim();
         inp.value = '';
-        this.sendChatMessage(chatId);
+        const mode = this.state.consoleMode || 'sandbox';
+        if (mode === 'chat') {
+          const chatId = this.findPreferredChatId();
+          this.chats[chatId].composer = raw;
+          this.sendChatMessage(chatId);
+          return;
+        }
+        const sid = this.state.selectedSessionId;
+        if (!sid) {
+          this.toast('Crea o selecciona una sesión Git antes de ejecutar en el sandbox. Redirigiendo al Chat…', 'warning');
+          const chatId = this.findPreferredChatId();
+          this.chats[chatId].composer = raw;
+          this.renderPanes();
+          return;
+        }
+        if (mode === 'byoa') {
+          const preset = this.state.consoleByoaPreset || 'claude';
+          this.appendConsoleLine(`$ [byoa:${preset}] ${raw}`);
+          try {
+            const res = await this.ipc({ op: 'byoa_run', args: { session_id: sid, preset, prompt: raw, timeout_secs: 180 } });
+            const out = res.data?.output || `Exit ${res.data?.exit_code ?? 0}`;
+            this.appendConsoleLine(out);
+            await this.refreshState();
+          } catch (err) {
+            this.appendConsoleLine(`[error] ${err.message}`);
+          }
+          return;
+        }
+        const parts = raw.match(/(?:[^\s"']+|"[^"]*"|'[^']*')+/g) || [];
+        const tokens = parts.map(p => p.replace(/^["']|["']$/g, ''));
+        if (!tokens.length) return;
+        const target = tokens[0];
+        const args = tokens.slice(1);
+        const escToml = (s) => JSON.stringify(String(s));
+        const toml = `name = "quick_console"\n[[steps]]\nid = "cmd"\nkind = "sandbox_command"\ntarget = ${escToml(target)}\nargs = [${args.map(escToml).join(', ')}]\ndepends_on = []`;
+        this.appendConsoleLine(`$ [bwrap] ${raw}`);
+        try {
+          const res = await this.ipc({ op: 'dag_run', args: { session_id: sid, pipeline_toml: toml } });
+          const stepRes = res.data?.steps?.[0];
+          const detail = stepRes ? (stepRes.output || stepRes.error || (stepRes.success ? 'OK' : 'Error')) : JSON.stringify(res.data);
+          this.appendConsoleLine(detail);
+          await this.refreshState();
+        } catch (err) {
+          this.appendConsoleLine(`[error] ${err.message}`);
+        }
       },
 
       async selectSession(id) {
@@ -6261,13 +7492,36 @@ Arrastrar tab  Suelta cualquier pestaña en el otro panel para combinar vistas</
             body: JSON.stringify({ path })
           });
           this.state.workspaceRoot = res.workspace_root;
+          this.state.workspaceIsGit = res.workspace_is_git !== false;
+          this.state.gitBranch = res.git_branch || null;
+          this.state.gitRemoteSlug = res.git_remote_slug || null;
+          this.state.gitSubrepos = res.git_subrepos || [];
           this.state.fileTree = res.file_tree || [];
           this.state.expandedDirs = {};
           this.state.dirChildren = {};
           this.renderChrome();
+          this.renderPanes();
           this.toast(`Proyecto abierto: ${res.workspace_root}`, 'success');
         } catch (err) {
           this.toast(`No se pudo abrir proyecto: ${err.message}`, 'danger');
+        }
+      },
+
+      async initWorkspaceGit() {
+        const ok = await this.openConfirmModal(
+          'Inicializar Git en Folder Workspace',
+          `Se ejecutará \`git init\` en "${this.state.workspaceRoot}" y se creará la política Zero-Trust (.corvus-policy.toml) sin añadir archivos sensibles existentes. ¿Continuar?`,
+          'Inicializar Git'
+        );
+        if (!ok) return;
+        try {
+          const res = await this.api('/api/workspace/init-git', { method: 'POST', body: '{}' });
+          this.state.workspaceIsGit = res.workspace_is_git !== false;
+          this.state.gitBranch = res.git_branch || 'main';
+          this.toast('Repositorio Git inicializado en el workspace', 'success');
+          await this.refreshState(true);
+        } catch (err) {
+          this.toast(`Error inicializando Git: ${err.message}`, 'danger');
         }
       },
 
@@ -6373,27 +7627,282 @@ Arrastrar tab  Suelta cualquier pestaña en el otro panel para combinar vistas</
         }
       },
 
-      openCommandPalette() {
+      fuzzyScore(query, target) {
+        const q = String(query || '').trim().toLowerCase();
+        const t = String(target || '').toLowerCase();
+        if (!q) return 1;
+        if (t.startsWith(q)) return 100;
+        if (t.includes(q)) return 60;
+        let qi = 0;
+        for (let ti = 0; ti < t.length && qi < q.length; ti++) {
+          if (t[ti] === q[qi]) qi++;
+        }
+        return qi === q.length ? 25 : 0;
+      },
+
+      buildJumpPaletteItems() {
+        const items = [];
+        const wsLeaf = (this.state.workspaceRoot || '').split('/').filter(Boolean).pop() || 'workspace';
+        for (const s of (this.state.sessions || [])) {
+          items.push({
+            scope: 'worktrees',
+            title: `Worktree: ${s.branch_name || s.session_id.slice(0, 8)}`,
+            meta: `${s.model || ''} · ${s.status || 'active'}`,
+            kbd: 'WT',
+            run: () => this.openHistorySession(s.session_id)
+          });
+        }
+        items.push({
+          scope: 'worktrees',
+          title: `${this.state.workspaceIsGit ? 'Workspace Git' : 'Folder Workspace'}: ${wsLeaf}`,
+          meta: this.state.workspaceRoot || '',
+          kbd: this.state.workspaceIsGit ? 'GIT' : 'DIR',
+          run: () => this.setSidebarSection('files')
+        });
+        for (const sr of (this.state.gitSubrepos || [])) {
+          items.push({
+            scope: 'worktrees',
+            title: `Abrir sub-repositorio: ${sr}`,
+            meta: `${this.state.workspaceRoot}/${sr}`,
+            kbd: 'REPO',
+            run: () => this.openWorkspaceProject(`${this.state.workspaceRoot}/${sr}`)
+          });
+        }
+        if (!this.state.workspaceIsGit) {
+          items.push({
+            scope: 'worktrees',
+            title: 'Inicializar Git aquí (git init)',
+            meta: 'Convertir Folder Workspace en Git Worktree Zero-Trust',
+            kbd: 'INIT',
+            run: () => this.initWorkspaceGit()
+          });
+        }
+        items.push({
+          scope: 'worktrees',
+          title: 'Generar Nuevo Workspace Zero-Trust',
+          meta: 'Crear carpeta + Git + .corvus-policy.toml',
+          kbd: 'NEW',
+          run: () => this.openNewWorkspaceModal()
+        });
+
+        for (const h of (this.state.chatHistory || []).slice(0, 20)) {
+          items.push({
+            scope: 'sessions',
+            title: h.title || `Chat ${String(h.session_id).slice(0, 8)}`,
+            meta: `${h.model || ''} · 💬 ${h.message_count || 0} · ⚑ ${h.checkpoint_count || 0}`,
+            kbd: 'CHAT',
+            run: () => this.openHistorySession(h.session_id)
+          });
+        }
+        items.push({
+          scope: 'sessions',
+          title: '+ Nuevo Chat IA',
+          meta: 'Abrir nueva pestaña de conversación',
+          kbd: 'Alt+T',
+          run: () => this.newChatTab()
+        });
+        items.push({
+          scope: 'sessions',
+          title: '+ Nuevo Editor',
+          meta: 'Abrir nuevo archivo en editor',
+          kbd: 'Alt+N',
+          run: () => this.newEditorTab()
+        });
+        items.push({
+          scope: 'sessions',
+          title: 'Alternar Chat ↔ Terminal / Sandbox',
+          meta: 'Consola bwrap + BYOA manteniendo sesión y diff',
+          kbd: 'Ctrl+J',
+          run: () => this.toggleChatTerminal()
+        });
+        items.push({
+          scope: 'sessions',
+          title: 'Inbox Zero-Trust & Needs You',
+          meta: `${this.getNeedsYouItems().length} pendiente(s)`,
+          kbd: 'INBOX',
+          run: () => this.openSingleton('Inbox', 'Inbox')
+        });
+        items.push({
+          scope: 'sessions',
+          title: 'Historial de Chats & Checkpoints',
+          meta: 'Timeline Shadow Git y rollback',
+          kbd: 'HIST',
+          run: () => this.openSingleton('History', 'Historial & Checkpoints')
+        });
+
+        items.push({
+          scope: 'diffs',
+          title: 'Abrir Diff & Revisión / Draft PR',
+          meta: this.state.diff ? `+${this.state.diff.total_additions}/-${this.state.diff.total_deletions} (${this.state.diff.files.length} archivos)` : 'Vista de cambios del worktree',
+          kbd: 'DIFF',
+          run: () => this.openSingleton('Diff', 'Diff & Revisión')
+        });
+        items.push({
+          scope: 'diffs',
+          title: 'AI Draft from Diff (Commit & PR)',
+          meta: 'Generar borrador Conventional Commit desde cambios',
+          kbd: 'AI',
+          run: () => { this.openSingleton('Diff', 'Diff & Revisión'); this.generateAiCommitDraft(false); }
+        });
+        items.push({
+          scope: 'diffs',
+          title: '⚑ Crear Checkpoint Shadow Git',
+          meta: 'Snapshot rápido de la sesión activa',
+          kbd: 'CP',
+          run: () => this.createManualCheckpoint()
+        });
+        for (const f of (this.state.diff?.files || [])) {
+          items.push({
+            scope: 'diffs',
+            title: `Diff archivo: ${f.path}`,
+            meta: `${f.status} · +${f.additions}/-${f.deletions}`,
+            kbd: 'FILE',
+            run: () => {
+              this.state.diffSelectedFile = f.path;
+              this.openSingleton('Diff', 'Diff & Revisión');
+            }
+          });
+        }
+
+        for (const t of BOHEMIAN_THEMES) {
+          items.push({
+            scope: 'themes',
+            title: `Tema: ${t.name}`,
+            meta: `${t.mode === 'dark' ? 'Oscuro' : 'Claro'} · ${t.desc}`,
+            kbd: 'THEME',
+            run: () => this.setTheme(t.id)
+          });
+        }
+        for (const d of ['Compact', 'Comfortable', 'Spacious']) {
+          items.push({
+            scope: 'themes',
+            title: `Densidad: ${d}`,
+            meta: 'Espaciado de tarjetas y .chat-turn',
+            kbd: 'DENS',
+            run: () => this.setDensity(d)
+          });
+        }
+        for (const [preset, label, kbd] of [
+          ['vscode_ide', 'Diseño: VS Code IDE (Editor + Chat + Inferior)', 'IDE'],
+          ['code_chat', 'Diseño: Código + Chat Lado a Lado (50/50)', '50/50'],
+          ['diff_agent', 'Diseño: Revisión Diff + Agente', 'DIFF'],
+          ['graph_chat', 'Diseño: Context Graph + Chat', 'GRAPH'],
+          ['zen', 'Diseño: Modo Zen (Solo Centro)', 'Ctrl+K Z'],
+          ['full_studio', 'Diseño: Estudio Completo (ADE)', 'FULL']
+        ]) {
+          items.push({
+            scope: 'themes',
+            title: label,
+            meta: 'Preset de paneles combinables',
+            kbd,
+            run: () => this.applyPreset(preset)
+          });
+        }
+        items.push({
+          scope: 'themes',
+          title: 'Dividir / Cambiar Split (Horizontal / Vertical / Único)',
+          meta: 'Reorganizar paneles',
+          kbd: 'Ctrl+\\',
+          run: () => this.cycleSplitMode()
+        });
+        items.push({
+          scope: 'themes',
+          title: 'Design Mode CDP / Conectores / Móvil E2EE',
+          meta: 'Inspector visual y herramientas externas',
+          kbd: 'CDP',
+          run: () => this.openSingleton('Integrations', 'CDP / Conectores / E2EE')
+        });
+        items.push({
+          scope: 'themes',
+          title: 'Cuentas & Modelos LLM',
+          meta: 'OpenAI, Claude, Gemini, OpenCode, OAuth, CLI',
+          kbd: 'AUTH',
+          run: () => this.openSingleton('Accounts', 'Cuentas & Modelos')
+        });
+        items.push({
+          scope: 'themes',
+          title: 'Tools Personalizadas & Servidores MCP',
+          meta: 'Sandbox bwrap y conectores MCP',
+          kbd: 'MCP',
+          run: () => this.openSingleton('Extensions', 'Tools & MCPs')
+        });
+
+        const jp = this.state.jumpPalette;
+        const scoped = jp.scope === 'all' ? items : items.filter(i => i.scope === jp.scope);
+        const q = jp.query || '';
+        const ranked = scoped
+          .map(it => ({ it, score: this.fuzzyScore(q, `${it.title} ${it.meta} ${it.kbd}`) }))
+          .filter(x => x.score > 0)
+          .sort((a, b) => b.score - a.score)
+          .slice(0, 40)
+          .map(x => x.it);
+        jp.items = ranked;
+        if (jp.selectedIdx >= ranked.length) jp.selectedIdx = Math.max(0, ranked.length - 1);
+        return ranked;
+      },
+
+      renderJumpPaletteRowsHtml() {
+        const items = this.buildJumpPaletteItems();
+        const selIdx = this.state.jumpPalette.selectedIdx || 0;
+        if (!items.length) {
+          return '<div style="padding:14px;text-align:center;color:var(--text-muted);font-size:0.84rem">Sin resultados para ese filtro.</div>';
+        }
+        return items.map((it, idx) => `
+          <button class="jump-palette-item" data-act="jump-palette-exec" data-idx="${idx}" data-selected="${idx === selIdx ? 'true' : 'false'}">
+            <div style="min-width:0">
+              <div style="font-size:0.85rem;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${this.escape(it.title)}</div>
+              ${it.meta ? `<div style="font-size:0.73rem;color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${this.escape(it.meta)}</div>` : ''}
+            </div>
+            <span class="keycap">${this.escape(it.kbd || '')}</span>
+          </button>
+        `).join('');
+      },
+
+      renderJumpPaletteModal() {
+        const jp = this.state.jumpPalette;
+        const scopes = [
+          ['all', 'Todo'],
+          ['worktrees', 'Worktrees'],
+          ['sessions', 'Sesiones'],
+          ['diffs', 'Diffs'],
+          ['themes', 'Temas & Diseño']
+        ];
         this.openModal(`
-          <div class="card-title">Paleta de Comandos & Combinación de Diseño (Ctrl+K)</div>
-          <div style="display:flex;flex-direction:column;gap:6px">
-            <button class="btn" data-act="palette-action" data-sub="apply-preset" data-preset="vscode_ide">Diseño: VS Code IDE (Editor + Chat + Panel Inferior)</button>
-            <button class="btn" data-act="palette-action" data-sub="apply-preset" data-preset="code_chat">Diseño: Código + Chat Lado a Lado (50/50)</button>
-            <button class="btn" data-act="palette-action" data-sub="apply-preset" data-preset="diff_agent">Diseño: Revisión Diff + Agente</button>
-            <button class="btn" data-act="palette-action" data-sub="apply-preset" data-preset="graph_chat">Diseño: Context Graph + Chat</button>
-            <button class="btn" data-act="palette-action" data-sub="apply-preset" data-preset="zen">Diseño: Modo Zen (Solo Centro · Ctrl+K Z)</button>
-            <button class="btn" data-act="palette-action" data-sub="cycle-split">Alternar Split Horizontal / Vertical / Único (Ctrl+\)</button>
-            <div class="menu-sep"></div>
-            <button class="btn" data-act="palette-action" data-sub="new-chat">+ Nuevo Chat IA (Alt+T)</button>
-            <button class="btn" data-act="palette-action" data-sub="new-editor">+ Nuevo Editor (Alt+N)</button>
-            <button class="btn" data-act="palette-action" data-sub="open-singleton" data-kind="History" data-title="Historial & Checkpoints">Historial de Chats &amp; Checkpoints</button>
-            <button class="btn" data-act="palette-action" data-sub="create-checkpoint">⚑ Crear Checkpoint Shadow Git</button>
-            <button class="btn" data-act="palette-action" data-sub="new-workspace">Generar Nuevo Workspace Zero-Trust</button>
-            <button class="btn" data-act="palette-action" data-sub="open-singleton" data-kind="Accounts" data-title="Cuentas & Modelos">Cuentas & Modelos (OpenAI, Claude, Gemini, OAuth, CLI)</button>
-            <button class="btn" data-act="palette-action" data-sub="open-singleton" data-kind="Extensions" data-title="Tools & MCPs">Tools Personalizadas y Servidores MCP</button>
-            <button class="btn" data-act="palette-action" data-sub="install-desktop">Instalar Acceso Directo / App de Escritorio</button>
+          <div class="jump-palette-wrap" id="jump-palette-modal">
+            <div class="jump-palette-input-wrap">
+              <span class="mono" style="color:var(--accent)">⌘</span>
+              <input class="jump-palette-input" id="jump-palette-input" data-input="jump-palette-query" value="${this.escapeAttr(jp.query || '')}" placeholder="Buscar worktrees, sesiones, diffs, temas o acciones…" autocomplete="off" />
+              <span class="keycap">Ctrl+K</span>
+            </div>
+            <div class="jump-palette-pills" id="jump-palette-pills">
+              ${scopes.map(([id, label]) => `<button class="jump-palette-pill ${jp.scope === id ? 'active' : ''}" data-act="jump-palette-scope" data-scope="${id}">${this.escape(label)}</button>`).join('')}
+            </div>
+            <div class="jump-palette-list" id="jump-palette-list">${this.renderJumpPaletteRowsHtml()}</div>
+            <div class="jump-palette-footer">
+              <span><span class="keycap">↑</span> <span class="keycap">↓</span> navegar · <span class="keycap">Tab</span> filtro</span>
+              <span><span class="keycap">Enter</span> abrir · <span class="keycap">Esc</span> cerrar</span>
+            </div>
           </div>
         `);
+        setTimeout(() => document.getElementById('jump-palette-input')?.focus(), 15);
+      },
+
+      onJumpPaletteInput(val) {
+        this.state.jumpPalette.query = val;
+        this.state.jumpPalette.selectedIdx = 0;
+        const listEl = document.getElementById('jump-palette-list');
+        if (listEl) listEl.innerHTML = this.renderJumpPaletteRowsHtml();
+      },
+
+      executeJumpPaletteItem(idx) {
+        const item = this.state.jumpPalette.items?.[idx];
+        this.closeModal(null);
+        if (item && typeof item.run === 'function') item.run();
+      },
+
+      openCommandPalette() {
+        this.state.jumpPalette = { open: true, query: '', scope: 'all', selectedIdx: 0, items: [] };
+        this.renderJumpPaletteModal();
       },
 
       dispatchAction(act, el, ev) {
@@ -6598,6 +8107,119 @@ Arrastrar tab  Suelta cualquier pestaña en el otro panel para combinar vistas</
             this.closeModal();
             this.dispatchAction(d.sub, el, ev);
             break;
+          case 'focus-needs-you': {
+            const first = this.getNeedsYouItems()[0];
+            if (!first || first.kind === 'inbox') {
+              this.openSingleton('Inbox', 'Inbox');
+            } else {
+              this.openHistorySession(first.id);
+            }
+            break;
+          }
+          case 'toggle-needs-you-fold':
+            this.state.needsYouCollapsed = !this.state.needsYouCollapsed;
+            this.renderSidebar();
+            break;
+          case 'needs-you-open':
+            if (d.kind === 'inbox') this.openSingleton('Inbox', 'Inbox');
+            else if (d.id) this.openHistorySession(d.id);
+            break;
+          case 'toggle-chat-terminal':
+            this.toggleChatTerminal();
+            break;
+          case 'init-workspace-git':
+            this.initWorkspaceGit();
+            break;
+          case 'diff-view-mode':
+            this.state.diffViewMode = d.mode === 'split' ? 'split' : 'unified';
+            this.renderPanes();
+            break;
+          case 'diff-select-file':
+            this.state.diffSelectedFile = d.file || null;
+            this.renderPanes();
+            break;
+          case 'ai-commit-draft':
+            this.generateAiCommitDraft(false);
+            break;
+          case 'ai-commit-agent':
+            this.generateAiCommitDraft(true);
+            break;
+          case 'copy-commit-draft': {
+            const txt = String(this.state.diffCommitMsg || '').trim() || this.synthesizeDiffDraft().commitMsg;
+            navigator.clipboard?.writeText(txt)
+              .then(() => this.toast('Borrador de commit copiado al portapapeles', 'success'))
+              .catch(() => this.openDetailModal('Borrador de Commit', txt));
+            break;
+          }
+          case 'commit-worktree':
+            this.commitWorktreeChanges();
+            break;
+          case 'ai-pr-draft':
+            this.generateAiPrDraft();
+            break;
+          case 'pr-load-issues':
+            this.loadPrIssues();
+            break;
+          case 'pr-link-issue':
+            this.state.prForm.linkedIssue = String(this.state.prForm.linkedIssue) === String(d.id) ? '' : String(d.id || '');
+            if (this.state.prForm.linkedIssue && !String(this.state.prForm.body || '').includes(`#${this.state.prForm.linkedIssue}`)) {
+              this.state.prForm.body = `${this.state.prForm.body || ''}\n\nCloses #${this.state.prForm.linkedIssue}`.trim();
+            }
+            this.renderPanes();
+            break;
+          case 'create-draft-pr':
+            this.confirmDraftPr();
+            break;
+          case 'jump-palette-scope': {
+            this.state.jumpPalette.scope = d.scope || 'all';
+            this.state.jumpPalette.selectedIdx = 0;
+            this.renderJumpPaletteModal();
+            break;
+          }
+          case 'jump-palette-exec':
+            this.executeJumpPaletteItem(Number(d.idx || 0));
+            break;
+          case 'design-mode-toggle':
+            this.state.designModeActive = !this.state.designModeActive;
+            this.renderDesignModeToolbar();
+            this.renderPanes();
+            break;
+          case 'design-viewport':
+            this.state.designViewport = d.size || '1440';
+            this.renderDesignModeToolbar();
+            this.renderPanes();
+            break;
+          case 'design-select-target': {
+            const t = this.state.designCdpTargets?.[Number(d.idx || 0)];
+            if (t?.web_socket_debugger_url) {
+              this.state.designSelectedWsUrl = t.web_socket_debugger_url;
+              this.toast(`Target CDP seleccionado: ${t.title || t.url || 'página'}`, 'info');
+              this.renderPanes();
+            }
+            break;
+          }
+          case 'design-pick-element':
+            this.cdpInspect(false);
+            break;
+          case 'design-copy-prompt':
+            this.copyDesignPrompt();
+            break;
+          case 'design-send-chat':
+            this.sendDesignToChat();
+            break;
+          case 'design-mode-close':
+            this.state.designModeActive = false;
+            this.renderDesignModeToolbar();
+            this.renderPanes();
+            break;
+          case 'console-mode':
+            this.state.consoleMode = d.mode || 'sandbox';
+            this.renderBottomDock();
+            break;
+          case 'console-clear':
+            this.state.consoleEntries = [];
+            this.renderBottomDock();
+            break;
         }
       },
 
@@ -6692,6 +8314,17 @@ Arrastrar tab  Suelta cualquier pestaña en el otro panel para combinar vistas</
           else if (kind === 'ext-tool-url') { this.state.extToolForm.url_template = el.value; }
           else if (kind === 'ext-tool-headers') { this.state.extToolForm.headersText = el.value; }
           else if (kind === 'ext-tool-schema') { this.state.extToolForm.schemaText = el.value; }
+          else if (kind === 'diff-commit-msg') { this.state.diffCommitMsg = el.value; }
+          else if (kind === 'pr-repo') { this.state.prForm.repo = el.value; }
+          else if (kind === 'pr-base') { this.state.prForm.base = el.value; }
+          else if (kind === 'pr-head') { this.state.prForm.head = el.value; }
+          else if (kind === 'pr-title') { this.state.prForm.title = el.value; }
+          else if (kind === 'pr-body') { this.state.prForm.body = el.value; }
+          else if (kind === 'pr-secret') { this.state.prForm.secretName = el.value; }
+          else if (kind === 'jump-palette-query') { this.onJumpPaletteInput(el.value); }
+          else if (kind === 'cdp-host') { this.state.designCdpHost = el.value; }
+          else if (kind === 'cdp-sel') { this.state.designCdpSelector = el.value; }
+          else if (kind === 'cdp-inst') { this.state.designCdpInstruction = el.value; }
         });
 
         document.addEventListener('change', (e) => {
@@ -6746,6 +8379,12 @@ Arrastrar tab  Suelta cualquier pestaña en el otro panel para combinar vistas</
           } else if (kind === 'chat-files-doc') {
             this.handleChatFiles(Number(el.dataset.id), el.files, false);
             el.value = '';
+          } else if (kind === 'diff-commit-stage') {
+            this.state.diffCommitStageAll = el.checked;
+          } else if (kind === 'pr-is-draft') {
+            this.state.prForm.isDraft = el.checked;
+          } else if (kind === 'console-byoa-preset') {
+            this.state.consoleByoaPreset = el.value;
           }
         });
 
@@ -6840,13 +8479,52 @@ Arrastrar tab  Suelta cualquier pestaña en el otro panel para combinar vistas</
 
       setupShortcuts() {
         window.addEventListener('keydown', (e) => {
+          if (this.state.jumpPalette?.open && document.getElementById('modal-backdrop')?.classList.contains('open')) {
+            const jp = this.state.jumpPalette;
+            if (e.key === 'Escape') {
+              e.preventDefault();
+              this.closeModal(null);
+              return;
+            }
+            if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+              e.preventDefault();
+              const len = (jp.items || []).length;
+              if (len > 0) {
+                jp.selectedIdx = e.key === 'ArrowDown'
+                  ? (jp.selectedIdx + 1) % len
+                  : (jp.selectedIdx - 1 + len) % len;
+                const listEl = document.getElementById('jump-palette-list');
+                if (listEl) {
+                  listEl.innerHTML = this.renderJumpPaletteRowsHtml();
+                  listEl.querySelector('[data-selected="true"]')?.scrollIntoView({ block: 'nearest' });
+                }
+              }
+              return;
+            }
+            if (e.key === 'Tab') {
+              e.preventDefault();
+              const scopes = ['all', 'worktrees', 'sessions', 'diffs', 'themes'];
+              const cur = scopes.indexOf(jp.scope || 'all');
+              const next = scopes[(cur + (e.shiftKey ? -1 : 1) + scopes.length) % scopes.length];
+              jp.scope = next;
+              jp.selectedIdx = 0;
+              this.renderJumpPaletteModal();
+              return;
+            }
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              this.executeJumpPaletteItem(jp.selectedIdx || 0);
+              return;
+            }
+          }
+
           if (e.key === 'Escape' && document.getElementById('modal-backdrop')?.classList.contains('open')) {
             this.closeModal(null);
             return;
           }
           if (this.chordCtrlK) {
             this.chordCtrlK = false;
-            if (e.key.toLowerCase() === 'z') {
+            if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
               e.preventDefault();
               this.closeModal();
               this.applyPreset(this.layout.splitMode === 'single' && !this.layout.showSidebar ? 'vscode_ide' : 'zen');
@@ -6864,7 +8542,7 @@ Arrastrar tab  Suelta cualquier pestaña en el otro panel para combinar vistas</
             this.toggleSidebar();
           } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'j') {
             e.preventDefault();
-            this.toggleBottomDock();
+            this.toggleChatTerminal();
           } else if ((e.ctrlKey || e.metaKey) && (e.key === '\\' || e.code === 'Backslash')) {
             e.preventDefault();
             this.cycleSplitMode();

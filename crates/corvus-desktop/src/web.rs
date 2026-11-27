@@ -46,13 +46,13 @@ const STUDIO_HTML: &str = include_str!("studio_ui.html");
 
 const PWA_MANIFEST: &str = r##"{
   "id": "/",
-  "name": "Corvus ADE — Zero-Trust Studio",
+  "name": "Corvus ADE — Bohemian Zero-Trust Studio",
   "short_name": "Corvus ADE",
   "start_url": "/",
   "display": "standalone",
   "display_override": ["window-controls-overlay", "standalone"],
-  "background_color": "#090c14",
-  "theme_color": "#38bdf8",
+  "background_color": "#17120f",
+  "theme_color": "#d97248",
   "icons": [
     {
       "src": "/icon.svg",
@@ -219,6 +219,8 @@ struct StudioStateSnapshot {
     chat_history: Vec<ChatHistorySummary>,
     workspace_root: String,
     workspace_is_git: bool,
+    git_branch: Option<String>,
+    git_remote_slug: Option<String>,
     git_subrepos: Vec<String>,
     initial_file: Option<String>,
     file_tree: Vec<FileTreeEntry>,
@@ -334,6 +336,88 @@ fn list_direct_children(dir: &Path, max_entries: usize) -> Result<Vec<FileTreeEn
 
 fn is_inside_git_repo(dir: &Path) -> bool {
     dir.ancestors().any(|anc| anc.join(".git").exists())
+}
+
+fn parse_github_remote_slug(raw_url: &str) -> Option<String> {
+    let trimmed = raw_url.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return None;
+    }
+    let path_part = if let Some(rest) = trimmed.strip_prefix("git@github.com:") {
+        rest
+    } else {
+        let rest = trimmed
+            .strip_prefix("https://")
+            .or_else(|| trimmed.strip_prefix("http://"))
+            .or_else(|| trimmed.strip_prefix("ssh://"))?;
+        let without_auth = rest.rsplit_once('@').map_or(rest, |(_, after)| after);
+        let (host, path) = without_auth.split_once('/')?;
+        let host_only = host.split(':').next().unwrap_or(host);
+        if !host_only.eq_ignore_ascii_case("github.com") {
+            return None;
+        }
+        path
+    };
+    let clean = path_part.trim_end_matches(".git").trim_matches('/');
+    let mut parts = clean.split('/');
+    let owner = parts.next()?.trim();
+    let repo = parts.next()?.trim();
+    if owner.is_empty() || repo.is_empty() || parts.next().is_some() {
+        return None;
+    }
+    Some(format!("{owner}/{repo}"))
+}
+
+fn run_git_capture(dir: &Path, args: &[&str]) -> Option<String> {
+    let out = Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .stdin(Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let txt = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if txt.is_empty() { None } else { Some(txt) }
+}
+
+fn run_git_checked(dir: &Path, args: &[&str]) -> Result<()> {
+    let out = Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .stdin(Stdio::null())
+        .output()
+        .with_context(|| format!("No se pudo ejecutar `git {}`", args.join(" ")))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        let detail = if !stderr.is_empty() { stderr } else { stdout };
+        bail!("`git {}` falló: {detail}", args.join(" "));
+    }
+    Ok(())
+}
+
+fn ensure_studio_git_identity(dir: &Path) -> Result<()> {
+    if run_git_capture(dir, &["config", "user.name"]).is_none() {
+        run_git_checked(dir, &["config", "--local", "user.name", "Corvus ADE"])?;
+    }
+    if run_git_capture(dir, &["config", "user.email"]).is_none() {
+        run_git_checked(dir, &["config", "--local", "user.email", "corvus@local"])?;
+    }
+    Ok(())
+}
+
+fn inspect_git_branch_and_remote(dir: &Path) -> (Option<String>, Option<String>) {
+    if !is_inside_git_repo(dir) {
+        return (None, None);
+    }
+    let branch = run_git_capture(dir, &["rev-parse", "--abbrev-ref", "HEAD"])
+        .filter(|b| b != "HEAD")
+        .or_else(|| run_git_capture(dir, &["rev-parse", "--short", "HEAD"]));
+    let remote_slug = run_git_capture(dir, &["remote", "get-url", "origin"])
+        .and_then(|u| parse_github_remote_slug(&u));
+    (branch, remote_slug)
 }
 
 fn detect_git_subrepos(dir: &Path) -> Vec<String> {
@@ -1042,6 +1126,8 @@ async fn handle_connection(mut stream: TcpStream, ctx: Arc<StudioContext>) -> Re
             ("POST", "/api/fs/write") => handle_api_fs_write(&ctx, &req),
             ("POST", "/api/workspace/create") => handle_api_workspace_create(&ctx, &req).await,
             ("POST", "/api/workspace/open") => handle_api_workspace_open(&ctx, &req),
+            ("POST", "/api/workspace/init-git") => handle_api_workspace_init_git(&ctx),
+            ("POST", "/api/git/commit") => handle_api_git_commit(&ctx, &req).await,
             ("POST", "/api/voice/probe") => handle_api_voice_probe(&ctx),
             ("POST", "/api/voice/record/start") => handle_api_voice_record_start(&ctx),
             ("POST", "/api/voice/record/stop") => handle_api_voice_record_stop(&ctx).await,
@@ -1231,6 +1317,7 @@ async fn handle_api_state(
     };
 
     let workspace_is_git = is_inside_git_repo(&workspace_root);
+    let (git_branch, git_remote_slug) = inspect_git_branch_and_remote(&workspace_root);
     let git_subrepos = if workspace_is_git {
         Vec::new()
     } else {
@@ -1253,6 +1340,8 @@ async fn handle_api_state(
         chat_history,
         workspace_root: workspace_root.display().to_string(),
         workspace_is_git,
+        git_branch,
+        git_remote_slug,
         git_subrepos,
         initial_file,
         file_tree,
@@ -2606,13 +2695,180 @@ fn handle_api_workspace_open(
     }
     *ctx.workspace_root.lock().expect("lock ws") = canon.clone();
     let tree = list_direct_children(&canon, 240)?;
+    let workspace_is_git = is_inside_git_repo(&canon);
+    let (git_branch, git_remote_slug) = inspect_git_branch_and_remote(&canon);
+    let git_subrepos = if workspace_is_git {
+        Vec::new()
+    } else {
+        detect_git_subrepos(&canon)
+    };
     Ok((
         200,
         "application/json; charset=utf-8",
         serde_json::to_vec(&serde_json::json!({
             "ok": true,
             "workspace_root": canon.display().to_string(),
+            "workspace_is_git": workspace_is_git,
+            "git_branch": git_branch,
+            "git_remote_slug": git_remote_slug,
+            "git_subrepos": git_subrepos,
             "file_tree": tree
+        }))?,
+    ))
+}
+
+fn handle_api_workspace_init_git(ctx: &StudioContext) -> Result<(u16, &'static str, Vec<u8>)> {
+    if !ctx.is_loopback {
+        return Ok(json_error_bytes(
+            403,
+            "Inicializar Git en el workspace solo está permitido en sesiones locales",
+        ));
+    }
+    let ws_root = ctx.workspace_root.lock().expect("lock ws").clone();
+    let canon = std::fs::canonicalize(&ws_root)
+        .with_context(|| format!("El workspace '{}' no existe", ws_root.display()))?;
+    if !canon.is_dir() || !is_allowed_workspace_dir(&canon) {
+        bail!("Directorio de workspace no permitido para inicializar Git");
+    }
+    if is_inside_git_repo(&canon) {
+        let (git_branch, git_remote_slug) = inspect_git_branch_and_remote(&canon);
+        return Ok((
+            200,
+            "application/json; charset=utf-8",
+            serde_json::to_vec(&serde_json::json!({
+                "ok": true,
+                "already_git": true,
+                "workspace_root": canon.display().to_string(),
+                "workspace_is_git": true,
+                "git_branch": git_branch,
+                "git_remote_slug": git_remote_slug,
+            }))?,
+        ));
+    }
+
+    run_git_checked(&canon, &["init"])?;
+    ensure_studio_git_identity(&canon)?;
+
+    // Zero-Trust: solo añadimos la política por defecto si la creamos nosotros; nunca `git add -A` automático sobre carpetas desconocidas.
+    let policy_path = canon.join(".corvus-policy.toml");
+    if !policy_path.exists() {
+        let serialized_policy = toml::to_string_pretty(&corvus_core::ProjectPolicy::default())
+            .context("Error serializando política Zero-Trust")?;
+        let policy_content =
+            format!("# Política Zero-Trust del proyecto Corvus\n{serialized_policy}");
+        std::fs::write(&policy_path, policy_content)
+            .with_context(|| format!("No se pudo escribir {}", policy_path.display()))?;
+        run_git_checked(&canon, &["add", ".corvus-policy.toml"])?;
+    }
+    run_git_checked(
+        &canon,
+        &[
+            "commit",
+            "--allow-empty",
+            "-m",
+            "chore: inicializar workspace corvus",
+        ],
+    )?;
+
+    let (git_branch, git_remote_slug) = inspect_git_branch_and_remote(&canon);
+    Ok((
+        200,
+        "application/json; charset=utf-8",
+        serde_json::to_vec(&serde_json::json!({
+            "ok": true,
+            "already_git": false,
+            "workspace_root": canon.display().to_string(),
+            "workspace_is_git": true,
+            "git_branch": git_branch,
+            "git_remote_slug": git_remote_slug,
+        }))?,
+    ))
+}
+
+async fn handle_api_git_commit(
+    ctx: &StudioContext,
+    req: &ParsedHttpRequest,
+) -> Result<(u16, &'static str, Vec<u8>)> {
+    #[derive(Deserialize)]
+    struct GitCommitReq {
+        session_id: Option<SessionId>,
+        message: String,
+        #[serde(default = "default_true_opt")]
+        stage_all: bool,
+    }
+    const fn default_true_opt() -> bool {
+        true
+    }
+
+    let parsed: GitCommitReq =
+        serde_json::from_slice(&req.body).context("Petición /api/git/commit inválida")?;
+    let message = parsed.message.trim();
+    if message.is_empty() {
+        bail!("El mensaje de commit no puede estar vacío");
+    }
+    if message.len() > 4096 {
+        bail!("El mensaje de commit supera el límite de 4096 caracteres");
+    }
+
+    let target_dir = if let Some(sid) = parsed.session_id {
+        let IpcPayload::Sessions(sessions) =
+            send_ipc_request(&ctx.socket_path, &IpcRequest::ListSessions).await?
+        else {
+            bail!("Respuesta inesperada de corvusd al consultar sesiones");
+        };
+        let summary = sessions
+            .into_iter()
+            .find(|s| s.session_id == sid)
+            .ok_or_else(|| anyhow!("Sesión activa no encontrada para commit en worktree"))?;
+        summary.worktree_path
+    } else {
+        if !ctx.is_loopback {
+            return Ok(json_error_bytes(
+                403,
+                "Commits directos fuera de una sesión requieren acceso local",
+            ));
+        }
+        ctx.workspace_root.lock().expect("lock ws").clone()
+    };
+
+    if !target_dir.is_dir() || !is_inside_git_repo(&target_dir) {
+        bail!(
+            "El directorio '{}' no es un repositorio o worktree Git válido",
+            target_dir.display()
+        );
+    }
+
+    ensure_studio_git_identity(&target_dir)?;
+    if parsed.stage_all {
+        run_git_checked(&target_dir, &["add", "-A"])?;
+    }
+
+    let has_staged = Command::new("git")
+        .args(["diff", "--cached", "--quiet"])
+        .current_dir(&target_dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .context("Error comprobando cambios preparados en Git")?;
+    if has_staged.success() {
+        bail!("No hay cambios preparados para confirmar commit local");
+    }
+
+    // Zero-Trust: commit estrictamente local, nunca `git push` automático.
+    run_git_checked(&target_dir, &["commit", "-m", message])?;
+    let commit_hash =
+        run_git_capture(&target_dir, &["rev-parse", "--short", "HEAD"]).unwrap_or_default();
+    let (branch, _) = inspect_git_branch_and_remote(&target_dir);
+
+    Ok((
+        200,
+        "application/json; charset=utf-8",
+        serde_json::to_vec(&serde_json::json!({
+            "ok": true,
+            "commit_hash": commit_hash,
+            "branch": branch,
+            "message": message,
         }))?,
     ))
 }
@@ -4444,6 +4700,30 @@ mod tests {
             !STUDIO_HTML.contains(".msg-card {"),
             "El chat debe usar el diseño plano moderno .chat-turn y no burbujas .msg-card"
         );
+        assert!(
+            !STUDIO_HTML.contains(r#"data-theme="OrcaDark""#),
+            "El tema por defecto no debe seguir siendo OrcaDark"
+        );
+        assert!(
+            STUDIO_HTML.contains(r#"data-theme="BohemianEspresso""#),
+            "La UI debe usar BohemianEspresso como tema por defecto"
+        );
+        assert!(PWA_MANIFEST.contains("#17120f"));
+        assert!(PWA_MANIFEST.contains("#d97248"));
+        assert!(PWA_MANIFEST.contains("Bohemian Zero-Trust Studio"));
+        for theme in [
+            "BohemianEspresso",
+            "BohemianTerracottaDusk",
+            "BohemianVelvetIndigo",
+            "BohemianParchment",
+            "BohemianSageStudio",
+            "BohemianOchreSun",
+        ] {
+            assert!(
+                STUDIO_HTML.contains(theme),
+                "La UI debe incluir la tonalidad Bohemian '{theme}'"
+            );
+        }
         for marker in [
             "chat-turn",
             "think-block",
@@ -4463,6 +4743,15 @@ mod tests {
             "rollback-checkpoint",
             "/api/chat/messages",
             "/api/checkpoints/create",
+            "needs-you",
+            "jump-palette",
+            "ai-commit-draft",
+            "toggle-chat-terminal",
+            "design-send-chat",
+            "bohemian-swatch",
+            "init-workspace-git",
+            "/api/git/commit",
+            "/api/workspace/init-git",
         ] {
             assert!(
                 STUDIO_HTML.contains(marker),
@@ -4659,6 +4948,7 @@ mod tests {
                 })
                 .to_string(),
             ),
+            ("/api/workspace/init-git", "{}".to_string()),
         ];
 
         for (path, body) in cases {
@@ -4673,6 +4963,99 @@ mod tests {
                 "Se esperaba 403 Forbidden para {path} en modo remoto, recibido:\n{resp}"
             );
         }
+
+        handle.abort();
+    }
+
+    #[test]
+    fn parse_github_remote_slug_strips_credentials_and_handles_https_and_ssh() {
+        assert_eq!(
+            parse_github_remote_slug("https://user:secret_pat@github.com/acme/corvus.git"),
+            Some("acme/corvus".to_string())
+        );
+        assert_eq!(
+            parse_github_remote_slug("git@github.com:acme/corvus.git"),
+            Some("acme/corvus".to_string())
+        );
+        assert_eq!(
+            parse_github_remote_slug("https://gitlab.com/acme/corvus.git"),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn studio_server_initializes_git_and_commits_locally_without_pushing() {
+        let tmp = TempDir::new().expect("tempdir");
+        let ws = tmp.path().join("folder-ws");
+        std::fs::create_dir_all(&ws).expect("mkdir");
+        std::fs::write(ws.join("notes.txt"), "borrador inicial\n").expect("write notes");
+
+        let (addr, tok, handle) = spawn_studio_server(StudioServerConfig {
+            bind_addr: "127.0.0.1:0".parse().unwrap(),
+            socket_path: tmp.path().join("missing.sock"),
+            default_model: "gemma4:e4b-it-qat".to_string(),
+            auto_start_daemon: false,
+            auth_token: None,
+            open_browser: false,
+            web_only: true,
+            initial_workspace: Some(ws.clone()),
+        })
+        .await
+        .expect("spawn studio");
+
+        // 1. State reports folder workspace (workspace_is_git = false)
+        let st_resp = http_raw_call(
+            addr,
+            &format!(
+                "GET /api/state HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Corvus-Token: {tok}\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(st_resp.starts_with("HTTP/1.1 200 OK"));
+        assert!(st_resp.contains("\"workspace_is_git\":false"));
+
+        // 2. POST /api/workspace/init-git initializes git & policy safely
+        let init_resp = http_raw_call(
+            addr,
+            &format!(
+                "POST /api/workspace/init-git HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Corvus-Token: {tok}\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+            ),
+        )
+        .await;
+        assert!(init_resp.starts_with("HTTP/1.1 200 OK"));
+        assert!(init_resp.contains("\"workspace_is_git\":true"));
+        assert!(ws.join(".git").exists());
+
+        // 3. Empty commit message is rejected; valid message creates local commit
+        let empty_body = serde_json::json!({ "message": "   " }).to_string();
+        let empty_resp = http_raw_call(
+            addr,
+            &format!(
+                "POST /api/git/commit HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Corvus-Token: {tok}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{empty_body}",
+                empty_body.len()
+            ),
+        )
+        .await;
+        assert!(!empty_resp.starts_with("HTTP/1.1 200 OK"));
+
+        let commit_body = serde_json::json!({
+            "message": "feat: añadir notas iniciales",
+            "stage_all": true
+        })
+        .to_string();
+        let commit_resp = http_raw_call(
+            addr,
+            &format!(
+                "POST /api/git/commit HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Corvus-Token: {tok}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{commit_body}",
+                commit_body.len()
+            ),
+        )
+        .await;
+        assert!(
+            commit_resp.starts_with("HTTP/1.1 200 OK"),
+            "Se esperaba 200 OK en commit local: {commit_resp}"
+        );
+        assert!(commit_resp.contains("\"ok\":true"));
 
         handle.abort();
     }

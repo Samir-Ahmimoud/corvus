@@ -327,7 +327,7 @@ fn render_menu_bar(
                 ui.close();
             }
             if ui.button("Restablecer tipografía").clicked() {
-                state.settings.appearance.ui_font_size = 14.0;
+                state.settings.appearance.ui_font_size = 14.5;
                 state.settings.appearance.code_font_size = 13.5;
                 state.style_dirty = true;
                 ui.close();

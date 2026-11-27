@@ -305,7 +305,8 @@ mod tests {
 
     use crate::daemon::{DaemonBootStatus, ensure_corvusd_running};
     use crate::state::{ModalDialog, NewWorkspaceForm, SidebarSection, TabKind};
-    use crate::theme::ThemePreset;
+    use crate::theme::{ThemePreset, UiFontPreset};
+    use crate::workspace::DesktopSettings;
 
     fn sample_populated_state(socket_path: PathBuf) -> DesktopState {
         let now = Utc::now();
@@ -633,6 +634,9 @@ mod tests {
         let editor_id = app.state.new_editor_tab();
         let chat_id = app.state.active_chat_id().unwrap_or(1);
 
+        assert_eq!(ThemePreset::ALL.len(), 6);
+        assert_eq!(ThemePreset::default(), ThemePreset::BohemianEspresso);
+
         let all_kinds = [
             (TabKind::Chat(chat_id), "Chat 1"),
             (TabKind::Editor(editor_id), "Editor"),
@@ -669,6 +673,68 @@ mod tests {
                 );
                 output.drop_without_applying_deltas();
             }
+        }
+    }
+
+    #[test]
+    fn bohemian_themes_legacy_aliases_and_serif_fonts_render_cleanly() {
+        let ctx = egui::Context::default();
+        let mut app = CorvusDesktopApp::new_headless(
+            PathBuf::from("/tmp/corvusd-bohemian.sock"),
+            DEFAULT_DESKTOP_MODEL,
+        );
+        let _ = app
+            .state
+            .open_or_focus_singleton_tab(TabKind::Settings, "Configuración");
+
+        for (legacy_toml, expected_theme, expected_font) in [
+            (
+                "[appearance]\ntheme = \"OrcaDark\"\nui_font = \"LiberationSerif\"\n",
+                ThemePreset::BohemianEspresso,
+                UiFontPreset::LiberationSerif,
+            ),
+            (
+                "[appearance]\ntheme = \"OrcaMidnight\"\nui_font = \"DejaVuSerif\"\n",
+                ThemePreset::BohemianTerracottaDusk,
+                UiFontPreset::DejaVuSerif,
+            ),
+            (
+                "[appearance]\ntheme = \"CarbonMono\"\nui_font = \"LiberationSerif\"\n",
+                ThemePreset::BohemianVelvetIndigo,
+                UiFontPreset::LiberationSerif,
+            ),
+            (
+                "[appearance]\ntheme = \"NordicFrost\"\nui_font = \"DejaVuSerif\"\n",
+                ThemePreset::BohemianVelvetIndigo,
+                UiFontPreset::DejaVuSerif,
+            ),
+            (
+                "[appearance]\ntheme = \"PaperLight\"\nui_font = \"LiberationSerif\"\n",
+                ThemePreset::BohemianParchment,
+                UiFontPreset::LiberationSerif,
+            ),
+            (
+                "[appearance]\ntheme = \"WarmSand\"\nui_font = \"DejaVuSerif\"\n",
+                ThemePreset::BohemianOchreSun,
+                UiFontPreset::DejaVuSerif,
+            ),
+        ] {
+            let parsed: DesktopSettings =
+                toml::from_str(legacy_toml).expect("deserializar DesktopSettings legado");
+            assert_eq!(parsed.appearance.theme, expected_theme);
+            assert_eq!(parsed.appearance.ui_font, expected_font);
+
+            app.state.settings = parsed;
+            theme::apply_theme_to_ctx(&ctx, &app.state.settings.appearance);
+            assert_eq!(
+                theme::apply_fonts_to_ctx(&ctx, &app.state.settings.appearance),
+                None
+            );
+            let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                app.render_ui(ui);
+            });
+            assert!(!output.shapes.is_empty());
+            output.drop_without_applying_deltas();
         }
     }
 

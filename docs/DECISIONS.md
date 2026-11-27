@@ -1,12 +1,12 @@
 # Registro Maestro de Decisiones Arquitectónicas (`DECISIONS.md`)
 
-Este documento recoge las decisiones de diseño e ingeniería validadas para **`corvus`** (**D-01 a D-25**). Funciona como la fuente única de verdad sobre *qué* se decidió, *por qué* se descartaron otras alternativas y *cómo* impacta cada decisión en el workspace de Rust y en la hoja de ruta por *vertical slices*.
+Este documento recoge las decisiones de diseño e ingeniería validadas para **`corvus`** (**D-01 a D-27**). Funciona como la fuente única de verdad sobre *qué* se decidió, *por qué* se descartaron otras alternativas y *cómo* impacta cada decisión en el workspace de Rust y en la hoja de ruta por *vertical slices*.
 
-> **Convenciones de trazabilidad**: cada decisión enlaza con los contratos y manifiestos reales del repositorio, principalmente [Cargo.toml](../Cargo.toml) y el crate núcleo [`corvus-core`](../crates/corvus-core/src/lib.rs).
+> **Convenciones de trazabilidad**: cada decisión enlaza con los contratos y manifiestos reales del repositorio, principalmente [Cargo.toml](../Cargo.toml), el crate núcleo [`corvus-core`](../crates/corvus-core/src/lib.rs), la especificación visual [`DESIGN.md`](../DESIGN.md) y el estudio comparativo [`ORCA_ADE_STUDY.md`](./ORCA_ADE_STUDY.md).
 
 ---
 
-## Índice tabular de decisiones (D-01 a D-25)
+## Índice tabular de decisiones (D-01 a D-27)
 
 | ID | Título | Categoría | Estado | Impacto principal y artefactos clave |
 | :--- | :--- | :--- | :--- | :--- |
@@ -35,6 +35,8 @@ Este documento recoge las decisiones de diseño e ingeniería validadas para **`
 | **D-23** | App Desktop Nativa 100% Rust con `eframe 0.37` / `egui 0.37` (`glow`) sobre IPC Unix | Desktop UI (Hito 4) | Validada | [`crates/corvus-desktop/`](../crates/corvus-desktop/Cargo.toml), `CorvusDesktopApp`, `DesktopBridge`, 7 pestañas y tests *headless* |
 | **D-24** | Design Mode CDP *loopback-first* + Conectores GitHub/Linear *secretless* vía `EgressProxy` | Integraciones (Hito 4) | Validada | [`crates/corvus-integrations/`](../crates/corvus-integrations/Cargo.toml), `CdpClient`, `GitHubConnector`, `LinearConnector` |
 | **D-25** | Acceso remoto y alertas móviles E2EE *opt-in* (`X25519` + `HKDF-SHA256` + `ChaCha20-Poly1305`) | Seguridad Remota (Hito 4) | Validada | [`crates/corvus-remote/`](../crates/corvus-remote/Cargo.toml), `RemoteManager` (`0o600`), anti-replay y `RemoteGateway` (`--remote-bind`) |
+| **D-26** | Sistema de Diseño Bohemian (6 tonalidades) y Logo Artesanal Corvus | Diseño / UX Desktop | Validada | [`DESIGN.md`](../DESIGN.md), [`corvus-logo.svg`](../crates/corvus-desktop/assets/corvus-logo.svg), [`theme.rs`](../crates/corvus-desktop/src/theme.rs) (`ThemePreset` + alias serde, fuentes serif y `contrasting_fg`) |
+| **D-27** | Arquitectura Dual Corvus + Fork `corvus-orca` y Paridad de Patrones ADE de Orca | Arquitectura Dual / Paridad | Validada | [`ORCA_ADE_STUDY.md`](./ORCA_ADE_STUDY.md), `feat/bohemian-orca-ade` (`corvus`), `feat/corvus-bohemian` (`corvus-orca`), `corvus mcp stdio`, Worktree Fleet/Needs-You, Jump Palette (`Ctrl+K`), Chat↔Terminal, AI Commit/PR |
 
 ---
 
@@ -330,3 +332,44 @@ Este documento recoge las decisiones de diseño e ingeniería validadas para **`
   - `cargo test --workspace`: **156/156 tests aprobados** (`corvus-core`: 7, `corvus-git`: 7, `corvus-sandbox`: 14, `corvus-llm`: 12, `corvus-graph`: 11, `corvus-system1`: 8, `corvus-skills`: 9, `corvus-orchestrator`: 9, `corvus-integrations`: 8, `corvus-remote`: 8, `corvus-desktop`: 8, `corvus-daemon`: 21, `corvus-cli`: 34).
   - `cargo build --workspace`: OK (`corvus`, `corvusd`, `corvus-desktop`).
   - Smoke test E2E real sobre binarios compilados (`corvus-desktop`, `corvusd --remote-bind`, `corvus`): `corvus-desktop --help` válido (`--socket`, `--model`), `corvus design targets` + `design inspect --selector "#hero"` sobre HTTP `/json/list` + WebSocket CDP real, `vault set GITHUB_TOKEN` + `corvus connector list|fetch|comment` pasando por `EgressProxy` (`3/3 auth_ok: true` en mock GitHub y cero fugas de secreto ni placeholder en CLI), alerta automática de Inbox tras `memory add` + `memory correct`, `remote status|pair-start|pair-complete|devices|alerts|revoke`, verificación HTTP `403` ante sobre no autenticado en `RemoteGateway` y apagado limpio con `corvus daemon stop`.
+
+---
+
+### D-26: Sistema de Diseño Bohemian (6 tonalidades) y Logo Artesanal Corvus
+- **Contexto**: Tras consolidar la app ejecutable `corvus-desktop` (GTK3/WebKit2GTK + PWA + `--native` `egui`), la estética inicial heredada de acentos azul neón (`#38bdf8` / `#090c14`) resultaba fría en sesiones largas de revisión y carecía de un sistema de diseño unificado entre el runtime nativo Rust (`theme.rs`), `studio_ui.html` y el fork paralelo `corvus-orca` (Tailwind v4). Además, el logotipo SVG requería una identidad artesanal propia que mantuviera legibilidad tanto en `16×16` como en `1024×1024` y en modos claro/oscuro sin inversiones de color destructivas.
+- **Opciones y pros/contras evaluados**:
+  - *Mantener dos paletas independientes en Rust (`egui`) y CSS/Tailwind*: Derivaría rápidamente en inconsistencias de contraste y nombres de tema incompatibles en `desktop.toml`.
+  - *Introducir tokens Bohemian nuevos rompiendo nombres antiguos en `desktop.toml`*: Rompería configuraciones existentes (`OrcaDark`, `PaperLight`, etc.) al actualizar.
+  - *Especificación única [`DESIGN.md`](../DESIGN.md) + 6 tonalidades Bohemian con alias `serde` + emblema SVG autocontenido*: Garantiza paridad cromática, compatibilidad hacia atrás y cumplimiento WCAG AA verificable.
+- **Decisión tomada**: Adoptar el **Sistema de Diseño Bohemian** documentado en [`DESIGN.md`](../DESIGN.md) y materializado en:
+  1. **6 tonalidades calibradas** (`ThemePreset` en [`crates/corvus-desktop/src/theme.rs`](../crates/corvus-desktop/src/theme.rs)): 3 oscuras (`BohemianEspresso` por defecto, `BohemianTerracottaDusk`, `BohemianVelvetIndigo`, con brillo percibido de `bg_canvas` `< 60.0`: `19.15`, `22.65`, `21.55`) y 3 claras (`BohemianParchment`, `BohemianSageStudio`, `BohemianOchreSun`, con brillo percibido `> 200.0`: `240.50`, `238.89`, `235.44`).
+  2. **Retrocompatibilidad con configuraciones previas**: alias `#[serde(alias = ...)]` en `ThemePreset` (`OrcaDark` → `BohemianEspresso`, `OrcaMidnight` → `BohemianTerracottaDusk`, `CarbonMono`/`NordicFrost` → `BohemianVelvetIndigo`, `PaperLight` → `BohemianParchment`, `WarmSand` → `BohemianOchreSun`) y normalización equivalente en `studio_ui.html`.
+  3. **Tipografía editorial y geometría cálida**: adición de `UiFontPreset::LiberationSerif` y `DejaVuSerif` para cabeceras editoriales `--font-display`, escala base `ui_font_size = 14.5` / `code_font_size = 13.5`, radios orgánicos (`CornerRadius::same(10)` en tarjetas/ventanas/botones y `12` en píldoras; `6px`/`10px`/`14px`/`999px` en CSS/Tailwind) y flujos conversacionales planos `.chat-turn`.
+  4. **Guardrails WCAG AA**: `contrasting_fg` en `theme.rs` ajusta el umbral de luminancia a `> 130.0` para emplear tinta espresso oscura `(23, 18, 15)` sobre botones de acento luminosos en temas oscuros (`#d97248`, `#e8a845`, `#d9a452`) y crema cálida `(247, 238, 220)` en temas claros; en `corvus-orca` los JSON de temas garantizan `>= 4.5:1` frente a `safePluginThemeTokens`.
+  5. **Logo Artesanal Corvus Raven**: [`crates/corvus-desktop/assets/corvus-logo.svg`](../crates/corvus-desktop/assets/corvus-logo.svg) (`viewBox="0 0 64 64"`, cero referencias externas, mosaico espresso `#1c1512`, borde latón `#d9a452`, halo solar terracota/ocre, silueta córvida en crema `#f7eedc` con ala terracota `#d97248` y pico dorado, preservando los IDs `#corvus-bg`, `#corvus-wing` y `#corvus-sheen` para `web.rs`).
+- **Impacto arquitectónico**: Unifica la experiencia visual en `corvus-desktop` (`theme.rs` + `studio_ui.html` + `PWA_MANIFEST`) y `corvus-orca`, respaldado por tests unitarios, coherencia UI/backend y renderizado headless en `corvus-desktop` (**48/48** verificados junto con la suite completa del workspace).
+
+### D-27: Arquitectura Dual Corvus + Fork `corvus-orca` y Paridad de Patrones ADE de Orca
+- **Contexto**: El estudio sistemático de `stablyai/orca` (commit upstream `f0ddb491f81ec33df18f5ce62e294e8463ec3e55`, detallado en [`docs/ORCA_ADE_STUDY.md`](./ORCA_ADE_STUDY.md)) evidenció flujos de productividad ADE muy maduros (flota paralela de *worktrees* con grupo fijado *Needs You*, reconocimiento de *Folder Workspaces*, conmutación directa Chat ↔ Terminal, *Jump Palette* `Ctrl+K`, compositor de revisión Diff + AI Commit/PR y barra flotante de Design Mode), al tiempo que confirmó que Orca ejecuta comandos/Git directamente en host y carece del modelo Zero-Trust de `corvus` (D-14/D-15/D-20/D-24/D-25).
+- **Opciones y pros/contras evaluados**:
+  - *Reemplazar `corvus` por Electron (`stablyai/orca`)*: Rompería D-01 (100% Rust), D-14 (`bwrap` sin `.git` padre y bóveda `zeroize`), D-10/D-11 (Context Graph + System-One) y D-20 (`wasmtime`).
+  - *Ignorar el ecosistema Orca*: Obligaría a diseñar desde cero patrones UX ya probados y cerraría interoperabilidad con agentes del catálogo de Orca.
+  - *Arquitectura Dual Convergente (`feat/bohemian-orca-ade` en `corvus` + `feat/corvus-bohemian` en `corvus-orca`)*: Mantener `corvus` como núcleo ADE 100% Rust Zero-Trust incorporando los patrones UX de Orca, y alinear el fork privado `corvus-orca` conectado a `corvusd` mediante `corvus mcp stdio`.
+- **Decisión tomada**: Adoptar una **Arquitectura Dual** sobre dos ramas locales dedicadas (sin *push* automático a remotos):
+  1. **Track `corvus` (`feat/bohemian-orca-ade`)**: incorporar en `corvus-desktop` (`studio_ui.html` y `web.rs`) los patrones de paridad ADE de Orca sin relajar ningún invariante **D-01..D-25**:
+     - Barra lateral **Worktree Fleet + cola fijada "Needs You"** (alimentada por propuestas Inbox / `System-One` y sesiones en espera/bloqueadas), distinguiendo *Git Worktrees* vs *Folder Workspaces* (`workspaceIsGit`).
+     - **Conmutador rápido Chat ↔ Terminal/Sandbox** manteniendo `session_id` y contexto de diff activo.
+     - **Diff Review + compositor AI Commit / Draft PR** (generación asistida de mensaje/cuerpo y creación de PR borrador únicamente bajo confirmación explícita vía `GitHubConnector` *secretless*, sin *auto-push*).
+     - **Jump Palette filtrable (`Ctrl+K`)** con búsqueda difusa por worktrees, sesiones, diffs, temas Bohemian y densidades.
+     - **Design Mode Toolbar Cues** integrado con `CdpClient` *loopback-first* (D-24).
+  2. **Track `corvus-orca` (`feat/corvus-bohemian` en `/home/sami/Escritorio/proyectos/corvus-orca`)**: mantener `"private": true` en `package.json` (alineado con D-19, preservando `@orca/*` y `publisher: "stablyai"` para plugins internos), aplicar la estética Bohemian (`main.css`, plugin de 6 temas App+Terminal `stablyai.orca-corvus-bohemian-themes`, logo Raven sin `filter: invert(1)`), registrar `"corvus": { "type": "stdio", "command": "corvus", "args": ["mcp", "stdio"] }` en `.mcp.json` y documentar la metodología Zero-Trust (`ORCA_MCP_SERVERS=1`, `mcpServers.add`, precondición de `corvusd` activo).
+- **Impacto arquitectónico**: Preserva intactos todos los controles **D-01 a D-25** (`bwrap` sin `.git` padre, `SecretVault` `zeroize` + `EgressProxy`, Context Graph + Obsidian, `System-One` offline, skills `wasmtime` en cuarentena y `RemoteGateway` E2EE opt-in), mientras habilita interoperabilidad inmediata por MCP JSON-RPC 2.0 (`corvus mcp stdio`) y paridad UX moderna en `corvus-desktop`.
+
+---
+
+- **Fase Bohemian + Paridad Orca ADE (Rama `feat/bohemian-orca-ade` en `corvus`):** Verificado de forma independiente el 2026-11-27:
+  - `cargo fmt --all --check`: OK (`0` diferencias).
+  - `cargo clippy --workspace --all-targets -- -D warnings`: OK (`0` advertencias en los 13 crates).
+  - `cargo build -j 4 --workspace`: OK (`corvus`, `corvusd`, `corvus-desktop`).
+  - `cargo test -j 4 --workspace`: **209/209 tests aprobados** (`corvus-core`: 8, `corvus-git`: 7, `corvus-sandbox`: 14, `corvus-llm`: 17, `corvus-graph`: 11, `corvus-system1`: 8, `corvus-skills`: 9, `corvus-orchestrator`: 10, `corvus-integrations`: 8, `corvus-remote`: 8, `corvus-desktop`: 48, `corvus-daemon`: 27, `corvus-cli`: 34).
+  - Verificación en vivo de `corvus-desktop --web` + Playwright Chromium headless (`1440×900`): HTTP `200` en `/`, `/icon.svg` (Bohemian Raven SVG) y `/manifest.json` (`#17120f` / `#d97248`), `0` errores de página/consola/red, carga inicial en `BohemianEspresso`, filtrado y navegación en Jump Palette (`Ctrl+K`, `29` elementos) y cambio en caliente hacia `BohemianParchment`.

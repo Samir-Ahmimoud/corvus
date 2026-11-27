@@ -1,28 +1,83 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
   <defs>
-    <linearGradient id="corvus-bg" x1="6" y1="4" x2="58" y2="60" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#131929"/>
-      <stop offset="100%" stop-color="#090c14"/>
+    <linearGradient id="corvus-bg" x1="8" y1="6" x2="56" y2="58" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#241b16"/>
+      <stop offset="55%" stop-color="#1c1512"/>
+      <stop offset="100%" stop-color="#120d0b"/>
     </linearGradient>
-    <linearGradient id="corvus-wing" x1="12" y1="14" x2="52" y2="50" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#60a5fa"/>
-      <stop offset="52%" stop-color="#38bdf8"/>
-      <stop offset="100%" stop-color="#818cf8"/>
+    <linearGradient id="corvus-halo" x1="14" y1="12" x2="36" y2="48" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#e5b24c"/>
+      <stop offset="52%" stop-color="#d97248"/>
+      <stop offset="100%" stop-color="#b84a27"/>
     </linearGradient>
-    <linearGradient id="corvus-sheen" x1="18" y1="16" x2="40" y2="44" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#e0f2fe" stop-opacity="0.9"/>
-      <stop offset="100%" stop-color="#38bdf8" stop-opacity="0.18"/>
+    <linearGradient id="corvus-body" x1="18" y1="14" x2="42" y2="50" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#fdf7ea"/>
+      <stop offset="55%" stop-color="#f7eedc"/>
+      <stop offset="100%" stop-color="#dfd0b6"/>
+    </linearGradient>
+    <linearGradient id="corvus-wing" x1="16" y1="24" x2="38" y2="44" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#e88960"/>
+      <stop offset="48%" stop-color="#d97248"/>
+      <stop offset="100%" stop-color="#9f4321"/>
+    </linearGradient>
+    <linearGradient id="corvus-sheen" x1="21" y1="20" x2="36" y2="38" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#e5b24c" stop-opacity="0.95"/>
+      <stop offset="100%" stop-color="#d97248" stop-opacity="0.22"/>
+    </linearGradient>
+    <linearGradient id="corvus-beak" x1="40" y1="15" x2="54" y2="23" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#f2be63"/>
+      <stop offset="100%" stop-color="#d9a452"/>
     </linearGradient>
   </defs>
-  <rect x="2" y="2" width="60" height="60" rx="15" fill="url(#corvus-bg)" stroke="#60a5fa" stroke-opacity="0.3" stroke-width="1.5"/>
-  <!-- Outer stylized geometric raven silhouette facing right -->
-  <path d="M12 45 L18 22 L30 13 L42 15 L53 20 L44 25 L41 33 L29 44 L17 51 L22 41 L12 45 Z" fill="url(#corvus-wing)"/>
-  <!-- Wing facet / folded plumage highlight -->
-  <path d="M18 22 L30 13 L35 23 L26 36 L14 42 L18 22 Z" fill="url(#corvus-sheen)"/>
-  <!-- Crisp beak division & breast notch -->
-  <path d="M42 15 L53 20 L44 25 L40 21 Z" fill="#93c5fd" fill-opacity="0.65"/>
-  <path d="M29 44 L22 41 L26 36 L38 30 L41 33 Z" fill="#090c14" fill-opacity="0.28"/>
-  <!-- Sharp eye -->
-  <circle cx="40.5" cy="19.5" r="2.1" fill="#f8fafc"/>
-  <circle cx="40.5" cy="19.5" r="0.9" fill="#090c14"/>
+
+  <!-- Artisanal warm espresso rounded tile with subtle antique-brass border -->
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="url(#corvus-bg)" stroke="#d9a452" stroke-opacity="0.52" stroke-width="1.5"/>
+  <rect x="4" y="4" width="56" height="56" rx="12" stroke="#f7eedc" stroke-opacity="0.06" stroke-width="1"/>
+
+  <!-- Subtle antique-brass orbital hairline behind the crest -->
+  <circle cx="32" cy="31" r="20.5" stroke="#d9a452" stroke-opacity="0.18" stroke-width="1" stroke-dasharray="4 3"/>
+
+  <!-- Solar terracotta / ochre crescent halo cradling the raven crown & shoulder -->
+  <path
+    d="M 32.5 11.5 A 19 19 0 0 0 32.5 49.5 A 13.5 19 0 0 1 32.5 11.5 Z"
+    transform="rotate(14 32 31)"
+    fill="url(#corvus-halo)"
+  />
+
+  <!-- Stylized geometric-editorial Corvus raven silhouette (facing right) -->
+  <path
+    d="M 13.5 48.5 L 21 37.5 L 22 25.5 L 27.5 18 L 35 14.5 L 42 16 L 43 22 L 39.5 26 L 41 33.5 L 34 42.5 L 22.5 50.5 L 24 44 L 13.5 48.5 Z"
+    fill="url(#corvus-body)"
+  />
+
+  <!-- Sculpted corvid beak in antique gold with terracotta lower mandible -->
+  <path
+    d="M 41.5 15.8 L 53.5 20.5 L 51 22.4 L 42.2 21.8 L 40.8 18.2 Z"
+    fill="url(#corvus-beak)"
+  />
+  <path
+    d="M 42.2 21.8 L 51 22.4 L 42.5 24.4 L 40.5 22.6 Z"
+    fill="#d97248"
+  />
+
+  <!-- Folded geometric wing in terracotta with antique-gold feather facet -->
+  <path
+    d="M 16.5 42.5 L 21.8 25.8 L 31.5 20.5 L 36.8 26.8 L 31.2 37.2 L 16.5 42.5 Z"
+    fill="url(#corvus-wing)"
+  />
+  <path
+    d="M 21.8 25.8 L 31.5 20.5 L 34.4 24.2 L 26.2 33.4 L 19.6 37.4 L 21.8 25.8 Z"
+    fill="url(#corvus-sheen)"
+  />
+
+  <!-- Subtle breast/tail shadow notch for crisp geometric separation -->
+  <path
+    d="M 31.2 37.2 L 39.5 29.8 L 41 33.5 L 34 42.5 L 26.5 40.5 Z"
+    fill="#1c1512"
+    fill-opacity="0.22"
+  />
+
+  <!-- Crisp raven eye -->
+  <circle cx="38.5" cy="19.2" r="2.0" fill="#1c1512"/>
+  <circle cx="39.0" cy="18.7" r="0.75" fill="#e5b24c"/>
 </svg>
