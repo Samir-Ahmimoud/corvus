@@ -118,13 +118,17 @@ impl SandboxProvider for LinuxBwrapSandbox {
 }
 
 /// Resuelve la ruta del binario `bubblewrap` (`bwrap`) en el host si está operativo.
+///
+/// Prioriza rutas de sistema fijas (`/usr/bin/bwrap`, `/bin/bwrap`) antes de consultar `PATH`.
 #[must_use]
 pub fn resolve_bwrap_binary_path() -> Option<&'static str> {
+    for candidate in ["/usr/bin/bwrap", "/bin/bwrap"] {
+        if Path::new(candidate).exists() && check_bwrap_version(candidate) {
+            return Some(candidate);
+        }
+    }
     if check_bwrap_version("bwrap") {
         return Some("bwrap");
-    }
-    if Path::new("/usr/bin/bwrap").exists() && check_bwrap_version("/usr/bin/bwrap") {
-        return Some("/usr/bin/bwrap");
     }
     None
 }

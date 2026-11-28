@@ -24,6 +24,7 @@ const BUILTIN_TOOL_NAMES: &[&str] = &[
 ];
 const HTTP_TOOL_TIMEOUT_SECS: u64 = 30;
 const MAX_EXTENSION_OUTPUT_CHARS: usize = 12_000;
+const REDACTED_HEADER_VALUE: &str = "***";
 
 /// Objetivo resuelto para ejecutar una extensión sin retener el candado `RwLock`.
 #[derive(Debug, Clone)]
@@ -50,6 +51,7 @@ impl ExtensionsManager {
         if let Ok(raw) = fs::read_to_string(&storage_path)
             && let Ok(loaded) = serde_json::from_str::<ExtensionsSnapshot>(&raw)
         {
+            enforce_private_storage_permissions(&storage_path);
             return Self {
                 storage_path: Some(storage_path),
                 data: loaded,
@@ -95,7 +97,18 @@ impl ExtensionsManager {
 
     #[must_use]
     pub fn snapshot(&self) -> ExtensionsSnapshot {
-        self.data.clone()
+        let mut snap = self.data.clone();
+        for srv in &mut snap.mcp_servers {
+            if let McpTransport::Http { headers, .. } = &mut srv.transport {
+                redact_headers(headers);
+            }
+        }
+        for tool in &mut snap.custom_tools {
+            if let CustomToolKind::HttpEndpoint { headers, .. } = &mut tool.kind {
+                redact_headers(headers);
+            }
+        }
+        snap
     }
 
     /// Registra o actualiza un servidor MCP conservando tools descubiertas previas si no se pasan nuevas.
@@ -124,6 +137,19 @@ impl ExtensionsManager {
                 ));
             }
             _ => {}
+        }
+
+        if let McpTransport::Http { headers, .. } = &mut server.transport {
+            let prev_headers = self
+                .data
+                .mcp_servers
+                .iter()
+                .find(|s| s.id == clean_id)
+                .and_then(|prev| match &prev.transport {
+                    McpTransport::Http { headers, .. } => Some(headers),
+                    _ => None,
+                });
+            preserve_redacted_headers(headers, prev_headers);
         }
 
         if server.discovered_tools.is_empty()
@@ -212,6 +238,19 @@ impl ExtensionsManager {
         }
 
         let target_id = tool.id.clone();
+        if let CustomToolKind::HttpEndpoint { headers, .. } = &mut tool.kind {
+            let prev_headers = self
+                .data
+                .custom_tools
+                .iter()
+                .find(|t| t.id == target_id)
+                .and_then(|prev| match &prev.kind {
+                    CustomToolKind::HttpEndpoint { headers, .. } => Some(headers),
+                    _ => None,
+                });
+            preserve_redacted_headers(headers, prev_headers);
+        }
+
         if let Some(slot) = self
             .data
             .custom_tools
@@ -382,7 +421,7 @@ pub async fn execute_extension_target(
                 for tpl in args_template {
                     let is_pure_placeholder =
                         tpl.trim().starts_with("{{") && tpl.trim().ends_with("}}");
-                    let rendered = render_template_str(tpl, &call.arguments);
+                    let rendered = render_template_impl(tpl, &call.arguments, false);
                     if is_pure_placeholder && rendered.trim().is_empty() {
                         continue;
                     }
@@ -416,25 +455,100 @@ pub async fn execute_extension_target(
                 url_template,
                 headers,
             } => {
+                let allowed_hosts = match network {
+                    NetworkPolicy::DenyAll => {
+                        return Err(CorvusError::PolicyDenied(format!(
+                            "Tool HTTP '{}' bloqueada por NetworkPolicy::DenyAll",
+                            custom.name
+                        )));
+                    }
+                    NetworkPolicy::Allowlist(hosts) => hosts,
+                };
+
                 let rendered_url = render_template_str(url_template, &call.arguments);
-                if !(rendered_url.starts_with("http://") || rendered_url.starts_with("https://")) {
-                    return Err(CorvusError::PolicyDenied(format!(
+                let parsed_url = reqwest::Url::parse(rendered_url.trim()).map_err(|_| {
+                    CorvusError::PolicyDenied(format!(
                         "URL inválida en tool HTTP '{}': {rendered_url}",
+                        custom.name
+                    ))
+                })?;
+
+                if !parsed_url.username().is_empty() || parsed_url.password().is_some() {
+                    return Err(CorvusError::PolicyDenied(format!(
+                        "URL con credenciales incrustadas no permitida en tool HTTP '{}'",
                         custom.name
                     )));
                 }
+
+                let raw_host =
+                    parsed_url
+                        .host_str()
+                        .filter(|h| !h.is_empty())
+                        .ok_or_else(|| {
+                            CorvusError::PolicyDenied(format!(
+                                "URL sin host válido en tool HTTP '{}': {rendered_url}",
+                                custom.name
+                            ))
+                        })?;
+                let clean_host = raw_host
+                    .strip_prefix('[')
+                    .and_then(|s| s.strip_suffix(']'))
+                    .unwrap_or(raw_host);
+                let port = parsed_url.port_or_known_default().ok_or_else(|| {
+                    CorvusError::PolicyDenied(format!(
+                        "URL sin puerto válido en tool HTTP '{}': {rendered_url}",
+                        custom.name
+                    ))
+                })?;
+
+                if !allowlist_matches_host(allowed_hosts, clean_host) {
+                    return Err(CorvusError::PolicyDenied(format!(
+                        "Host '{clean_host}' no autorizado por NetworkPolicy::Allowlist en tool HTTP '{}'",
+                        custom.name
+                    )));
+                }
+
+                let is_literal_loopback = clean_host == "127.0.0.1"
+                    || clean_host.eq_ignore_ascii_case("localhost")
+                    || clean_host == "::1";
+                let allow_explicit_loopback = is_literal_loopback
+                    && allowed_hosts.iter().any(|entry| {
+                        normalize_host_pattern(entry) == clean_host.to_ascii_lowercase()
+                    });
+
+                match parsed_url.scheme() {
+                    "https" => {}
+                    "http" if allow_explicit_loopback => {}
+                    scheme => {
+                        return Err(CorvusError::PolicyDenied(format!(
+                            "Esquema '{scheme}' no permitido en tool HTTP '{}': se requiere https:// o loopback explícito en allowlist",
+                            custom.name
+                        )));
+                    }
+                }
+
+                let validated_addr = corvus_sandbox::proxy::resolve_and_validate_egress_addr(
+                    clean_host,
+                    port,
+                    allow_explicit_loopback,
+                )
+                .await
+                .map_err(CorvusError::PolicyDenied)?;
+
                 let client = reqwest::Client::builder()
                     .timeout(std::time::Duration::from_secs(HTTP_TOOL_TIMEOUT_SECS))
+                    .redirect(reqwest::redirect::Policy::none())
+                    .resolve(clean_host, validated_addr)
                     .build()
                     .map_err(|e| CorvusError::Sandbox(format!("Error HTTP client: {e}")))?;
 
                 let parsed_method = method.trim().to_ascii_uppercase();
                 let mut req_builder = match parsed_method.as_str() {
-                    "POST" => client.post(&rendered_url).json(&call.arguments),
-                    "PUT" => client.put(&rendered_url).json(&call.arguments),
-                    "PATCH" => client.patch(&rendered_url).json(&call.arguments),
-                    "DELETE" => client.delete(&rendered_url),
-                    _ => client.get(&rendered_url),
+                    "POST" => client.post(parsed_url.clone()).json(&call.arguments),
+                    "PUT" => client.put(parsed_url.clone()).json(&call.arguments),
+                    "PATCH" => client.patch(parsed_url.clone()).json(&call.arguments),
+                    "DELETE" => client.delete(parsed_url.clone()),
+                    _ => client.get(parsed_url.clone()),
                 };
                 for (k, v) in headers {
                     req_builder = req_builder.header(k.as_str(), v.as_str());
@@ -452,6 +566,10 @@ pub async fn execute_extension_target(
 }
 
 fn render_template_str(tpl: &str, args: &Value) -> String {
+    render_template_impl(tpl, args, true)
+}
+
+fn render_template_impl(tpl: &str, args: &Value, percent_encode: bool) -> String {
     let mut out = String::with_capacity(tpl.len());
     let mut rest = tpl;
     while let Some(start) = rest.find("{{") {
@@ -460,12 +578,23 @@ fn render_template_str(tpl: &str, args: &Value) -> String {
         if let Some(end) = after.find("}}") {
             let key = after[..end].trim();
             if let Some(val) = args.get(key) {
-                match val {
-                    Value::String(s) => out.push_str(s),
-                    Value::Number(n) => out.push_str(&n.to_string()),
-                    Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
-                    Value::Null => {}
-                    other => out.push_str(&other.to_string()),
+                let raw_piece = match val {
+                    Value::String(s) => Some(s.clone()),
+                    Value::Number(n) => Some(n.to_string()),
+                    Value::Bool(b) => Some(if *b {
+                        "true".to_string()
+                    } else {
+                        "false".to_string()
+                    }),
+                    Value::Null => None,
+                    other => Some(other.to_string()),
+                };
+                if let Some(piece) = raw_piece {
+                    if percent_encode {
+                        out.push_str(&percent_encode_unreserved(&piece));
+                    } else {
+                        out.push_str(&piece);
+                    }
                 }
             }
             rest = &after[end + 2..];
@@ -478,6 +607,131 @@ fn render_template_str(tpl: &str, args: &Value) -> String {
     out
 }
 
+fn percent_encode_unreserved(raw: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut out = String::with_capacity(raw.len());
+    for &byte in raw.as_bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            out.push(byte as char);
+        } else {
+            out.push('%');
+            out.push(HEX[(byte >> 4) as usize] as char);
+            out.push(HEX[(byte & 0x0f) as usize] as char);
+        }
+    }
+    out
+}
+
+fn enforce_private_storage_permissions(path: &Path) {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+        && let Err(err) = fs::set_permissions(parent, Permissions::from_mode(0o700))
+    {
+        warn!(
+            dir = %parent.display(),
+            "No se pudieron reforzar permisos 0o700 en directorio padre de extensions.json: {err}"
+        );
+    }
+    if let Err(err) = fs::set_permissions(path, Permissions::from_mode(0o600)) {
+        warn!(
+            file = %path.display(),
+            "No se pudieron reforzar permisos 0o600 en extensions.json: {err}"
+        );
+    }
+}
+
+fn redact_headers(headers: &mut std::collections::HashMap<String, String>) {
+    for val in headers.values_mut() {
+        if !val.is_empty() {
+            *val = REDACTED_HEADER_VALUE.to_string();
+        }
+    }
+}
+
+fn preserve_redacted_headers(
+    incoming: &mut std::collections::HashMap<String, String>,
+    previous: Option<&std::collections::HashMap<String, String>>,
+) {
+    let Some(prev_map) = previous else {
+        return;
+    };
+    for (k, v) in incoming.iter_mut() {
+        if v == REDACTED_HEADER_VALUE
+            && let Some(prev_val) = prev_map.get(k).or_else(|| {
+                prev_map
+                    .iter()
+                    .find(|(pk, _)| pk.eq_ignore_ascii_case(k))
+                    .map(|(_, pv)| pv)
+            })
+        {
+            *v = prev_val.clone();
+        }
+    }
+}
+
+fn normalize_host_pattern(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Some(after_bracket) = trimmed.strip_prefix('[') {
+        if let Some(end_bracket) = after_bracket.find(']') {
+            let host_part = &after_bracket[..end_bracket];
+            let rest = &after_bracket[end_bracket + 1..];
+            if rest.is_empty()
+                || rest
+                    .strip_prefix(':')
+                    .is_some_and(|port| port.chars().all(|c| c.is_ascii_digit()))
+            {
+                return host_part.to_ascii_lowercase();
+            }
+        }
+        return trimmed.to_ascii_lowercase();
+    }
+
+    if let Some((host_part, port_part)) = trimmed.split_once(':')
+        && !port_part.contains(':')
+        && (port_part.is_empty() || port_part.chars().all(|c| c.is_ascii_digit()))
+    {
+        return host_part.to_ascii_lowercase();
+    }
+
+    trimmed.to_ascii_lowercase()
+}
+
+fn allowlist_matches_host(allowed_hosts: &[String], target_host: &str) -> bool {
+    let target = normalize_host_pattern(target_host);
+    if target.is_empty()
+        || target.contains('@')
+        || target.contains('/')
+        || target.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return false;
+    }
+
+    allowed_hosts.iter().any(|entry| {
+        let pat = normalize_host_pattern(entry);
+        if pat.is_empty() || pat == "*" || pat == "*.*" {
+            return false;
+        }
+        if let Some(domain) = pat.strip_prefix("*.") {
+            if domain.is_empty()
+                || domain.starts_with('.')
+                || domain.ends_with('.')
+                || domain.contains('*')
+                || domain.contains("..")
+            {
+                return false;
+            }
+            target.strip_suffix(domain).is_some_and(|prefix| {
+                prefix.len() > 1
+                    && prefix.ends_with('.')
+                    && !prefix.starts_with('.')
+                    && !prefix.contains("..")
+            })
+        } else {
+            pat == target
+        }
+    })
+}
+
 fn truncate_ext_chars(raw: &str) -> String {
     if raw.chars().count() <= MAX_EXTENSION_OUTPUT_CHARS {
         return raw.to_string();
@@ -487,4 +741,290 @@ fn truncate_ext_chars(raw: &str) -> String {
         .nth(MAX_EXTENSION_OUTPUT_CHARS)
         .map_or(raw.len(), |(pos, _)| pos);
     raw[..idx].to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use async_trait::async_trait;
+    use corvus_core::SandboxExecOutput;
+    use std::collections::HashMap;
+    use tempfile::TempDir;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    struct DummySandbox;
+
+    #[async_trait]
+    impl SandboxProvider for DummySandbox {
+        async fn execute(&self, _req: SandboxExecRequest) -> Result<SandboxExecOutput> {
+            Ok(SandboxExecOutput {
+                exit_code: 0,
+                stdout: String::new(),
+                stderr: String::new(),
+                timed_out: false,
+                truncated: false,
+                duration_ms: 0,
+            })
+        }
+
+        fn name(&self) -> &'static str {
+            "dummy"
+        }
+
+        fn is_available(&self) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn open_reapplies_0600_and_snapshot_redacts_and_preserves_headers() {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path().join("ext");
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("extensions.json");
+
+        let mut mgr = ExtensionsManager::open(&file);
+        let mut mcp_headers = HashMap::new();
+        mcp_headers.insert("Authorization".to_string(), "Bearer mcp-secret".to_string());
+        mcp_headers.insert("X-Empty".to_string(), String::new());
+        mgr.upsert_mcp_server(McpServerConfig {
+            id: "docs".to_string(),
+            name: "Docs".to_string(),
+            enabled: true,
+            transport: McpTransport::Http {
+                url: "https://mcp.example.com/rpc".to_string(),
+                headers: mcp_headers,
+            },
+            discovered_tools: vec![corvus_core::McpDiscoveredTool {
+                name: "search".to_string(),
+                namespaced_name: "mcp__docs__search".to_string(),
+                description: "Search".to_string(),
+                parameters_schema: json!({"type": "object"}),
+            }],
+            last_error: None,
+        })
+        .unwrap();
+
+        let mut tool_headers = HashMap::new();
+        tool_headers.insert("X-Api-Key".to_string(), "tool-secret-123".to_string());
+        mgr.upsert_custom_tool(CustomToolConfig {
+            id: "fetch_item".to_string(),
+            name: "fetch_item".to_string(),
+            description: "Fetch item".to_string(),
+            enabled: true,
+            kind: CustomToolKind::HttpEndpoint {
+                method: "GET".to_string(),
+                url_template: "https://api.example.com/items/{{id}}".to_string(),
+                headers: tool_headers,
+            },
+            parameters_schema: json!({"type": "object"}),
+        })
+        .unwrap();
+
+        let snap = mgr.snapshot();
+        match &snap.mcp_servers[0].transport {
+            McpTransport::Http { headers, .. } => {
+                assert_eq!(
+                    headers.get("Authorization").map(String::as_str),
+                    Some("***")
+                );
+                assert_eq!(headers.get("X-Empty").map(String::as_str), Some(""));
+            }
+            _ => panic!("esperaba Http"),
+        }
+        match &snap.custom_tools[0].kind {
+            CustomToolKind::HttpEndpoint { headers, .. } => {
+                assert_eq!(headers.get("X-Api-Key").map(String::as_str), Some("***"));
+            }
+            _ => panic!("esperaba HttpEndpoint"),
+        }
+
+        // Upsert enviando "***" debe preservar los secretos previos (y discovered_tools).
+        let mut incoming_mcp_headers = HashMap::new();
+        incoming_mcp_headers.insert("Authorization".to_string(), "***".to_string());
+        incoming_mcp_headers.insert("X-New".to_string(), "plain-val".to_string());
+        let saved_mcp = mgr
+            .upsert_mcp_server(McpServerConfig {
+                id: "docs".to_string(),
+                name: "Docs".to_string(),
+                enabled: true,
+                transport: McpTransport::Http {
+                    url: "https://mcp.example.com/rpc".to_string(),
+                    headers: incoming_mcp_headers,
+                },
+                discovered_tools: vec![],
+                last_error: None,
+            })
+            .unwrap();
+        match &saved_mcp.transport {
+            McpTransport::Http { headers, .. } => {
+                assert_eq!(
+                    headers.get("Authorization").map(String::as_str),
+                    Some("Bearer mcp-secret")
+                );
+                assert_eq!(headers.get("X-New").map(String::as_str), Some("plain-val"));
+            }
+            _ => panic!("esperaba Http"),
+        }
+
+        let mut incoming_tool_headers = HashMap::new();
+        incoming_tool_headers.insert("X-Api-Key".to_string(), "***".to_string());
+        let saved_tool = mgr
+            .upsert_custom_tool(CustomToolConfig {
+                id: "fetch_item".to_string(),
+                name: "fetch_item".to_string(),
+                description: "Fetch item v2".to_string(),
+                enabled: true,
+                kind: CustomToolKind::HttpEndpoint {
+                    method: "GET".to_string(),
+                    url_template: "https://api.example.com/items/{{id}}".to_string(),
+                    headers: incoming_tool_headers,
+                },
+                parameters_schema: json!({"type": "object"}),
+            })
+            .unwrap();
+        match &saved_tool.kind {
+            CustomToolKind::HttpEndpoint { headers, .. } => {
+                assert_eq!(
+                    headers.get("X-Api-Key").map(String::as_str),
+                    Some("tool-secret-123")
+                );
+            }
+            _ => panic!("esperaba HttpEndpoint"),
+        }
+
+        // Re-apertura debe re-aplicar 0o600 y 0o700.
+        drop(mgr);
+        fs::set_permissions(&dir, Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(&file, Permissions::from_mode(0o644)).unwrap();
+        let reopened = ExtensionsManager::open(&file);
+        assert_eq!(
+            fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(
+            fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let snap2 = reopened.snapshot();
+        match &snap2.custom_tools[0].kind {
+            CustomToolKind::HttpEndpoint { headers, .. } => {
+                assert_eq!(headers.get("X-Api-Key").map(String::as_str), Some("***"));
+            }
+            _ => panic!("esperaba HttpEndpoint"),
+        }
+    }
+
+    #[test]
+    fn render_template_str_percent_encodes_outside_rfc3986_unreserved() {
+        let rendered = render_template_str(
+            "https://api.example.com/items/{{id}}?q={{q}}&safe={{safe}}",
+            &json!({
+                "id": "a/b?x=1#frag",
+                "q": "hello world&admin=1",
+                "safe": "AZaz09-._~"
+            }),
+        );
+        assert_eq!(
+            rendered,
+            "https://api.example.com/items/a%2Fb%3Fx%3D1%23frag?q=hello%20world%26admin%3D1&safe=AZaz09-._~"
+        );
+    }
+
+    #[tokio::test]
+    async fn http_endpoint_enforces_network_policy_ssrf_and_no_redirects() {
+        let sandbox: Arc<dyn SandboxProvider> = Arc::new(DummySandbox);
+        let tmp = TempDir::new().unwrap();
+
+        let metadata_target = ExtensionExecTarget::Custom(CustomToolConfig {
+            id: "meta".to_string(),
+            name: "meta".to_string(),
+            description: "Meta".to_string(),
+            enabled: true,
+            kind: CustomToolKind::HttpEndpoint {
+                method: "GET".to_string(),
+                url_template: "http://169.254.169.254/latest/meta-data".to_string(),
+                headers: HashMap::new(),
+            },
+            parameters_schema: json!({"type": "object"}),
+        });
+        let call = ToolCallRequest {
+            id: "c1".to_string(),
+            name: "meta".to_string(),
+            arguments: json!({}),
+        };
+
+        let deny_err = execute_extension_target(
+            metadata_target.clone(),
+            &call,
+            tmp.path(),
+            &sandbox,
+            &NetworkPolicy::DenyAll,
+            ResourceLimits::default(),
+        )
+        .await
+        .expect_err("DenyAll debe bloquear HttpEndpoint");
+        assert!(matches!(deny_err, CorvusError::PolicyDenied(_)));
+
+        let meta_err = execute_extension_target(
+            metadata_target,
+            &call,
+            tmp.path(),
+            &sandbox,
+            &NetworkPolicy::Allowlist(vec!["169.254.169.254".to_string()]),
+            ResourceLimits::default(),
+        )
+        .await
+        .expect_err("169.254.169.254 debe rechazarse incluso en allowlist");
+        assert!(matches!(meta_err, CorvusError::PolicyDenied(_)));
+
+        // Servidor mock loopback para verificar allowlist + percent-encoding + no redirects.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 2048];
+            let n = stream.read(&mut buf).await.unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+            assert!(req.starts_with("GET /items/a%2Fb HTTP/1.1"), "req: {req}");
+            let body = "loopback-ok";
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes()).await;
+        });
+
+        let ok_target = ExtensionExecTarget::Custom(CustomToolConfig {
+            id: "loop".to_string(),
+            name: "loop".to_string(),
+            description: "Loopback test".to_string(),
+            enabled: true,
+            kind: CustomToolKind::HttpEndpoint {
+                method: "GET".to_string(),
+                url_template: format!("http://{addr}/items/{{{{id}}}}"),
+                headers: HashMap::new(),
+            },
+            parameters_schema: json!({"type": "object"}),
+        });
+        let ok_call = ToolCallRequest {
+            id: "c2".to_string(),
+            name: "loop".to_string(),
+            arguments: json!({"id": "a/b"}),
+        };
+        let out = execute_extension_target(
+            ok_target,
+            &ok_call,
+            tmp.path(),
+            &sandbox,
+            &NetworkPolicy::Allowlist(vec!["127.0.0.1".to_string()]),
+            ResourceLimits::default(),
+        )
+        .await
+        .expect("loopback explícito en allowlist debe funcionar");
+        assert!(out.contains("HTTP 200 OK"));
+        assert!(out.contains("loopback-ok"));
+        srv.await.unwrap();
+    }
 }

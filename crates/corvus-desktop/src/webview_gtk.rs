@@ -124,17 +124,47 @@ fn build_recovery_html(url: &str) -> String {
     )
 }
 
+#[cfg(any(target_os = "linux", test))]
+fn extract_loopback_origin(url: &str) -> Option<String> {
+    let parsed = reqwest::Url::parse(url.trim()).ok()?;
+    if parsed.scheme() != "http" || parsed.host_str() != Some("127.0.0.1") {
+        return None;
+    }
+    let port = parsed.port()?;
+    Some(format!("http://127.0.0.1:{port}/"))
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn should_allow_permission_request(
+    current_uri: Option<&str>,
+    allowed_origin_prefix: Option<&str>,
+    request_type_name: Option<&str>,
+) -> bool {
+    let (Some(origin), Some(uri), Some(type_name)) =
+        (allowed_origin_prefix, current_uri, request_type_name)
+    else {
+        return false;
+    };
+    if type_name != "WebKitUserMediaPermissionRequest" {
+        return false;
+    }
+    extract_loopback_origin(uri).as_deref() == Some(origin)
+}
+
 #[cfg(target_os = "linux")]
 mod linux {
     use std::ffi::{CString, c_char, c_int, c_uchar, c_uint, c_ulong, c_void};
-    use std::path::PathBuf;
+    use std::io::Write;
     use std::ptr;
     use std::sync::OnceLock;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     use anyhow::{Context, Result, anyhow, bail};
 
-    use super::{NativeWindowConfig, build_recovery_html, should_disable_hw_accel_from};
+    use super::{
+        NativeWindowConfig, build_recovery_html, extract_loopback_origin,
+        should_allow_permission_request, should_disable_hw_accel_from,
+    };
 
     const WEBKIT_HARDWARE_ACCELERATION_POLICY_NEVER: c_int = 2;
     const MAX_WEB_PROCESS_RELOADS: usize = 2;
@@ -169,6 +199,7 @@ mod linux {
 
     type FnWebkitWebViewNew = unsafe extern "C" fn() -> *mut c_void;
     type FnWebkitWebViewLoadUri = unsafe extern "C" fn(*mut c_void, *const c_char);
+    type FnWebkitWebViewGetUri = unsafe extern "C" fn(*mut c_void) -> *const c_char;
     type FnWebkitWebViewLoadHtml = unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char);
     type FnWebkitWebViewStopLoading = unsafe extern "C" fn(*mut c_void);
     type FnWebkitWebViewGetSettings = unsafe extern "C" fn(*mut c_void) -> *mut c_void;
@@ -176,7 +207,8 @@ mod linux {
     type FnWebkitSettingsUserAgentDetails =
         unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char);
     type FnWebkitWebViewSetBackgroundColor = unsafe extern "C" fn(*mut c_void, *const GdkRgba);
-    type FnWebkitPermissionRequestAllow = unsafe extern "C" fn(*mut c_void);
+    type FnWebkitPermissionRequestDecision = unsafe extern "C" fn(*mut c_void);
+    type FnGTypeNameFromInstance = unsafe extern "C" fn(*mut c_void) -> *const c_char;
     type FnGtkSettingsGetDefault = unsafe extern "C" fn() -> *mut c_void;
     type FnGObjectSet = unsafe extern "C" fn(*mut c_void, *const c_char, ...);
 
@@ -252,6 +284,7 @@ mod linux {
         gtk_main_quit: FnGtkMainQuit,
         webkit_web_view_new: FnWebkitWebViewNew,
         webkit_web_view_load_uri: FnWebkitWebViewLoadUri,
+        webkit_web_view_get_uri: FnWebkitWebViewGetUri,
         webkit_web_view_load_html: Option<FnWebkitWebViewLoadHtml>,
         webkit_web_view_stop_loading: Option<FnWebkitWebViewStopLoading>,
         webkit_web_view_get_settings: FnWebkitWebViewGetSettings,
@@ -263,7 +296,9 @@ mod linux {
         webkit_settings_set_user_agent_with_application_details:
             Option<FnWebkitSettingsUserAgentDetails>,
         webkit_web_view_set_background_color: Option<FnWebkitWebViewSetBackgroundColor>,
-        webkit_permission_request_allow: FnWebkitPermissionRequestAllow,
+        webkit_permission_request_allow: FnWebkitPermissionRequestDecision,
+        webkit_permission_request_deny: FnWebkitPermissionRequestDecision,
+        g_type_name_from_instance: FnGTypeNameFromInstance,
         gtk_settings_get_default: Option<FnGtkSettingsGetDefault>,
         g_object_set: Option<FnGObjectSet>,
     }
@@ -308,6 +343,8 @@ mod linux {
                 let webkit_web_view_new: FnWebkitWebViewNew = libs.sym(3, "webkit_web_view_new")?;
                 let webkit_web_view_load_uri: FnWebkitWebViewLoadUri =
                     libs.sym(3, "webkit_web_view_load_uri")?;
+                let webkit_web_view_get_uri: FnWebkitWebViewGetUri =
+                    libs.sym(3, "webkit_web_view_get_uri")?;
                 let webkit_web_view_load_html: Option<FnWebkitWebViewLoadHtml> =
                     libs.sym(3, "webkit_web_view_load_html").ok();
                 let webkit_web_view_stop_loading: Option<FnWebkitWebViewStopLoading> =
@@ -333,8 +370,12 @@ mod linux {
                 let webkit_web_view_set_background_color: Option<
                     FnWebkitWebViewSetBackgroundColor,
                 > = libs.sym(3, "webkit_web_view_set_background_color").ok();
-                let webkit_permission_request_allow: FnWebkitPermissionRequestAllow =
+                let webkit_permission_request_allow: FnWebkitPermissionRequestDecision =
                     libs.sym(3, "webkit_permission_request_allow")?;
+                let webkit_permission_request_deny: FnWebkitPermissionRequestDecision =
+                    libs.sym(3, "webkit_permission_request_deny")?;
+                let g_type_name_from_instance: FnGTypeNameFromInstance =
+                    libs.sym(1, "g_type_name_from_instance")?;
                 let gtk_settings_get_default: Option<FnGtkSettingsGetDefault> =
                     libs.sym(2, "gtk_settings_get_default").ok();
                 let g_object_set: Option<FnGObjectSet> = libs.sym(1, "g_object_set").ok();
@@ -355,6 +396,7 @@ mod linux {
                     gtk_main_quit,
                     webkit_web_view_new,
                     webkit_web_view_load_uri,
+                    webkit_web_view_get_uri,
                     webkit_web_view_load_html,
                     webkit_web_view_stop_loading,
                     webkit_web_view_get_settings,
@@ -366,6 +408,8 @@ mod linux {
                     webkit_settings_set_user_agent_with_application_details,
                     webkit_web_view_set_background_color,
                     webkit_permission_request_allow,
+                    webkit_permission_request_deny,
+                    g_type_name_from_instance,
                     gtk_settings_get_default,
                     g_object_set,
                 })
@@ -373,20 +417,17 @@ mod linux {
         }
     }
 
-    struct TempIconGuard(PathBuf);
-
-    impl Drop for TempIconGuard {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_file(&self.0);
-        }
-    }
-
     struct WebViewLifecycleState {
         url_cstr: CString,
+        allowed_origin: Option<String>,
         recovery_html_cstr: CString,
         load_uri: FnWebkitWebViewLoadUri,
+        web_view_get_uri: FnWebkitWebViewGetUri,
         load_html: Option<FnWebkitWebViewLoadHtml>,
         stop_loading: Option<FnWebkitWebViewStopLoading>,
+        permission_allow: FnWebkitPermissionRequestDecision,
+        permission_deny: FnWebkitPermissionRequestDecision,
+        g_type_name_from_instance: FnGTypeNameFromInstance,
         gtk_main_quit: FnGtkMainQuit,
         webview: *mut c_void,
         reload_attempts: AtomicUsize,
@@ -407,21 +448,65 @@ mod linux {
     }
 
     unsafe extern "C" fn on_permission_request(
-        _webview: *mut c_void,
+        webview: *mut c_void,
         request: *mut c_void,
         user_data: *mut c_void,
     ) -> c_int {
-        if !request.is_null() && !user_data.is_null() {
-            // SAFETY: `user_data` almacena el puntero a `webkit_permission_request_allow` mientras vive `GtkWindow`.
-            let allow_fn: FnWebkitPermissionRequestAllow =
-                unsafe { std::mem::transmute_copy(&user_data) };
-            // SAFETY: `request` es un `WebKitPermissionRequest*` válido de la app local loopback.
-            unsafe {
-                allow_fn(request);
-            }
-            return 1;
+        if request.is_null() || user_data.is_null() {
+            return 0;
         }
-        0
+        // SAFETY: `user_data` apunta al `WebViewLifecycleState` activo mientras vive `GtkWindow`.
+        let state = unsafe { &*(user_data as *const WebViewLifecycleState) };
+
+        let current_uri = if !webview.is_null() {
+            // SAFETY: `webview` es un `WebKitWebView*` válido en el hilo GTK.
+            let uri_ptr = unsafe { (state.web_view_get_uri)(webview) };
+            if uri_ptr.is_null() {
+                None
+            } else {
+                // SAFETY: `uri_ptr` es un `const char*` terminado en NUL propiedad de WebKit.
+                Some(
+                    unsafe { std::ffi::CStr::from_ptr(uri_ptr) }
+                        .to_string_lossy()
+                        .into_owned(),
+                )
+            }
+        } else {
+            None
+        };
+
+        // SAFETY: `request` es un `GTypeInstance*` válido (`WebKitPermissionRequest*`).
+        let type_name_ptr = unsafe { (state.g_type_name_from_instance)(request) };
+        let type_name = if type_name_ptr.is_null() {
+            None
+        } else {
+            // SAFETY: `g_type_name_from_instance` devuelve una cadena C estática registrada en GType.
+            Some(
+                unsafe { std::ffi::CStr::from_ptr(type_name_ptr) }
+                    .to_string_lossy()
+                    .into_owned(),
+            )
+        };
+
+        if should_allow_permission_request(
+            current_uri.as_deref(),
+            state.allowed_origin.as_deref(),
+            type_name.as_deref(),
+        ) {
+            // SAFETY: `request` es un `WebKitUserMediaPermissionRequest*` válido de la app local loopback.
+            unsafe {
+                (state.permission_allow)(request);
+            }
+        } else {
+            tracing::warn!(
+                "WebKit permission-request denegado (tipo={type_name:?}, uri={current_uri:?})"
+            );
+            // SAFETY: `request` es un `WebKitPermissionRequest*` válido rechazado por política Zero-Trust.
+            unsafe {
+                (state.permission_deny)(request);
+            }
+        }
+        1
     }
 
     unsafe extern "C" fn on_web_process_terminated(
@@ -531,24 +616,22 @@ mod linux {
         let c_sig_terminated = CString::new("web-process-terminated")?;
         let c_ua_name = CString::new("CorvusADE")?;
         let c_ua_version = CString::new(env!("CARGO_PKG_VERSION"))?;
+        let allowed_origin = extract_loopback_origin(&cfg.url);
         let recovery_html = build_recovery_html(&cfg.url);
         let recovery_html_cstr = CString::new(recovery_html)?;
 
-        let tmp_icon_path =
-            std::env::temp_dir().join(format!("corvus-ade-icon-{}.svg", std::process::id()));
-        std::fs::write(&tmp_icon_path, cfg.icon_svg).with_context(|| {
-            format!(
-                "No se pudo escribir el icono temporal en {}",
-                tmp_icon_path.display()
-            )
-        })?;
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ =
-                std::fs::set_permissions(&tmp_icon_path, std::fs::Permissions::from_mode(0o600));
-        }
-        let _icon_guard = TempIconGuard(tmp_icon_path.clone());
-        let c_icon_path = CString::new(tmp_icon_path.to_string_lossy().as_bytes())?;
+        let mut tmp_icon_file = tempfile::Builder::new()
+            .prefix("corvus-ade-icon-")
+            .suffix(".svg")
+            .tempfile()
+            .context("No se pudo crear el archivo temporal seguro para el icono")?;
+        tmp_icon_file
+            .write_all(cfg.icon_svg.as_bytes())
+            .context("No se pudo escribir el icono temporal")?;
+        tmp_icon_file
+            .flush()
+            .context("No se pudo sincronizar el icono temporal")?;
+        let c_icon_path = CString::new(tmp_icon_file.path().to_string_lossy().as_bytes())?;
 
         // SAFETY: todas las cadenas C y el estado alojado con `LifecyclePtrGuard` viven durante todo `gtk_main()`
         // y todos los punteros GTK/WebKit se validan antes de usarse.
@@ -621,10 +704,15 @@ mod linux {
 
             let lifecycle_ptr = Box::into_raw(Box::new(WebViewLifecycleState {
                 url_cstr: c_url.clone(),
+                allowed_origin,
                 recovery_html_cstr,
                 load_uri: api.webkit_web_view_load_uri,
+                web_view_get_uri: api.webkit_web_view_get_uri,
                 load_html: api.webkit_web_view_load_html,
                 stop_loading: api.webkit_web_view_stop_loading,
+                permission_allow: api.webkit_permission_request_allow,
+                permission_deny: api.webkit_permission_request_deny,
+                g_type_name_from_instance: api.g_type_name_from_instance,
                 gtk_main_quit: api.gtk_main_quit,
                 webview,
                 reload_attempts: AtomicUsize::new(0),
@@ -632,12 +720,11 @@ mod linux {
             }));
             let _lifecycle_guard = LifecyclePtrGuard(lifecycle_ptr);
 
-            let allow_ptr = api.webkit_permission_request_allow as *mut c_void;
             (api.g_signal_connect_data)(
                 webview,
                 c_sig_perm.as_ptr(),
                 on_permission_request as *const c_void,
-                allow_ptr,
+                lifecycle_ptr.cast::<c_void>(),
                 ptr::null(),
                 0,
             );
@@ -751,6 +838,54 @@ mod tests {
                 second.is_ok(),
                 "la caché OnceLock debe reutilizar los símbolos GTK3/WebKit2GTK sin error: {second:?}"
             );
+        }
+    }
+
+    #[test]
+    fn permission_request_allows_only_user_media_on_active_loopback_origin() {
+        let origin = extract_loopback_origin("http://127.0.0.1:41234/?token=secret");
+        assert_eq!(origin.as_deref(), Some("http://127.0.0.1:41234/"));
+        assert_eq!(extract_loopback_origin("https://127.0.0.1:41234/"), None);
+        assert_eq!(extract_loopback_origin("http://localhost:41234/"), None);
+
+        assert!(should_allow_permission_request(
+            Some("http://127.0.0.1:41234/?token=secret"),
+            origin.as_deref(),
+            Some("WebKitUserMediaPermissionRequest"),
+        ));
+        assert!(should_allow_permission_request(
+            Some("http://127.0.0.1:41234/"),
+            origin.as_deref(),
+            Some("WebKitUserMediaPermissionRequest"),
+        ));
+
+        for bad_type in [
+            None,
+            Some("WebKitGeolocationPermissionRequest"),
+            Some("WebKitNotificationPermissionRequest"),
+            Some("WebKitPointerLockPermissionRequest"),
+        ] {
+            assert!(!should_allow_permission_request(
+                Some("http://127.0.0.1:41234/"),
+                origin.as_deref(),
+                bad_type,
+            ));
+        }
+
+        for bad_uri in [
+            None,
+            Some("about:blank"),
+            Some("file:///etc/passwd"),
+            Some("http://127.0.0.1:9999/"),
+            Some("https://127.0.0.1:41234/"),
+            Some("http://127.0.0.1:41234@evil.example/"),
+            Some("https://evil.example/"),
+        ] {
+            assert!(!should_allow_permission_request(
+                bad_uri,
+                origin.as_deref(),
+                Some("WebKitUserMediaPermissionRequest"),
+            ));
         }
     }
 }

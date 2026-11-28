@@ -186,22 +186,38 @@ impl UnixIpcServer {
 }
 
 fn ensure_private_parent_dir(parent: &Path) -> Result<()> {
-    if parent.exists() {
-        if !parent.is_dir() {
-            return Err(CorvusError::Ipc(format!(
-                "La ruta padre del socket '{}' existe y no es un directorio",
-                parent.display()
-            )));
-        }
-        return Ok(());
-    }
+    use std::os::unix::fs::MetadataExt;
 
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(parent)?;
-    std::fs::set_permissions(parent, Permissions::from_mode(0o700))?;
-    Ok(())
+    match std::fs::symlink_metadata(parent) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return Err(CorvusError::Ipc(format!(
+                    "La ruta padre del socket '{}' existe y no es un directorio seguro",
+                    parent.display()
+                )));
+            }
+            // SAFETY: `geteuid(2)` es una llamada POSIX sin estado ni precondiciones de memoria.
+            let expected_uid = unsafe { libc::geteuid() };
+            if meta.uid() != expected_uid {
+                return Err(CorvusError::PolicyDenied(format!(
+                    "El directorio padre del socket '{}' pertenece al UID {} (se esperaba {expected_uid})",
+                    parent.display(),
+                    meta.uid()
+                )));
+            }
+            std::fs::set_permissions(parent, Permissions::from_mode(0o700))?;
+            Ok(())
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(parent)?;
+            std::fs::set_permissions(parent, Permissions::from_mode(0o700))?;
+            Ok(())
+        }
+        Err(err) => Err(CorvusError::Io(err)),
+    }
 }
 
 async fn check_and_clear_existing_socket(socket_path: &Path) -> Result<()> {
@@ -3179,5 +3195,21 @@ args = ["-c", "echo ok:{{prev.build.output}}"]
         gw.shutdown().await;
         let _ = send_ipc(&mut reader, &mut write_half, &IpcRequest::Shutdown).await;
         server_task.await.unwrap().unwrap();
+    }
+
+    #[test]
+    fn ensure_private_parent_dir_enforces_0700_and_rejects_symlinks() {
+        let tmp = TempDir::new().unwrap();
+        let existing = tmp.path().join("sockdir");
+        fs::create_dir_all(&existing).unwrap();
+        fs::set_permissions(&existing, Permissions::from_mode(0o755)).unwrap();
+
+        ensure_private_parent_dir(&existing).expect("debe endurecer directorio del mismo UID");
+        let mode = fs::metadata(&existing).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700);
+
+        let link = tmp.path().join("socklink");
+        std::os::unix::fs::symlink(&existing, &link).unwrap();
+        assert!(ensure_private_parent_dir(&link).is_err());
     }
 }

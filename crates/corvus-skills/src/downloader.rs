@@ -52,7 +52,7 @@ pub async fn download_skill_pinned(
 
     debug!(url = %parsed_url, "descargando paquete de skill fijado por SHA-256");
 
-    let response = client
+    let mut response = client
         .get(parsed_url.clone())
         .send()
         .await
@@ -73,16 +73,24 @@ pub async fn download_skill_pinned(
         )));
     }
 
-    let raw_bytes = response
-        .bytes()
+    let initial_cap = response
+        .content_length()
+        .and_then(|len| usize::try_from(len).ok())
+        .unwrap_or(0)
+        .min(MAX_DOWNLOAD_BYTES);
+    let mut raw_bytes = Vec::with_capacity(initial_cap);
+    while let Some(chunk) = response
+        .chunk()
         .await
-        .map_err(|e| CorvusError::Ipc(format!("Error leyendo respuesta HTTP de '{url}': {e}")))?;
-
-    if raw_bytes.len() > MAX_DOWNLOAD_BYTES {
-        return Err(CorvusError::PolicyDenied(format!(
-            "Paquete de skill excede tamaño máximo permitido ({} > {MAX_DOWNLOAD_BYTES} bytes)",
-            raw_bytes.len()
-        )));
+        .map_err(|e| CorvusError::Ipc(format!("Error leyendo respuesta HTTP de '{url}': {e}")))?
+    {
+        let next_len = raw_bytes.len().saturating_add(chunk.len());
+        if next_len > MAX_DOWNLOAD_BYTES {
+            return Err(CorvusError::PolicyDenied(format!(
+                "Paquete de skill excede tamaño máximo permitido ({next_len} > {MAX_DOWNLOAD_BYTES} bytes)"
+            )));
+        }
+        raw_bytes.extend_from_slice(&chunk);
     }
 
     // Verificación criptográfica estricta ANTES de parsear JSON o escribir archivos en disco.
@@ -286,5 +294,59 @@ fn b64_val(b: u8) -> Result<u8> {
             "Carácter base64 inválido en wasm_base64: '{}'",
             b as char
         ))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn download_skill_pinned_cuts_off_chunked_response_exceeding_max_bytes() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut req_buf = [0u8; 1024];
+            let _ = stream.read(&mut req_buf).await;
+            let _ = stream
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
+                )
+                .await;
+
+            let chunk_data = vec![b'a'; 1024 * 1024];
+            let chunk_header = format!("{:x}\r\n", chunk_data.len());
+            for _ in 0..17 {
+                if stream.write_all(chunk_header.as_bytes()).await.is_err()
+                    || stream.write_all(&chunk_data).await.is_err()
+                    || stream.write_all(b"\r\n").await.is_err()
+                {
+                    break;
+                }
+            }
+            let _ = stream.write_all(b"0\r\n\r\n").await;
+        });
+
+        let policy = SkillSourcePolicy {
+            allowed_hosts: vec!["127.0.0.1".to_string()],
+            allow_loopback_http: true,
+        };
+        let tmp = TempDir::new().unwrap();
+        let err = download_skill_pinned(
+            &format!("http://{addr}/huge.json"),
+            &"a".repeat(64),
+            &policy,
+            &tmp.path().join("stage"),
+        )
+        .await
+        .expect_err("debe cortar descarga chunked > MAX_DOWNLOAD_BYTES");
+        assert!(matches!(err, CorvusError::PolicyDenied(_)));
+
+        let _ = server.await;
     }
 }

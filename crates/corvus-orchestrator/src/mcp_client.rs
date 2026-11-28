@@ -258,9 +258,58 @@ async fn call_stdio(
     res
 }
 
-fn build_mcp_http_client(
+async fn build_mcp_http_client(
+    url: &str,
     headers: &HashMap<String, String>,
-) -> Result<(reqwest::Client, HeaderMap)> {
+) -> Result<(reqwest::Client, HeaderMap, reqwest::Url)> {
+    let parsed_url = reqwest::Url::parse(url.trim()).map_err(|e| {
+        CorvusError::Config(format!("URL de servidor MCP HTTP inválida '{url}': {e}"))
+    })?;
+    if !parsed_url.username().is_empty() || parsed_url.password().is_some() {
+        return Err(CorvusError::PolicyDenied(format!(
+            "URL de servidor MCP HTTP '{url}' no puede contener credenciales incrustadas"
+        )));
+    }
+    let raw_host = parsed_url
+        .host_str()
+        .filter(|h| !h.is_empty())
+        .ok_or_else(|| {
+            CorvusError::PolicyDenied(format!(
+                "URL de servidor MCP HTTP '{url}' no contiene un host válido"
+            ))
+        })?;
+    let clean_host = raw_host
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(raw_host);
+    let is_explicit_loopback = clean_host == "127.0.0.1"
+        || clean_host.eq_ignore_ascii_case("localhost")
+        || clean_host == "::1";
+
+    match parsed_url.scheme() {
+        "https" => {}
+        "http" if is_explicit_loopback => {}
+        scheme => {
+            return Err(CorvusError::PolicyDenied(format!(
+                "Esquema '{scheme}' no permitido para MCP HTTP '{url}' (se requiere https:// o loopback explícito)"
+            )));
+        }
+    }
+
+    let port = parsed_url.port_or_known_default().ok_or_else(|| {
+        CorvusError::PolicyDenied(format!(
+            "No se pudo determinar el puerto de salida para MCP HTTP '{url}'"
+        ))
+    })?;
+
+    let validated_addr = corvus_sandbox::proxy::resolve_and_validate_egress_addr(
+        clean_host,
+        port,
+        is_explicit_loopback,
+    )
+    .await
+    .map_err(CorvusError::PolicyDenied)?;
+
     let mut header_map = HeaderMap::new();
     header_map.insert(
         HeaderName::from_static("accept"),
@@ -284,20 +333,25 @@ fn build_mcp_http_client(
 
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(MCP_CALL_TIMEOUT_SECS))
+        .redirect(reqwest::redirect::Policy::none())
+        .resolve(clean_host, validated_addr)
         .build()
         .map_err(|e| CorvusError::Sandbox(format!("Error construyendo cliente MCP HTTP: {e}")))?;
-    Ok((client, header_map))
+    Ok((client, header_map, parsed_url))
 }
 
 async fn post_mcp_http(
     client: &reqwest::Client,
-    url: &str,
+    url: &reqwest::Url,
     headers: &HeaderMap,
     session_id: Option<&str>,
     payload: &Value,
     expected_id: Option<u64>,
 ) -> Result<(Option<String>, Value)> {
-    let mut req = client.post(url).headers(headers.clone()).json(payload);
+    let mut req = client
+        .post(url.clone())
+        .headers(headers.clone())
+        .json(payload);
     if let Some(sid) = session_id {
         req = req.header("Mcp-Session-Id", sid);
     }
@@ -381,7 +435,7 @@ fn parse_mcp_http_payload(content_type: &str, body: &str, expected_id: u64) -> R
 
 async fn init_http_session(
     client: &reqwest::Client,
-    url: &str,
+    url: &reqwest::Url,
     headers: &HeaderMap,
 ) -> Result<Option<String>> {
     let (sid, _) = post_mcp_http(client, url, headers, None, &init_payload(), Some(1)).await?;
@@ -398,11 +452,18 @@ async fn init_http_session(
 }
 
 async fn probe_http(url: &str, headers: &HashMap<String, String>) -> Result<Value> {
-    let (client, header_map) = build_mcp_http_client(headers)?;
-    let sid = init_http_session(&client, url, &header_map).await?;
+    let (client, header_map, parsed_url) = build_mcp_http_client(url, headers).await?;
+    let sid = init_http_session(&client, &parsed_url, &header_map).await?;
     let req = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {} });
-    let (_, result) =
-        post_mcp_http(&client, url, &header_map, sid.as_deref(), &req, Some(2)).await?;
+    let (_, result) = post_mcp_http(
+        &client,
+        &parsed_url,
+        &header_map,
+        sid.as_deref(),
+        &req,
+        Some(2),
+    )
+    .await?;
     Ok(result)
 }
 
@@ -412,8 +473,8 @@ async fn call_http(
     raw_tool_name: &str,
     arguments: Value,
 ) -> Result<Value> {
-    let (client, header_map) = build_mcp_http_client(headers)?;
-    let sid = init_http_session(&client, url, &header_map).await?;
+    let (client, header_map, parsed_url) = build_mcp_http_client(url, headers).await?;
+    let sid = init_http_session(&client, &parsed_url, &header_map).await?;
     let req = json!({
         "jsonrpc": "2.0",
         "id": 2,
@@ -423,8 +484,15 @@ async fn call_http(
             "arguments": arguments
         }
     });
-    let (_, result) =
-        post_mcp_http(&client, url, &header_map, sid.as_deref(), &req, Some(2)).await?;
+    let (_, result) = post_mcp_http(
+        &client,
+        &parsed_url,
+        &header_map,
+        sid.as_deref(),
+        &req,
+        Some(2),
+    )
+    .await?;
     Ok(result)
 }
 
@@ -580,4 +648,75 @@ pub fn parse_mcp_servers_json(raw_json: &str) -> Result<Vec<McpServerConfig>> {
     }
 
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn mcp_http_rejects_ssrf_metadata_private_ips_and_non_loopback_http() {
+        for bad_url in [
+            "http://169.254.169.254/mcp",
+            "https://169.254.169.254/mcp",
+            "http://10.0.0.1/mcp",
+            "https://10.0.0.1/mcp",
+            "https://192.168.1.10/mcp",
+            "https://[::ffff:127.0.0.1]/mcp",
+            "http://example.com/mcp",
+            "file:///etc/passwd",
+        ] {
+            let cfg = McpServerConfig {
+                id: "ssrf".to_string(),
+                name: "SSRF".to_string(),
+                enabled: true,
+                transport: McpTransport::Http {
+                    url: bad_url.to_string(),
+                    headers: HashMap::new(),
+                },
+                discovered_tools: Vec::new(),
+                last_error: None,
+            };
+            let err = McpClient::probe_tools(&cfg)
+                .await
+                .expect_err(&format!("debe rechazar URL SSRF '{bad_url}'"));
+            assert!(
+                matches!(err, CorvusError::PolicyDenied(_)),
+                "esperaba PolicyDenied para '{bad_url}', obtenido: {err:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn mcp_http_does_not_follow_redirects() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let srv = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 2048];
+            let _ = stream.read(&mut buf).await;
+            let resp = "HTTP/1.1 302 Found\r\nLocation: http://169.254.169.254/latest/meta-data\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            let _ = stream.write_all(resp.as_bytes()).await;
+        });
+
+        let cfg = McpServerConfig {
+            id: "redir".to_string(),
+            name: "Redir".to_string(),
+            enabled: true,
+            transport: McpTransport::Http {
+                url: format!("http://{addr}/mcp"),
+                headers: HashMap::new(),
+            },
+            discovered_tools: Vec::new(),
+            last_error: None,
+        };
+        let err = McpClient::probe_tools(&cfg)
+            .await
+            .expect_err("no debe seguir redirect 302");
+        assert!(err.to_string().contains("302"));
+        srv.await.unwrap();
+    }
 }

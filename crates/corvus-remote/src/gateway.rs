@@ -292,13 +292,14 @@ async fn handle_connection(
             send_error_json(&mut stream, 400, "Bad Request", None, "bad_request", &msg).await
         }
         Err(err) => {
+            tracing::warn!(error = %err, "Error interno en RemoteGateway");
             send_error_json(
                 &mut stream,
                 500,
                 "Internal Server Error",
                 None,
                 "internal_error",
-                &err.to_string(),
+                "Error interno del servidor",
             )
             .await
         }
@@ -390,6 +391,7 @@ fn parse_headers<'a>(
     lines: impl Iterator<Item = &'a str>,
 ) -> std::result::Result<(Framing, bool), HttpReject> {
     let mut content_length: Option<usize> = None;
+    let mut has_transfer_encoding = false;
     let mut is_chunked = false;
     let mut expect_continue = false;
 
@@ -420,6 +422,7 @@ fn parse_headers<'a>(
                 content_length = Some(parsed);
             }
             "transfer-encoding" => {
+                has_transfer_encoding = true;
                 if trimmed_value.to_ascii_lowercase().contains("chunked") {
                     is_chunked = true;
                 }
@@ -429,6 +432,18 @@ fn parse_headers<'a>(
             }
             _ => {}
         }
+    }
+
+    if has_transfer_encoding && content_length.is_some() {
+        return Err(HttpReject::BadRequest(
+            "No se permiten simultáneamente Content-Length y Transfer-Encoding".to_string(),
+        ));
+    }
+
+    if has_transfer_encoding && !is_chunked {
+        return Err(HttpReject::BadRequest(
+            "Codificación Transfer-Encoding no soportada".to_string(),
+        ));
     }
 
     if is_chunked {
@@ -577,4 +592,111 @@ async fn send_http_response(
     stream.write_all(body).await?;
     stream.flush().await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::crypto::{IdentityKeypair, encrypt_envelope};
+    use corvus_core::RemoteCommand;
+
+    struct NoopHandler;
+
+    #[async_trait]
+    impl RemoteActionHandler for NoopHandler {
+        async fn list_pending_inbox(&self) -> Result<Vec<RemoteInboxItem>> {
+            Ok(Vec::new())
+        }
+
+        async fn decide_inbox(
+            &self,
+            _device_id: &str,
+            _proposal_id: String,
+            _approve: bool,
+            _note: Option<String>,
+        ) -> Result<(String, bool, String)> {
+            Ok((String::new(), false, String::new()))
+        }
+    }
+
+    #[tokio::test]
+    async fn gateway_rejects_conflicting_content_length_and_transfer_encoding() {
+        let manager = Arc::new(RemoteManager::open_in_memory().expect("abre en memoria"));
+        let gw = RemoteGateway::start("127.0.0.1:0", manager, Arc::new(NoopHandler))
+            .await
+            .unwrap();
+        let addr = gw.addr();
+
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        let raw_req = format!(
+            "POST /v1/e2ee/command HTTP/1.1\r\nHost: {addr}\r\nContent-Length: 2\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n2\r\n{{}}\r\n0\r\n\r\n"
+        );
+        stream.write_all(raw_req.as_bytes()).await.unwrap();
+        stream.flush().await.unwrap();
+
+        let mut resp = Vec::new();
+        stream.read_to_end(&mut resp).await.unwrap();
+        let text = String::from_utf8_lossy(&resp);
+        assert!(
+            text.starts_with("HTTP/1.1 400 Bad Request"),
+            "debe devolver 400 Bad Request, obtuvo: {text}"
+        );
+
+        gw.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn gateway_sanitizes_internal_500_error_details() {
+        // Handler normal y manager en disco cerrado/alterado o sobre con error Storage/Io en decrypt:
+        // forzamos un error Storage revocando no, sino pasando un manager cuya tabla SQLite falla al consultar:
+        let tmp = tempfile::tempdir().unwrap();
+        let db_path = tmp.path().join("remote.db");
+        let manager = Arc::new(RemoteManager::open(&db_path).unwrap());
+        let ticket = manager.start_pairing(300).unwrap();
+        let mobile = IdentityKeypair::generate();
+        let device = manager
+            .complete_pairing(&ticket.pairing_code, "Phone", &mobile.public_key_b64())
+            .unwrap();
+        let env = encrypt_envelope(
+            &mobile,
+            &manager.identity().public_key_b64(),
+            &device.device_id,
+            1,
+            &serde_json::to_vec(&RemoteCommand::Ping).unwrap(),
+        )
+        .unwrap();
+
+        // Eliminamos la tabla paired_devices para provocar CorvusError::Storage (mapeado a 500).
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute("DROP TABLE paired_devices", []).unwrap();
+        drop(conn);
+
+        let gw = RemoteGateway::start("127.0.0.1:0", manager, Arc::new(NoopHandler))
+            .await
+            .unwrap();
+        let addr = gw.addr();
+        let body = serde_json::to_vec(&env).unwrap();
+
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        let head = format!(
+            "POST /v1/e2ee/command HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        stream.write_all(head.as_bytes()).await.unwrap();
+        stream.write_all(&body).await.unwrap();
+        stream.flush().await.unwrap();
+
+        let mut resp = Vec::new();
+        stream.read_to_end(&mut resp).await.unwrap();
+        let text = String::from_utf8_lossy(&resp);
+        assert!(
+            text.starts_with("HTTP/1.1 500 Internal Server Error"),
+            "debe devolver 500, obtuvo: {text}"
+        );
+        assert!(text.contains("\"internal_error\""));
+        assert!(!text.contains("paired_devices"));
+        assert!(!text.contains("SQLite"));
+
+        gw.shutdown().await;
+    }
 }

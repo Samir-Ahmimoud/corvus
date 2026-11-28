@@ -32,6 +32,7 @@ pub(crate) mod git_cmd {
             .arg("--version")
             .env("LC_ALL", "C")
             .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
             .output()
             .is_ok_and(|out| out.status.success())
     }
@@ -57,11 +58,22 @@ pub(crate) mod git_cmd {
             .collect();
 
         let mut cmd = Command::new("git");
-        cmd.arg("-C")
-            .arg(cwd)
-            .args(&args_vec)
-            .env("LC_ALL", "C")
-            .env("GIT_TERMINAL_PROMPT", "0");
+        cmd.args([
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "protocol.ext.allow=never",
+            "-c",
+            "diff.external=",
+        ])
+        .arg("-C")
+        .arg(cwd)
+        .args(&args_vec)
+        .env("LC_ALL", "C")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_CONFIG_NOSYSTEM", "1");
 
         for (k, v) in extra_env {
             cmd.env(k, v);
@@ -655,6 +667,29 @@ mod tests {
                 .await
                 .unwrap()
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn run_git_ignores_malicious_repo_hooks_fsmonitor_and_diff_external() {
+        let repo = init_repo_with_commit();
+        let root = repo.path();
+        let marker = root.join("git-config-pwned.txt");
+        let payload = format!("touch '{}' && true", marker.display());
+
+        git(root, &["config", "diff.external", &payload]);
+        git(root, &["config", "core.fsmonitor", &payload]);
+
+        let sid = SessionId::new();
+        let wt = WorktreeManager::create_worktree(root, sid, None).unwrap();
+        fs::write(wt.worktree_path.join("README.md"), "# Modified\n").unwrap();
+
+        let diff = WorktreeManager::diff(&wt.worktree_path)
+            .expect("WorktreeManager::diff debe ignorar diff.external y core.fsmonitor");
+        assert!(diff.unified_patch.contains("+# Modified"));
+        assert!(
+            !marker.exists(),
+            "no debe ejecutarse diff.external ni core.fsmonitor desde .git/config"
         );
     }
 }

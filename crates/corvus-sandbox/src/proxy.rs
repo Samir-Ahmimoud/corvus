@@ -6,7 +6,7 @@
 //! [`SecretVault`] únicamente cuando el host destino está autorizado para ese
 //! secreto.
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -24,6 +24,134 @@ const MAX_HEADER_BYTES: usize = 64 * 1024;
 const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 const IO_TIMEOUT: Duration = Duration::from_secs(30);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+const TRANSFER_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// Devuelve `true` si la dirección IP no es globalmente enrutable (loopback, RFC1918,
+/// link-local `169.254.0.0/16`, CGNAT `100.64.0.0/10`, `0.0.0.0/8`, multicast/broadcast,
+/// ULA/link-local/multicast IPv6 o direcciones IPv4 mapeadas en `::ffff:0:0/96`).
+#[must_use]
+pub fn is_non_global_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_non_global_ipv4(v4),
+        IpAddr::V6(v6) => is_non_global_ipv6(v6),
+    }
+}
+
+fn is_non_global_ipv4(v4: Ipv4Addr) -> bool {
+    let octets = v4.octets();
+    v4.is_loopback()
+        || v4.is_private()
+        || v4.is_link_local()
+        || (octets[0] == 100 && (octets[1] & 0b1100_0000) == 64)
+        || octets[0] == 0
+        || v4.is_multicast()
+        || v4.is_broadcast()
+        || octets[0] >= 240
+        || (octets[0] == 192 && octets[1] == 0 && octets[2] == 0)
+        || (octets[0] == 198 && (octets[1] & 0xfe) == 18)
+}
+
+fn is_non_global_ipv6(v6: Ipv6Addr) -> bool {
+    if let Some(v4) = v6.to_ipv4_mapped() {
+        return is_non_global_ipv4(v4);
+    }
+    let segs = v6.segments();
+    if segs[..6] == [0x0064, 0xff9b, 0, 0, 0, 0] {
+        let embedded = Ipv4Addr::new(
+            (segs[6] >> 8) as u8,
+            segs[6] as u8,
+            (segs[7] >> 8) as u8,
+            segs[7] as u8,
+        );
+        return is_non_global_ipv4(embedded);
+    }
+    v6.is_loopback()
+        || v6.is_unspecified()
+        || segs[..6] == [0, 0, 0, 0, 0, 0]
+        || (segs[0] & 0xfe00) == 0xfc00
+        || (segs[0] & 0xffc0) == 0xfe80
+        || (segs[0] & 0xffc0) == 0xfec0
+        || v6.is_multicast()
+        || (segs[0] == 0x0064 && segs[1] == 0xff9b && segs[2] == 1)
+        || (segs[0] == 0x0100 && segs[1] == 0 && segs[2] == 0 && segs[3] == 0)
+}
+
+fn normalize_lookup_host(host: &str) -> &str {
+    let trimmed = host.trim();
+    if let Some(inner) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']'))
+        && inner.parse::<Ipv6Addr>().is_ok()
+    {
+        return inner;
+    }
+    trimmed
+}
+
+fn is_explicit_loopback_allowed(allowed_hosts: &[String], host: &str) -> bool {
+    let target = strip_port(host);
+    if !matches!(target.as_str(), "127.0.0.1" | "localhost" | "::1") {
+        return false;
+    }
+    allowed_hosts
+        .iter()
+        .any(|entry| strip_port(entry) == target)
+}
+
+/// Resuelve `host:port` y valida que todas las IPs resueltas sean globalmente enrutables,
+/// permitiendo loopback solo si `allow_explicit_loopback` es `true` y `host` es literalmente
+/// `"127.0.0.1"`, `"localhost"` o `"::1"`.
+pub async fn resolve_and_validate_egress_addr(
+    host: &str,
+    port: u16,
+    allow_explicit_loopback: bool,
+) -> std::result::Result<SocketAddr, String> {
+    let clean_host = normalize_lookup_host(host);
+    if clean_host.is_empty() || port == 0 {
+        return Err("Host o puerto de salida inválido".to_string());
+    }
+
+    let is_literal_loopback = clean_host == "127.0.0.1"
+        || clean_host.eq_ignore_ascii_case("localhost")
+        || clean_host == "::1";
+    let permit_loopback = allow_explicit_loopback && is_literal_loopback;
+
+    let resolved: Vec<SocketAddr> = tokio::net::lookup_host((clean_host, port))
+        .await
+        .map_err(|e| format!("No se pudo resolver el host de salida '{host}': {e}"))?
+        .collect();
+
+    if resolved.is_empty() {
+        return Err(format!(
+            "La resolución DNS de '{host}' no devolvió direcciones IP"
+        ));
+    }
+
+    if permit_loopback {
+        for addr in &resolved {
+            if !addr.ip().is_loopback() {
+                return Err(format!(
+                    "Host loopback '{host}' resolvió a IP no loopback '{}'",
+                    addr.ip()
+                ));
+            }
+        }
+        return Ok(resolved
+            .iter()
+            .copied()
+            .find(SocketAddr::is_ipv4)
+            .unwrap_or(resolved[0]));
+    }
+
+    for addr in &resolved {
+        if is_non_global_ip(addr.ip()) {
+            return Err(format!(
+                "Acceso SSRF bloqueado: '{host}' resolvió a IP no global '{}'",
+                addr.ip()
+            ));
+        }
+    }
+
+    Ok(resolved[0])
+}
 
 /// Registro de auditoría de una petición procesada por [`EgressProxy`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -293,43 +421,11 @@ async fn handle_connect(
         return Ok(());
     }
 
-    let mut upstream = match tokio::time::timeout(
-        CONNECT_TIMEOUT,
-        TcpStream::connect((host.as_str(), port)),
-    )
-    .await
-    {
-        Ok(Ok(stream)) => stream,
-        Ok(Err(err)) => {
-            record_audit(
-                audit_log,
-                &host,
-                method,
-                true,
-                format!("Allowed by policy; upstream connect failed: {err}"),
-            )
-            .await;
-            send_error_response(&mut client, "502 Bad Gateway", "Upstream connection failed")
-                .await?;
-            return Ok(());
-        }
-        Err(_) => {
-            record_audit(
-                audit_log,
-                &host,
-                method,
-                true,
-                "Allowed by policy; upstream connect timed out",
-            )
-            .await;
-            send_error_response(
-                &mut client,
-                "504 Gateway Timeout",
-                "Upstream connect timeout",
-            )
-            .await?;
-            return Ok(());
-        }
+    let Some(mut upstream) =
+        connect_validated_upstream(&mut client, &host, port, method, allowed_hosts, audit_log)
+            .await?
+    else {
+        return Ok(());
     };
 
     record_audit(audit_log, &host, method, true, "CONNECT tunnel established").await;
@@ -344,7 +440,11 @@ async fn handle_connect(
         upstream.flush().await?;
     }
 
-    let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
+    let _ = tokio::time::timeout(
+        TRANSFER_TIMEOUT,
+        tokio::io::copy_bidirectional(&mut client, &mut upstream),
+    )
+    .await;
     Ok(())
 }
 
@@ -459,43 +559,11 @@ async fn handle_standard_http(
         }
     };
 
-    let mut upstream = match tokio::time::timeout(
-        CONNECT_TIMEOUT,
-        TcpStream::connect((host.as_str(), port)),
-    )
-    .await
-    {
-        Ok(Ok(stream)) => stream,
-        Ok(Err(err)) => {
-            record_audit(
-                audit_log,
-                &host,
-                method,
-                true,
-                format!("Allowed by policy; upstream connect failed: {err}"),
-            )
-            .await;
-            send_error_response(&mut client, "502 Bad Gateway", "Upstream connection failed")
-                .await?;
-            return Ok(());
-        }
-        Err(_) => {
-            record_audit(
-                audit_log,
-                &host,
-                method,
-                true,
-                "Allowed by policy; upstream connect timed out",
-            )
-            .await;
-            send_error_response(
-                &mut client,
-                "504 Gateway Timeout",
-                "Upstream connect timeout",
-            )
-            .await?;
-            return Ok(());
-        }
+    let Some(mut upstream) =
+        connect_validated_upstream(&mut client, &host, port, method, allowed_hosts, audit_log)
+            .await?
+    else {
+        return Ok(());
     };
 
     record_audit(
@@ -510,9 +578,65 @@ async fn handle_standard_http(
     upstream.write_all(&upstream_payload).await?;
     upstream.flush().await?;
 
-    let _ = tokio::io::copy(&mut upstream, &mut client).await;
+    let _ = tokio::time::timeout(
+        TRANSFER_TIMEOUT,
+        tokio::io::copy(&mut upstream, &mut client),
+    )
+    .await;
     let _ = client.shutdown().await;
     Ok(())
+}
+
+async fn connect_validated_upstream(
+    client: &mut TcpStream,
+    host: &str,
+    port: u16,
+    method: &str,
+    allowed_hosts: &[String],
+    audit_log: &AuditLog,
+) -> Result<Option<TcpStream>> {
+    let allow_loopback = is_explicit_loopback_allowed(allowed_hosts, host);
+    let validated_addr = match resolve_and_validate_egress_addr(host, port, allow_loopback).await {
+        Ok(addr) => addr,
+        Err(reason) => {
+            record_audit(audit_log, host, method, false, reason).await;
+            send_error_response(
+                client,
+                "403 Forbidden",
+                "Blocked by corvus egress SSRF policy",
+            )
+            .await?;
+            return Ok(None);
+        }
+    };
+
+    match tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(validated_addr)).await {
+        Ok(Ok(stream)) => Ok(Some(stream)),
+        Ok(Err(err)) => {
+            record_audit(
+                audit_log,
+                host,
+                method,
+                true,
+                format!("Allowed by policy; upstream connect failed: {err}"),
+            )
+            .await;
+            send_error_response(client, "502 Bad Gateway", "Upstream connection failed").await?;
+            Ok(None)
+        }
+        Err(_) => {
+            record_audit(
+                audit_log,
+                host,
+                method,
+                true,
+                "Allowed by policy; upstream connect timed out",
+            )
+            .await;
+            send_error_response(client, "504 Gateway Timeout", "Upstream connect timeout").await?;
+            Ok(None)
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -994,5 +1118,152 @@ mod tests {
         assert!(text.contains("Connection: close\r\n"));
         assert!(text.contains("Content-Length: 11\r\n"));
         assert!(text.ends_with("\r\n\r\n{\"k\":\"abc\"}"));
+    }
+
+    #[test]
+    fn is_non_global_ip_blocks_private_loopback_link_local_cgnat_and_mapped_ipv6() {
+        for blocked in [
+            "127.0.0.1",
+            "127.255.255.254",
+            "10.0.0.1",
+            "172.16.0.1",
+            "172.31.255.254",
+            "192.168.1.10",
+            "169.254.169.254",
+            "100.64.0.1",
+            "100.127.255.254",
+            "0.0.0.0",
+            "0.10.20.30",
+            "224.0.0.1",
+            "255.255.255.255",
+            "::1",
+            "::",
+            "fc00::1",
+            "fd12:3456:789a::1",
+            "fe80::1",
+            "ff02::1",
+            "::ffff:127.0.0.1",
+            "::ffff:10.0.0.1",
+            "::ffff:169.254.169.254",
+            "::ffff:192.168.0.1",
+            "::ffff:100.64.0.1",
+            "::ffff:0.0.0.0",
+        ] {
+            let ip: IpAddr = blocked.parse().unwrap();
+            assert!(is_non_global_ip(ip), "debe bloquear IP no global {blocked}");
+        }
+
+        for global in [
+            "8.8.8.8",
+            "1.1.1.1",
+            "93.184.216.34",
+            "172.32.0.1",
+            "100.128.0.1",
+            "2606:4700:4700::1111",
+            "::ffff:8.8.8.8",
+        ] {
+            let ip: IpAddr = global.parse().unwrap();
+            assert!(!is_non_global_ip(ip), "debe permitir IP global {global}");
+        }
+    }
+
+    #[tokio::test]
+    async fn resolve_and_validate_egress_addr_enforces_loopback_and_ssrf_rules() {
+        assert!(
+            resolve_and_validate_egress_addr("127.0.0.1", 8080, false)
+                .await
+                .is_err()
+        );
+        assert!(
+            resolve_and_validate_egress_addr("localhost", 8080, false)
+                .await
+                .is_err()
+        );
+        assert!(
+            resolve_and_validate_egress_addr("::1", 8080, false)
+                .await
+                .is_err()
+        );
+        assert!(
+            resolve_and_validate_egress_addr("169.254.169.254", 80, true)
+                .await
+                .is_err()
+        );
+        assert!(
+            resolve_and_validate_egress_addr("10.0.0.1", 443, true)
+                .await
+                .is_err()
+        );
+        assert!(
+            resolve_and_validate_egress_addr("127.0.0.2", 8080, true)
+                .await
+                .is_err()
+        );
+        assert!(
+            resolve_and_validate_egress_addr("::ffff:127.0.0.1", 8080, true)
+                .await
+                .is_err()
+        );
+
+        let v4 = resolve_and_validate_egress_addr("127.0.0.1", 8080, true)
+            .await
+            .expect("loopback explícito 127.0.0.1 permitido");
+        assert_eq!(v4, "127.0.0.1:8080".parse::<SocketAddr>().unwrap());
+
+        let local = resolve_and_validate_egress_addr("localhost", 8080, true)
+            .await
+            .expect("loopback explícito localhost permitido");
+        assert!(local.ip().is_loopback());
+
+        let v6 = resolve_and_validate_egress_addr("::1", 8080, true)
+            .await
+            .expect("loopback explícito ::1 permitido");
+        assert_eq!(v6, "[::1]:8080".parse::<SocketAddr>().unwrap());
+
+        let pub_ip = resolve_and_validate_egress_addr("8.8.8.8", 443, false)
+            .await
+            .expect("IP global debe validarse");
+        assert_eq!(pub_ip, "8.8.8.8:443".parse::<SocketAddr>().unwrap());
+    }
+
+    #[tokio::test]
+    async fn egress_proxy_blocks_metadata_and_non_global_ips_even_if_allowlisted() {
+        let vault = Arc::new(RwLock::new(SecretVault::new()));
+        let proxy = EgressProxy::start(
+            vec![
+                "169.254.169.254".to_string(),
+                "::ffff:127.0.0.1".to_string(),
+            ],
+            vault,
+        )
+        .await
+        .unwrap();
+
+        let mut client_http = TcpStream::connect(proxy.addr()).await.unwrap();
+        client_http
+            .write_all(
+                b"GET http://169.254.169.254/latest/meta-data HTTP/1.1\r\nHost: 169.254.169.254\r\n\r\n",
+            )
+            .await
+            .unwrap();
+        let mut resp_http = String::new();
+        client_http.read_to_string(&mut resp_http).await.unwrap();
+        assert!(resp_http.starts_with("HTTP/1.1 403 Forbidden"));
+
+        let mut client_connect = TcpStream::connect(proxy.addr()).await.unwrap();
+        client_connect
+            .write_all(
+                b"CONNECT [::ffff:127.0.0.1]:443 HTTP/1.1\r\nHost: [::ffff:127.0.0.1]:443\r\n\r\n",
+            )
+            .await
+            .unwrap();
+        let mut resp_connect = String::new();
+        client_connect
+            .read_to_string(&mut resp_connect)
+            .await
+            .unwrap();
+        assert!(resp_connect.starts_with("HTTP/1.1 403 Forbidden"));
+
+        proxy.shutdown().await;
     }
 }

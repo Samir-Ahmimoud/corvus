@@ -4098,7 +4098,7 @@
             ? '<span class="badge danger">Needs You</span>'
             : (isBusy ? '<span class="badge success">En curso</span>' : '<span class="badge">Listo</span>');
           const diffBadge = active && diff && (diff.total_additions + diff.total_deletions > 0)
-            ? `<span class="badge accent mono">Diff +${diff.total_additions}/-${diff.total_deletions}</span>`
+            ? `<span class="badge accent mono">Diff +${Number(diff.total_additions || 0)}/-${Number(diff.total_deletions || 0)}</span>`
             : '';
           const dotCls = isErr ? 'offline' : (isBusy ? 'online' : (pendingCount > 0 && active ? 'warn' : ''));
           return `
@@ -4361,7 +4361,7 @@
           <details class="think-block live" open>
             <summary class="think-summary">
               <span class="think-dot"></span>
-              <span>Pensando · ${this.escape(trace.phase || 'Procesando…')} · ${trace.elapsedSecs || 0}s${nSteps ? ` · ${nSteps} pasos` : ''}</span>
+              <span>Pensando · ${this.escape(trace.phase || 'Procesando…')} · ${Number(trace.elapsedSecs || 0)}s${nSteps ? ` · ${nSteps} pasos` : ''}</span>
             </summary>
             <div class="think-rail">
               ${thoughtText ? `<pre class="think-text">${this.escape(thoughtText)}</pre>` : ''}
@@ -4412,7 +4412,7 @@
             const thoughtText = (m.trace.thinking || []).join('\n\n');
             const modeTxt = { single: 'Agente', multi_collab: 'Multiagente Plan→Impl→QA', multi_fanout: 'Fan-Out' }[m.trace.agentMode] || m.trace.agentMode;
             const nSteps = (m.trace.steps || []).length;
-            const durTxt = m.trace.elapsedSecs ? ` · ${m.trace.elapsedSecs}s` : '';
+            const durTxt = m.trace.elapsedSecs ? ` · ${Number(m.trace.elapsedSecs) || 0}s` : '';
             traceHtml = `
               <details class="think-block">
                 <summary class="think-summary">
@@ -4428,7 +4428,7 @@
           }
           const modelPill = m.model ? `<span class="badge">${this.escape(m.model)}</span>` : '';
           return `
-            <article class="chat-turn ${m.role}">
+            <article class="chat-turn ${this.escapeAttr(m.role || 'assistant')}">
               <div class="turn-head">
                 <span class="turn-author">
                   <span class="role-badge">${badgeChar}</span>
@@ -4919,7 +4919,7 @@
         const anns = (this.state.annotations || []).map(a => `
           <div class="card" style="padding:9px;display:flex;justify-content:space-between;align-items:center">
             <div>
-              <span class="badge ${a.resolved ? 'success' : 'warning'}">${this.escape(a.file_path)}:${a.line ?? a.line_number ?? 1}</span>
+              <span class="badge ${a.resolved ? 'success' : 'warning'}">${this.escape(a.file_path)}:${Number(a.line ?? a.line_number ?? 1) || 1}</span>
               <span style="margin-left:8px">${this.escape(a.comment)}</span>
             </div>
             ${!a.resolved ? `<button class="btn sm" data-act="resolve-ann" data-id="${this.escapeAttr(a.id)}">Resolver</button>` : ''}
@@ -4944,7 +4944,7 @@
                 <button class="btn sm" data-act="refresh-state">Refrescar</button>
               </div>
             </div>
-            ${diff ? `<div style="margin-bottom:8px;display:flex;gap:6px;flex-wrap:wrap"><span class="badge success">+${diff.total_additions}</span> <span class="badge danger">-${diff.total_deletions}</span> <span class="badge">${diff.files.length} archivos</span><span class="badge accent mono">⑂ ${this.escape(branchName)}</span></div>` : ''}
+            ${diff ? `<div style="margin-bottom:8px;display:flex;gap:6px;flex-wrap:wrap"><span class="badge success">+${Number(diff.total_additions || 0)}</span> <span class="badge danger">-${Number(diff.total_deletions || 0)}</span> <span class="badge">${Number((diff.files || []).length)} archivos</span><span class="badge accent mono">⑂ ${this.escape(branchName)}</span></div>` : ''}
             <div class="diff-workbench">
               ${fileListHtml}
               <div style="background:var(--bg-input);border:1px solid var(--border-strong);border-radius:var(--radius-sm);max-height:360px;overflow:auto">
@@ -5167,7 +5167,7 @@
             this.toast(`Nota: ${err.message}`, 'warning');
           }
         }
-        const cliCmd = `gh pr create --repo ${repo} --base ${base} --head ${head} ${payload.draft ? '--draft ' : ''}--title ${JSON.stringify(title)} --body ${JSON.stringify(body)}`;
+        const cliCmd = `gh pr create --repo ${this.shellQuote(repo)} --base ${this.shellQuote(base)} --head ${this.shellQuote(head)} ${payload.draft ? '--draft ' : ''}--title ${this.shellQuote(title)} --body ${this.shellQuote(body)}`;
         navigator.clipboard?.writeText(cliCmd).catch(() => {});
         this.openDetailModal(
           'Payload Draft PR Confirmado (Zero-Trust · Sin auto-push)',
@@ -5626,7 +5626,7 @@ depends_on = []</textarea>
                       </div>
                     </div>
                     <div class="mono" style="font-size:0.72rem;color:var(--purple)">
-                      ${snap.bounding_box ? `Caja: ${snap.bounding_box.width}×${snap.bounding_box.height}px @ (${snap.bounding_box.x}, ${snap.bounding_box.y})` : ''}
+                      ${snap.bounding_box ? `Caja: ${Number(snap.bounding_box.width)}×${Number(snap.bounding_box.height)}px @ (${Number(snap.bounding_box.x)}, ${Number(snap.bounding_box.y)})` : ''}
                     </div>
                     <pre class="mono" style="font-size:0.71rem;color:var(--text-secondary);max-height:140px;overflow:auto;margin-top:4px">${this.escape((snap.computed_styles || []).slice(0, 14).map(([k, v]) => `${k}: ${v}`).join('\n'))}</pre>
                   </div>
@@ -5681,7 +5681,7 @@ depends_on = []</textarea>
                       <div>
                         <strong>${this.escape(d.name)}</strong>
                         <span class="badge ${d.revoked ? 'danger' : 'success'}">${d.revoked ? 'Revocado' : 'Activo'}</span>
-                        <div class="mono" style="font-size:0.72rem;color:var(--text-muted)">ID: ${this.escape(d.device_id)} · seq ${d.last_seq}</div>
+                        <div class="mono" style="font-size:0.72rem;color:var(--text-muted)">ID: ${this.escape(d.device_id)} · seq ${Number(d.last_seq ?? 0)}</div>
                       </div>
                       ${!d.revoked ? `<button class="btn danger sm" data-act="revoke-device" data-id="${this.escapeAttr(d.device_id)}">Revocar</button>` : ''}
                     </div>
@@ -6051,7 +6051,7 @@ depends_on = []</textarea>
           if (saved.is_active) {
             for (const c of Object.values(this.chats || {})) c.model = '';
           }
-          this.toast(`Cuenta "${saved.label}" guardada en permisos 0o600`, 'success');
+          this.toast(`Cuenta "${saved.label}" almacenada localmente con permisos POSIX estrictos 0o600 (solo propietario)`, 'success');
           await this.refreshState(true);
           return saved;
         } catch (err) {
@@ -6208,7 +6208,7 @@ depends_on = []</textarea>
               </div>
             </div>
             <p style="font-size:0.82rem;color:var(--text-secondary)">
-              Conecta OpenAI, Anthropic Claude (incluyendo tokens OAuth <code>sk-ant-oat…</code>), Google Gemini, <strong>OpenCode Zen</strong>, OpenRouter, LM Studio/vLLM o cualquier endpoint OpenAI-compatible personalizado. Almacenamiento local cifrado en permisos <code>0o600</code>.
+              Conecta OpenAI, Anthropic Claude (incluyendo tokens OAuth <code>sk-ant-oat…</code>), Google Gemini, <strong>OpenCode Zen</strong>, OpenRouter, LM Studio/vLLM o cualquier endpoint OpenAI-compatible personalizado. Almacenado localmente con permisos POSIX estrictos <code>0o600</code> (solo propietario).
             </p>
           </div>
 
@@ -6920,7 +6920,7 @@ depends_on = []</textarea>
               <div>• Token sesión: <strong>${sec.token_active ? 'Activo (CSPRNG + sessionStorage)' : 'Inactivo'}</strong></div>
               <div>• Exposición de red: <strong>${sec.is_loopback ? 'Solo Loopback 127.0.0.1 + Anti-DNS-Rebinding' : 'Servidor Remoto (--token obligatorio)'}</strong></div>
               <div>• Aislamiento FS: <strong>${sec.workspace_confined ? 'Confinado al Workspace (sin .git/.ssh/DBs)' : 'Limitado'}</strong></div>
-              <div>• Cifrado/Permisos: <strong>0o700 dirs · 0o600 SQLite/TOML/WAV · Telemetría OFF</strong></div>
+              <div>• Permisos locales: <strong>0o700 dirs · 0o600 SQLite/TOML/WAV · Telemetría OFF</strong></div>
             </div>
           </div>
         `;
@@ -7287,15 +7287,15 @@ Arrastrar tab  Suelta cualquier pestaña en el otro panel para combinar vistas</
               <div class="mono" style="font-size:0.76rem;color:var(--text-secondary)">
                 <div>ID: ${this.escape(s.session_id.slice(0, 12))}</div>
                 <div>Modelo: ${this.escape(s.model)}</div>
-                <div>Iter: ${s.iterations} · Tokens: ${s.total_tokens}</div>
+                <div>Iter: ${Number(s.iterations || 0)} · Tokens: ${Number(s.total_tokens || 0)}</div>
               </div>
             ` : '<div style="font-size:0.8rem;color:var(--text-muted)">Sin sesión seleccionada.</div>'}
           </div>
           <div class="card">
             <div class="card-title" style="margin-bottom:5px">Memoria & System-One</div>
             <div class="mono" style="font-size:0.76rem;color:var(--text-secondary)">
-              <div>Nodos: ${g ? g.total_nodes : 0} · Aristas: ${g ? g.total_edges : 0}</div>
-              <div>System-One: ${s1 ? s1.total_decisions + ' dec · acc ' + ((s1.accuracy || 0) * 100).toFixed(0) + '%' : 'Offline'}</div>
+              <div>Nodos: ${g ? Number(g.total_nodes || 0) : 0} · Aristas: ${g ? Number(g.total_edges || 0) : 0}</div>
+              <div>System-One: ${s1 ? Number(s1.total_decisions || 0) + ' dec · acc ' + (Number(s1.accuracy || 0) * 100).toFixed(0) + '%' : 'Offline'}</div>
             </div>
           </div>
         `;
@@ -7327,7 +7327,7 @@ Arrastrar tab  Suelta cualquier pestaña en el otro panel para combinar vistas</
           `;
         } else if (this.layout.bottomTab === 'annotations') {
           const rows = (this.state.annotations || []).map(a =>
-            `<div class="mono" style="padding:3px 0;border-bottom:1px solid var(--border-subtle)">[${this.escape(a.file_path)}:${a.line}] ${this.escape(a.comment)}</div>`
+            `<div class="mono" style="padding:3px 0;border-bottom:1px solid var(--border-subtle)">[${this.escape(a.file_path)}:${Number(a.line ?? a.line_number ?? 1) || 1}] ${this.escape(a.comment)}</div>`
           ).join('');
           body.innerHTML = rows || '<div style="color:var(--text-muted)">Sin anotaciones pendientes en el diff.</div>';
         } else if (this.layout.bottomTab === 'logs') {
@@ -7352,8 +7352,8 @@ Arrastrar tab  Suelta cualquier pestaña en el otro panel para combinar vistas</
                       ${['claude','codex','gemini','opencode'].map(p => `<option value="${p}" ${this.state.consoleByoaPreset===p?'selected':''}>${p}</option>`).join('')}
                     </select>
                   ` : ''}
-                  <span class="badge accent mono">${activeSess ? `${activeSess.branch_name || activeSess.session_id.slice(0, 8)}` : 'Sin sesión'}</span>
-                  ${diff ? `<span class="badge mono">+${diff.total_additions}/-${diff.total_deletions}</span>` : ''}
+                  <span class="badge accent mono">${activeSess ? this.escape(activeSess.branch_name || activeSess.session_id.slice(0, 8)) : 'Sin sesión'}</span>
+                  ${diff ? `<span class="badge mono">+${Number(diff.total_additions || 0)}/-${Number(diff.total_deletions || 0)}</span>` : ''}
                 </div>
                 <div style="display:flex;gap:5px">
                   <button class="btn sm" data-act="console-clear">Limpiar</button>
@@ -8684,6 +8684,9 @@ Arrastrar tab  Suelta cualquier pestaña en el otro panel para combinar vistas</
       },
       escapeAttr(s) {
         return this.escape(s).replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+      },
+      shellQuote(s) {
+        return `'${String(s ?? '').replace(/'/g, "'\\''")}'`;
       }
     };
 

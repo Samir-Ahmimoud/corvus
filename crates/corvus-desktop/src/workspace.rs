@@ -273,6 +273,7 @@ pub fn create_workspace(spec: &NewWorkspaceSpec) -> Result<PathBuf> {
 
 fn validate_workspace_name(name: &str) -> Result<()> {
     if name.is_empty()
+        || name.starts_with('.')
         || name == "."
         || name == ".."
         || name.contains('/')
@@ -281,10 +282,29 @@ fn validate_workspace_name(name: &str) -> Result<()> {
         || name.contains('\0')
     {
         bail!(
-            "Nombre de workspace inválido `{name}`: no puede estar vacío ni contener `/`, `\\`, `..` o `.` aislado."
+            "Nombre de workspace inválido `{name}`: no puede estar vacío, empezar por `.` ni contener `/`, `\\` o `..`."
         );
     }
     Ok(())
+}
+
+/// Construye un comando `git` endurecido frente a hooks, fsmonitor, drivers externos y config del sistema.
+fn hardened_git_command(workspace_dir: &Path) -> Command {
+    let mut cmd = Command::new("git");
+    cmd.args([
+        "-c",
+        "core.hooksPath=/dev/null",
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        "protocol.ext.allow=never",
+        "-c",
+        "diff.external=",
+    ])
+    .env("GIT_CONFIG_NOSYSTEM", "1")
+    .current_dir(workspace_dir)
+    .stdin(Stdio::null());
+    cmd
 }
 
 fn initialize_git_repo(workspace_dir: &Path) -> Result<()> {
@@ -297,10 +317,8 @@ fn initialize_git_repo(workspace_dir: &Path) -> Result<()> {
     }
     run_git(workspace_dir, &add_args)?;
 
-    let has_staged = Command::new("git")
+    let has_staged = hardened_git_command(workspace_dir)
         .args(["diff", "--cached", "--quiet"])
-        .current_dir(workspace_dir)
-        .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
@@ -309,7 +327,12 @@ fn initialize_git_repo(workspace_dir: &Path) -> Result<()> {
     if !has_staged.success() {
         run_git(
             workspace_dir,
-            &["commit", "-m", "chore: inicializar workspace corvus"],
+            &[
+                "commit",
+                "--no-verify",
+                "-m",
+                "chore: inicializar workspace corvus",
+            ],
         )?;
     }
 
@@ -333,10 +356,8 @@ fn ensure_local_git_identity(workspace_dir: &Path) -> Result<()> {
 }
 
 fn has_git_config_key(workspace_dir: &Path, key: &str) -> bool {
-    Command::new("git")
+    hardened_git_command(workspace_dir)
         .args(["config", key])
-        .current_dir(workspace_dir)
-        .stdin(Stdio::null())
         .output()
         .is_ok_and(|out| {
             out.status.success() && !String::from_utf8_lossy(&out.stdout).trim().is_empty()
@@ -344,10 +365,8 @@ fn has_git_config_key(workspace_dir: &Path, key: &str) -> bool {
 }
 
 fn run_git(workspace_dir: &Path, args: &[&str]) -> Result<()> {
-    let output = Command::new("git")
+    let output = hardened_git_command(workspace_dir)
         .args(args)
-        .current_dir(workspace_dir)
-        .stdin(Stdio::null())
         .output()
         .with_context(|| format!("Error ejecutando `git {}`", args.join(" ")))?;
 
@@ -1275,7 +1294,21 @@ mod tests {
     fn create_workspace_rejects_traversal_and_writes_valid_policy() {
         let tmp = tempfile::tempdir().expect("tempdir");
 
-        for invalid in ["", "   ", ".", "..", "a/b", "a\\b", "../escape", "foo..bar"] {
+        for invalid in [
+            "",
+            "   ",
+            ".",
+            "..",
+            ".ssh",
+            " .ssh",
+            ".git",
+            ".hidden",
+            "a/b",
+            "a\\b",
+            "../escape",
+            "foo..bar",
+        ] {
+            assert!(validate_workspace_name(invalid.trim()).is_err());
             let err = create_workspace(&NewWorkspaceSpec {
                 parent_dir: tmp.path().to_path_buf(),
                 name: invalid.to_string(),

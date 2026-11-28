@@ -368,13 +368,27 @@ fn parse_github_remote_slug(raw_url: &str) -> Option<String> {
     Some(format!("{owner}/{repo}"))
 }
 
+/// Construye un comando `git` endurecido frente a hooks, fsmonitor, drivers externos y config del sistema.
+fn hardened_git_command(dir: &Path) -> Command {
+    let mut cmd = Command::new("git");
+    cmd.args([
+        "-c",
+        "core.hooksPath=/dev/null",
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        "protocol.ext.allow=never",
+        "-c",
+        "diff.external=",
+    ])
+    .env("GIT_CONFIG_NOSYSTEM", "1")
+    .current_dir(dir)
+    .stdin(Stdio::null());
+    cmd
+}
+
 fn run_git_capture(dir: &Path, args: &[&str]) -> Option<String> {
-    let out = Command::new("git")
-        .args(args)
-        .current_dir(dir)
-        .stdin(Stdio::null())
-        .output()
-        .ok()?;
+    let out = hardened_git_command(dir).args(args).output().ok()?;
     if !out.status.success() {
         return None;
     }
@@ -383,10 +397,8 @@ fn run_git_capture(dir: &Path, args: &[&str]) -> Option<String> {
 }
 
 fn run_git_checked(dir: &Path, args: &[&str]) -> Result<()> {
-    let out = Command::new("git")
+    let out = hardened_git_command(dir)
         .args(args)
-        .current_dir(dir)
-        .stdin(Stdio::null())
         .output()
         .with_context(|| format!("No se pudo ejecutar `git {}`", args.join(" ")))?;
     if !out.status.success() {
@@ -770,7 +782,20 @@ struct ParsedHttpRequest {
     body: Vec<u8>,
 }
 
+const HTTP_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
 async fn read_http_request(stream: &mut TcpStream) -> Result<Option<ParsedHttpRequest>> {
+    tokio::time::timeout(HTTP_READ_TIMEOUT, read_http_request_inner(stream))
+        .await
+        .map_err(|_| {
+            anyhow!(
+                "Timeout leyendo petición HTTP ({}s)",
+                HTTP_READ_TIMEOUT.as_secs()
+            )
+        })?
+}
+
+async fn read_http_request_inner(stream: &mut TcpStream) -> Result<Option<ParsedHttpRequest>> {
     let mut buf = Vec::with_capacity(8192);
     let mut temp = [0u8; 4096];
     let header_end;
@@ -897,6 +922,16 @@ async fn write_http_response(
     content_type: &str,
     body: &[u8],
 ) -> Result<()> {
+    write_http_response_with_nonce(stream, status, content_type, body, None).await
+}
+
+async fn write_http_response_with_nonce(
+    stream: &mut TcpStream,
+    status: u16,
+    content_type: &str,
+    body: &[u8],
+    script_nonce: Option<&str>,
+) -> Result<()> {
     let reason = match status {
         200 => "OK",
         400 => "Bad Request",
@@ -905,6 +940,10 @@ async fn write_http_response(
         404 => "Not Found",
         500 => "Internal Server Error",
         _ => "OK",
+    };
+    let script_src = match script_nonce {
+        Some(nonce) => format!("'self' 'nonce-{nonce}'"),
+        None => "'none'".to_string(),
     };
     let header = format!(
         "HTTP/1.1 {status} {reason}\r\n\
@@ -915,7 +954,7 @@ async fn write_http_response(
          X-Frame-Options: DENY\r\n\
          Referrer-Policy: no-referrer\r\n\
          Cross-Origin-Resource-Policy: same-origin\r\n\
-         Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'\r\n\
+         Content-Security-Policy: default-src 'self'; script-src {script_src}; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'\r\n\
          Connection: close\r\n\r\n",
         body.len()
     );
@@ -974,11 +1013,13 @@ fn validate_origin_and_host(
     ctx: &StudioContext,
 ) -> Result<(), &'static str> {
     let host_hdr = req.headers.get("host").map(String::as_str);
-    if ctx.is_loopback
-        && let Some(host) = host_hdr
-        && !is_loopback_host_header(host)
-    {
-        return Err("Cabecera Host rechazada por protección anti-DNS-Rebinding");
+    if ctx.is_loopback {
+        let Some(host) = host_hdr.map(str::trim).filter(|h| !h.is_empty()) else {
+            return Err("Cabecera Host requerida en modo local");
+        };
+        if !is_loopback_host_header(host) {
+            return Err("Cabecera Host rechazada por protección anti-DNS-Rebinding");
+        }
     }
 
     if req.path.starts_with("/api/")
@@ -1030,11 +1071,15 @@ async fn handle_connection(mut stream: TcpStream, ctx: Arc<StudioContext>) -> Re
 
     match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/") => {
-            return write_http_response(
+            let script_nonce = generate_ephemeral_token();
+            let html =
+                STUDIO_HTML.replacen("<script>", &format!("<script nonce=\"{script_nonce}\">"), 1);
+            return write_http_response_with_nonce(
                 &mut stream,
                 200,
                 "text/html; charset=utf-8",
-                STUDIO_HTML.as_bytes(),
+                html.as_bytes(),
+                Some(&script_nonce),
             )
             .await;
         }
@@ -1095,7 +1140,7 @@ async fn handle_connection(mut stream: TcpStream, ctx: Arc<StudioContext>) -> Re
             ("POST", "/api/ipc") => handle_api_ipc(&ctx, &req).await,
             ("POST", "/api/daemon/ensure") => handle_api_daemon_ensure(&ctx).await,
             ("POST", "/api/daemon/stop") => handle_api_daemon_stop(&ctx).await,
-            ("POST", "/api/desktop/install") => handle_api_desktop_install(),
+            ("POST", "/api/desktop/install") => handle_api_desktop_install(&ctx),
             ("POST", "/api/dialog/open") => handle_api_dialog_open(&ctx, &req).await,
             ("POST", "/api/settings") => handle_api_save_settings(&ctx, &req),
             ("GET", "/api/accounts") => handle_api_accounts_list(&ctx).await,
@@ -1143,14 +1188,9 @@ async fn handle_connection(mut stream: TcpStream, ctx: Arc<StudioContext>) -> Re
     match result {
         Ok((status, ctype, body)) => write_http_response(&mut stream, status, ctype, &body).await,
         Err(err) => {
-            let msg = format!("{err:#}");
-            write_http_response(
-                &mut stream,
-                500,
-                "text/plain; charset=utf-8",
-                msg.as_bytes(),
-            )
-            .await
+            tracing::warn!("Studio 500: {err:#}");
+            let (status, ctype, body) = json_error_bytes(500, "Error interno del servidor");
+            write_http_response(&mut stream, status, ctype, &body).await
         }
     }
 }
@@ -1525,6 +1565,33 @@ fn handle_api_chat_prompt(
         .lock()
         .expect("lock workspace_root")
         .clone();
+    let canon_root = std::fs::canonicalize(&default_repo).unwrap_or_else(|_| default_repo.clone());
+    let repo_path = if let Some(raw_repo) = parsed.repo_path {
+        if raw_repo.as_os_str().is_empty() {
+            canon_root.clone()
+        } else {
+            let candidate = if raw_repo.is_absolute() {
+                raw_repo
+            } else {
+                canon_root.join(raw_repo)
+            };
+            let Ok(canon_req) = std::fs::canonicalize(&candidate) else {
+                return Ok(json_error_bytes(
+                    403,
+                    "Seguridad Zero-Trust: repo_path inválido o fuera del workspace activo",
+                ));
+            };
+            if !canon_req.starts_with(&canon_root) || !is_allowed_workspace_dir(&canon_req) {
+                return Ok(json_error_bytes(
+                    403,
+                    "Seguridad Zero-Trust: repo_path debe permanecer confinado dentro del workspace activo",
+                ));
+            }
+            canon_req
+        }
+    } else {
+        canon_root
+    };
     let (compiled_prompt, images) =
         compile_prompt_and_images(&default_repo, &parsed.prompt, &parsed.attachments)?;
 
@@ -1546,8 +1613,6 @@ fn handle_api_chat_prompt(
         .expect("lock settings")
         .default_model
         .clone();
-
-    let repo_path = parsed.repo_path.unwrap_or(default_repo);
     let requested_model = parsed
         .model
         .map(|m| m.trim().to_string())
@@ -2276,6 +2341,34 @@ async fn handle_api_job_status(
     Ok((200, "application/json; charset=utf-8", body))
 }
 
+fn is_ipc_allowed_remote(req: &IpcRequest) -> bool {
+    matches!(
+        req,
+        IpcRequest::Ping
+            | IpcRequest::Health
+            | IpcRequest::ListSessions
+            | IpcRequest::SendPrompt { .. }
+            | IpcRequest::SendPromptAdvanced { .. }
+            | IpcRequest::GetEvents { .. }
+            | IpcRequest::ListCheckpoints { .. }
+            | IpcRequest::GetDiff { .. }
+            | IpcRequest::DiffAnnotate { .. }
+            | IpcRequest::DiffReviewSend { .. }
+            | IpcRequest::MemoryQuery { .. }
+            | IpcRequest::MemoryStats { .. }
+            | IpcRequest::InboxList { .. }
+            | IpcRequest::InboxDecide { .. }
+            | IpcRequest::SkillList { .. }
+            | IpcRequest::SystemOneStatus
+            | IpcRequest::RemoteStatus
+            | IpcRequest::AccountsList
+            | IpcRequest::ExtensionsList
+            | IpcRequest::ConnectorListIssues { .. }
+            | IpcRequest::ListChatHistory
+            | IpcRequest::GetSessionMessages { .. }
+    )
+}
+
 async fn handle_api_ipc(
     ctx: &StudioContext,
     req: &ParsedHttpRequest,
@@ -2285,23 +2378,11 @@ async fn handle_api_ipc(
     }
     let parsed: IpcBridgeRequest =
         serde_json::from_slice(&req.body).context("JSON IPC inválido")?;
-    if !ctx.is_loopback {
-        let blocked = match &parsed.payload {
-            IpcRequest::McpServerUpsert { server } => {
-                matches!(server.transport, McpTransport::Stdio { .. })
-            }
-            IpcRequest::McpImportJson { .. } => true,
-            IpcRequest::CustomToolUpsert { tool } => {
-                matches!(tool.kind, CustomToolKind::SandboxCommand { .. })
-            }
-            _ => false,
-        };
-        if blocked {
-            return Ok(json_error_bytes(
-                403,
-                "Seguridad Zero-Trust: las extensiones locales stdio/sandbox están bloqueadas en acceso remoto",
-            ));
-        }
+    if !ctx.is_loopback && !is_ipc_allowed_remote(&parsed.payload) {
+        return Ok(json_error_bytes(
+            403,
+            "Seguridad Zero-Trust: operación IPC bloqueada en acceso remoto",
+        ));
     }
     let payload = send_ipc_request(&ctx.socket_path, &parsed.payload).await?;
     Ok((
@@ -2333,7 +2414,13 @@ async fn handle_api_daemon_stop(ctx: &StudioContext) -> Result<(u16, &'static st
     ))
 }
 
-fn handle_api_desktop_install() -> Result<(u16, &'static str, Vec<u8>)> {
+fn handle_api_desktop_install(ctx: &StudioContext) -> Result<(u16, &'static str, Vec<u8>)> {
+    if !ctx.is_loopback {
+        return Ok(json_error_bytes(
+            403,
+            "Seguridad Zero-Trust: instalar el lanzador de escritorio solo está permitido en sesiones locales",
+        ));
+    }
     let path = install_desktop_launcher()?;
     Ok((
         200,
@@ -2455,21 +2542,36 @@ fn is_forbidden_relative_path(rel: &Path) -> bool {
             return true;
         };
         let s = os_str.to_string_lossy();
+        let lower = s.to_ascii_lowercase();
         if matches!(
-            s.as_ref(),
-            ".git" | ".ssh" | ".gnupg" | ".aws" | ".netrc" | "id_rsa" | "id_ed25519"
-        ) {
+            lower.as_str(),
+            ".git"
+                | ".ssh"
+                | ".gnupg"
+                | ".aws"
+                | ".netrc"
+                | "id_rsa"
+                | "id_ed25519"
+                | ".env"
+                | ".corvus-policy.toml"
+                | ".gitmodules"
+        ) || lower.starts_with(".env.")
+        {
             return true;
         }
     }
-    if let Some(name) = rel.file_name().and_then(|n| n.to_str())
-        && (matches!(
-            name,
+    if let Some(name) = rel.file_name().and_then(|n| n.to_str()) {
+        let lower = name.to_ascii_lowercase();
+        if matches!(
+            lower.as_str(),
             "corvusd.db" | "graph.db" | "system1.db" | "skills.db" | "remote.db"
-        ) || name.ends_with(".db-wal")
-            || name.ends_with(".db-shm"))
-    {
-        return true;
+        ) || lower.ends_with(".db-wal")
+            || lower.ends_with(".db-shm")
+            || lower.ends_with(".pem")
+            || lower.ends_with(".key")
+        {
+            return true;
+        }
     }
     false
 }
@@ -2764,6 +2866,7 @@ fn handle_api_workspace_init_git(ctx: &StudioContext) -> Result<(u16, &'static s
         &canon,
         &[
             "commit",
+            "--no-verify",
             "--allow-empty",
             "-m",
             "chore: inicializar workspace corvus",
@@ -2843,10 +2946,8 @@ async fn handle_api_git_commit(
         run_git_checked(&target_dir, &["add", "-A"])?;
     }
 
-    let has_staged = Command::new("git")
+    let has_staged = hardened_git_command(&target_dir)
         .args(["diff", "--cached", "--quiet"])
-        .current_dir(&target_dir)
-        .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
@@ -2856,7 +2957,7 @@ async fn handle_api_git_commit(
     }
 
     // Zero-Trust: commit estrictamente local, nunca `git push` automático.
-    run_git_checked(&target_dir, &["commit", "-m", message])?;
+    run_git_checked(&target_dir, &["commit", "--no-verify", "-m", message])?;
     let commit_hash =
         run_git_capture(&target_dir, &["rev-parse", "--short", "HEAD"]).unwrap_or_default();
     let (branch, _) = inspect_git_branch_and_remote(&target_dir);
@@ -2954,6 +3055,12 @@ async fn handle_api_workspace_create(
     ctx: &StudioContext,
     req: &ParsedHttpRequest,
 ) -> Result<(u16, &'static str, Vec<u8>)> {
+    if !ctx.is_loopback {
+        return Ok(json_error_bytes(
+            403,
+            "Seguridad Zero-Trust: crear nuevos workspaces solo está permitido en sesiones locales",
+        ));
+    }
     #[derive(Deserialize)]
     struct CreateWsReq {
         parent_dir: String,
@@ -2962,13 +3069,35 @@ async fn handle_api_workspace_create(
         write_policy: bool,
     }
     let parsed: CreateWsReq = serde_json::from_slice(&req.body)?;
+    let raw_parent = parsed.parent_dir.trim();
+    if raw_parent.is_empty() {
+        return Ok(json_error_bytes(
+            400,
+            "El directorio padre del workspace no puede estar vacío",
+        ));
+    }
+    let canon_parent = std::fs::canonicalize(raw_parent)
+        .with_context(|| format!("El directorio padre '{raw_parent}' no existe"))?;
+    if !canon_parent.is_dir() {
+        bail!(
+            "La ruta padre '{}' no es un directorio",
+            canon_parent.display()
+        );
+    }
+    if !is_allowed_workspace_dir(&canon_parent) {
+        return Ok(json_error_bytes(
+            403,
+            "Directorio padre restringido por política de seguridad",
+        ));
+    }
     let ws_path = create_workspace(&NewWorkspaceSpec {
-        parent_dir: PathBuf::from(parsed.parent_dir),
+        parent_dir: canon_parent,
         name: parsed.name,
         init_git: parsed.init_git,
         write_policy: parsed.write_policy,
     })?;
-    *ctx.workspace_root.lock().expect("lock ws") = ws_path.clone();
+    let canon_ws = std::fs::canonicalize(&ws_path).unwrap_or(ws_path);
+    *ctx.workspace_root.lock().expect("lock ws") = canon_ws.clone();
 
     let model = ctx
         .settings
@@ -2979,7 +3108,7 @@ async fn handle_api_workspace_create(
     let _ = send_ipc_request(
         &ctx.socket_path,
         &IpcRequest::CreateSession {
-            repo_path: ws_path.clone(),
+            repo_path: canon_ws.clone(),
             branch_name: None,
             model,
             profile: CapabilityProfile::default(),
@@ -2993,7 +3122,7 @@ async fn handle_api_workspace_create(
         "application/json; charset=utf-8",
         serde_json::to_vec(&serde_json::json!({
             "ok": true,
-            "workspace_root": ws_path.display().to_string()
+            "workspace_root": canon_ws.display().to_string()
         }))?,
     ))
 }
@@ -3189,10 +3318,23 @@ fn percent_encode_component(input: &str) -> String {
 }
 
 fn is_safe_oauth_endpoint(url: &str) -> bool {
-    let trimmed = url.trim();
-    trimmed.starts_with("https://")
-        || trimmed.starts_with("http://127.0.0.1")
-        || trimmed.starts_with("http://localhost")
+    let Ok(parsed) = reqwest::Url::parse(url.trim()) else {
+        return false;
+    };
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return false;
+    }
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    match parsed.scheme() {
+        "https" => !host.is_empty(),
+        "http" => matches!(
+            host.to_ascii_lowercase().as_str(),
+            "127.0.0.1" | "localhost" | "::1" | "[::1]"
+        ),
+        _ => false,
+    }
 }
 
 fn html_escape(raw: &str) -> String {
@@ -3330,16 +3472,22 @@ async fn handle_oauth_callback(
     };
 
     let client = match reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(std::time::Duration::from_secs(20))
         .build()
     {
         Ok(c) => c,
         Err(err) => {
+            tracing::warn!("Studio OAuth 500 building client: {err:#}");
             return write_http_response(
                 stream,
                 500,
                 "text/html; charset=utf-8",
-                &render_oauth_result_html("Error HTTP interno", &err.to_string(), false),
+                &render_oauth_result_html(
+                    "Error HTTP interno",
+                    "No se pudo inicializar el cliente HTTP para el intercambio OAuth.",
+                    false,
+                ),
             )
             .await;
         }
@@ -3398,13 +3546,14 @@ async fn handle_oauth_callback(
                 .to_string()
         }
         Err(err) => {
+            tracing::warn!("Studio OAuth 500 contacting token endpoint: {err:#}");
             return write_http_response(
                 stream,
                 500,
                 "text/html; charset=utf-8",
                 &render_oauth_result_html(
                     "Error conectando al servidor OAuth",
-                    &err.to_string(),
+                    "No se pudo completar la solicitud al endpoint de tokens.",
                     false,
                 ),
             )
@@ -3463,11 +3612,16 @@ async fn handle_oauth_callback(
     )
     .await
     {
+        tracing::warn!("Studio OAuth 500 saving account: {err:#}");
         return write_http_response(
             stream,
             500,
             "text/html; charset=utf-8",
-            &render_oauth_result_html("Error guardando cuenta en corvusd", &err.to_string(), false),
+            &render_oauth_result_html(
+                "Error guardando cuenta en corvusd",
+                "No se pudo registrar la credencial en el daemon local.",
+                false,
+            ),
         )
         .await;
     }
@@ -3478,7 +3632,7 @@ async fn handle_oauth_callback(
         "text/html; charset=utf-8",
         &render_oauth_result_html(
             "Cuenta conectada en Corvus",
-            "El token OAuth se almacenó cifrado en permisos locales (0o600). Ya puedes cerrar esta pestaña y pulsar Actualizar en Cuentas.",
+            "El token OAuth fue almacenado localmente con permisos POSIX estrictos 0o600 (solo propietario). Ya puedes cerrar esta pestaña y pulsar Actualizar en Cuentas.",
             true,
         ),
     )
@@ -3758,10 +3912,15 @@ async fn handle_api_extensions_mcp_upsert(
 ) -> Result<(u16, &'static str, Vec<u8>)> {
     let server: McpServerConfig =
         serde_json::from_slice(&req.body).context("JSON de servidor MCP inválido")?;
-    if !ctx.is_loopback && matches!(server.transport, McpTransport::Stdio { .. }) {
+    if !ctx.is_loopback
+        && matches!(
+            server.transport,
+            McpTransport::Stdio { .. } | McpTransport::Http { .. }
+        )
+    {
         return Ok(json_error_bytes(
             403,
-            "Seguridad Zero-Trust: los servidores MCP stdio solo pueden configurarse desde la sesión local",
+            "Seguridad Zero-Trust: los servidores MCP solo pueden configurarse desde la sesión local",
         ));
     }
     match send_ipc_request(
@@ -3794,6 +3953,12 @@ async fn handle_api_extensions_mcp_probe(
     ctx: &StudioContext,
     req: &ParsedHttpRequest,
 ) -> Result<(u16, &'static str, Vec<u8>)> {
+    if !ctx.is_loopback {
+        return Ok(json_error_bytes(
+            403,
+            "Seguridad Zero-Trust: probar servidores MCP solo está permitido desde la sesión local",
+        ));
+    }
     if ctx.auto_start_daemon {
         let _ = ensure_corvusd_running(&ctx.socket_path).await;
     }
@@ -3842,10 +4007,15 @@ async fn handle_api_extensions_tool_upsert(
 ) -> Result<(u16, &'static str, Vec<u8>)> {
     let tool: CustomToolConfig =
         serde_json::from_slice(&req.body).context("JSON de herramienta personalizada inválido")?;
-    if !ctx.is_loopback && matches!(tool.kind, CustomToolKind::SandboxCommand { .. }) {
+    if !ctx.is_loopback
+        && matches!(
+            tool.kind,
+            CustomToolKind::SandboxCommand { .. } | CustomToolKind::HttpEndpoint { .. }
+        )
+    {
         return Ok(json_error_bytes(
             403,
-            "Seguridad Zero-Trust: las herramientas SandboxCommand solo pueden crearse desde la sesión local",
+            "Seguridad Zero-Trust: las herramientas personalizadas solo pueden crearse desde la sesión local",
         ));
     }
     match send_ipc_request(
@@ -4908,6 +5078,20 @@ mod tests {
                 .to_string(),
             ),
             (
+                "/api/extensions/mcp",
+                serde_json::json!({
+                    "id": "fs-http",
+                    "name": "HTTP MCP",
+                    "enabled": true,
+                    "transport": { "type": "http", "url": "http://127.0.0.1:9000/mcp", "headers": {} }
+                })
+                .to_string(),
+            ),
+            (
+                "/api/extensions/mcp/probe",
+                serde_json::json!({ "id": "fs-http" }).to_string(),
+            ),
+            (
                 "/api/extensions/mcp/import",
                 serde_json::json!({ "raw_json": "{}" }).to_string(),
             ),
@@ -4920,6 +5104,18 @@ mod tests {
                     "parameters_schema": {"type": "object"},
                     "enabled": true,
                     "kind": { "type": "sandbox_command", "command": "/bin/echo", "args_template": ["hi"] }
+                })
+                .to_string(),
+            ),
+            (
+                "/api/extensions/tool",
+                serde_json::json!({
+                    "id": "custom-http",
+                    "name": "custom_http",
+                    "description": "http demo",
+                    "parameters_schema": {"type": "object"},
+                    "enabled": true,
+                    "kind": { "type": "http_endpoint", "method": "GET", "url_template": "http://127.0.0.1:8080/health", "headers": {} }
                 })
                 .to_string(),
             ),
@@ -4939,11 +5135,53 @@ mod tests {
                 serde_json::json!({ "id": "claude" }).to_string(),
             ),
             (
+                "/api/workspace/create",
+                serde_json::json!({
+                    "parent_dir": tmp.path().display().to_string(),
+                    "name": "nuevo",
+                    "init_git": false,
+                    "write_policy": false
+                })
+                .to_string(),
+            ),
+            ("/api/desktop/install", "{}".to_string()),
+            (
                 "/api/ipc",
                 serde_json::json!({
                     "payload": {
                         "op": "mcp_import_json",
                         "args": { "raw_json": "{}" }
+                    }
+                })
+                .to_string(),
+            ),
+            (
+                "/api/ipc",
+                serde_json::json!({ "payload": { "op": "shutdown" } }).to_string(),
+            ),
+            (
+                "/api/ipc",
+                serde_json::json!({
+                    "payload": {
+                        "op": "vault_set",
+                        "args": { "name": "k", "value": "v", "allowed_hosts": [] }
+                    }
+                })
+                .to_string(),
+            ),
+            (
+                "/api/ipc",
+                serde_json::json!({
+                    "payload": {
+                        "op": "mcp_server_upsert",
+                        "args": {
+                            "server": {
+                                "id": "http-mcp",
+                                "name": "http-mcp",
+                                "enabled": true,
+                                "transport": { "type": "http", "url": "http://127.0.0.1:9000", "headers": {} }
+                            }
+                        }
                     }
                 })
                 .to_string(),
@@ -5058,5 +5296,312 @@ mod tests {
         assert!(commit_resp.contains("\"ok\":true"));
 
         handle.abort();
+    }
+
+    fn extract_csp_nonce(resp: &str) -> String {
+        let marker = "script-src 'self' 'nonce-";
+        let start = resp.find(marker).expect("CSP debe incluir nonce") + marker.len();
+        let end = resp[start..].find('\'').expect("fin de nonce");
+        resp[start..start + end].to_string()
+    }
+
+    #[tokio::test]
+    async fn studio_server_csp_nonce_per_request_and_api_script_none() {
+        let tmp = TempDir::new().expect("tempdir");
+        let (addr, tok, handle) = spawn_studio_server(StudioServerConfig {
+            bind_addr: "127.0.0.1:0".parse().unwrap(),
+            socket_path: tmp.path().join("missing.sock"),
+            default_model: "gemma4:e4b-it-qat".to_string(),
+            auto_start_daemon: false,
+            auth_token: None,
+            open_browser: false,
+            web_only: true,
+            initial_workspace: Some(tmp.path().to_path_buf()),
+        })
+        .await
+        .expect("spawn studio");
+
+        let resp1 = http_raw_call(
+            addr,
+            "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        let resp2 = http_raw_call(
+            addr,
+            "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+
+        assert!(resp1.starts_with("HTTP/1.1 200 OK"));
+        assert!(!resp1.contains("script-src 'self' 'unsafe-inline'"));
+        let nonce1 = extract_csp_nonce(&resp1);
+        let nonce2 = extract_csp_nonce(&resp2);
+        assert_eq!(nonce1.len(), 64);
+        assert_ne!(nonce1, nonce2);
+
+        let (_, body1) = resp1.split_once("\r\n\r\n").expect("split html");
+        assert!(body1.contains(&format!("<script nonce=\"{nonce1}\">")));
+        assert!(!body1.contains("<script>"));
+        assert!(!body1.contains("cifrado en permisos"));
+
+        // API and non-HTML responses must lock script-src to 'none'
+        let api_resp = http_raw_call(
+            addr,
+            &format!(
+                "GET /api/state HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Corvus-Token: {tok}\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(api_resp.starts_with("HTTP/1.1 200 OK"));
+        assert!(api_resp.contains("script-src 'none'"));
+
+        // Missing Host header on loopback -> 403 Forbidden
+        let no_host = http_raw_call(addr, "GET / HTTP/1.0\r\nConnection: close\r\n\r\n").await;
+        assert!(no_host.starts_with("HTTP/1.1 403 Forbidden"));
+
+        // Sanitized 500 JSON must not leak host path or filename
+        let secret_marker = "nombre_super_secreto_no_filtrar.rs";
+        let err_resp = http_raw_call(
+            addr,
+            &format!(
+                "GET /api/fs/read?path={secret_marker} HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Corvus-Token: {tok}\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(err_resp.starts_with("HTTP/1.1 500 Internal Server Error"));
+        assert!(!err_resp.contains(secret_marker));
+        assert!(!err_resp.contains(&tmp.path().display().to_string()));
+        assert!(err_resp.contains(r#"{"error":"Error interno del servidor"}"#));
+
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn studio_server_enforces_workspace_create_and_chat_repo_confinement_and_remote_ipc_allowlist()
+     {
+        let tmp = TempDir::new().expect("tempdir");
+        let ws = tmp.path().join("ws");
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir_all(ws.join(".git")).unwrap();
+        std::fs::create_dir_all(outside.join(".git")).unwrap();
+
+        let sock_path = tmp.path().join("mock-allowlist.sock");
+        let listener = UnixListener::bind(&sock_path).expect("bind unix");
+        tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    break;
+                };
+                tokio::spawn(async move {
+                    let (r, mut w) = stream.into_split();
+                    let mut lines = BufReader::new(r).lines();
+                    if let Ok(Some(line)) = lines.next_line().await {
+                        let req: IpcRequest = serde_json::from_str(&line).expect("req json");
+                        let resp = match req {
+                            IpcRequest::Ping => IpcResponse::ok(IpcPayload::Pong),
+                            _ => IpcResponse::ok(IpcPayload::Sessions(vec![])),
+                        };
+                        let mut out = serde_json::to_string(&resp).unwrap();
+                        out.push('\n');
+                        let _ = w.write_all(out.as_bytes()).await;
+                    }
+                });
+            }
+        });
+
+        // 1. Loopback server checks workspace/create & chat/prompt repo_path confinement
+        let (local_addr, local_tok, local_handle) = spawn_studio_server(StudioServerConfig {
+            bind_addr: "127.0.0.1:0".parse().unwrap(),
+            socket_path: sock_path.clone(),
+            default_model: "gemma4:e4b-it-qat".to_string(),
+            auto_start_daemon: false,
+            auth_token: None,
+            open_browser: false,
+            web_only: true,
+            initial_workspace: Some(ws.clone()),
+        })
+        .await
+        .expect("spawn local");
+
+        let etc_ws = serde_json::json!({
+            "parent_dir": "/etc",
+            "name": "evil",
+            "init_git": false,
+            "write_policy": false
+        })
+        .to_string();
+        let etc_resp = http_raw_call(
+            local_addr,
+            &format!(
+                "POST /api/workspace/create HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Corvus-Token: {local_tok}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{etc_ws}",
+                etc_ws.len()
+            ),
+        )
+        .await;
+        assert!(etc_resp.starts_with("HTTP/1.1 403 Forbidden"));
+
+        let dot_ws = serde_json::json!({
+            "parent_dir": tmp.path().display().to_string(),
+            "name": ".ssh",
+            "init_git": false,
+            "write_policy": false
+        })
+        .to_string();
+        let dot_resp = http_raw_call(
+            local_addr,
+            &format!(
+                "POST /api/workspace/create HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Corvus-Token: {local_tok}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{dot_ws}",
+                dot_ws.len()
+            ),
+        )
+        .await;
+        assert!(!dot_resp.starts_with("HTTP/1.1 200 OK"));
+        assert!(!tmp.path().join(".ssh").exists());
+
+        let escape_chat = serde_json::json!({
+            "repo_path": outside.display().to_string(),
+            "prompt": "hola"
+        })
+        .to_string();
+        let escape_resp = http_raw_call(
+            local_addr,
+            &format!(
+                "POST /api/chat/prompt HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Corvus-Token: {local_tok}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{escape_chat}",
+                escape_chat.len()
+            ),
+        )
+        .await;
+        assert!(escape_resp.starts_with("HTTP/1.1 403 Forbidden"));
+
+        local_handle.abort();
+
+        // 2. Remote server allows safe read/chat IPC operations and rejects privileged ones
+        let (rem_addr, _rem_tok, rem_handle) = spawn_studio_server(StudioServerConfig {
+            bind_addr: "0.0.0.0:0".parse().unwrap(),
+            socket_path: sock_path,
+            default_model: "gemma4:e4b-it-qat".to_string(),
+            auto_start_daemon: false,
+            auth_token: Some("allow-tok".to_string()),
+            open_browser: false,
+            web_only: true,
+            initial_workspace: Some(ws),
+        })
+        .await
+        .expect("spawn remote");
+        let rem_connect: SocketAddr = format!("127.0.0.1:{}", rem_addr.port()).parse().unwrap();
+
+        let ping_body = serde_json::json!({ "payload": { "op": "ping" } }).to_string();
+        let ping_resp = http_raw_call(
+            rem_connect,
+            &format!(
+                "POST /api/ipc HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nX-Corvus-Token: allow-tok\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{ping_body}",
+                rem_addr.port(),
+                ping_body.len()
+            ),
+        )
+        .await;
+        assert!(ping_resp.starts_with("HTTP/1.1 200 OK"));
+
+        for blocked_op in [
+            serde_json::json!({ "op": "shutdown" }),
+            serde_json::json!({ "op": "vault_set", "args": { "name": "x", "value": "y", "allowed_hosts": [] } }),
+            serde_json::json!({ "op": "account_delete", "args": { "account_id": "openai" } }),
+            serde_json::json!({ "op": "skill_run", "args": { "name": "s", "input": "{}", "session_id": null } }),
+            serde_json::json!({ "op": "dag_run", "args": { "session_id": SessionId::new(), "pipeline_toml": "" } }),
+            serde_json::json!({ "op": "remote_start_pairing", "args": { "ttl_secs": 60 } }),
+            serde_json::json!({ "op": "remote_revoke_device", "args": { "device_id": "d1" } }),
+        ] {
+            let body = serde_json::json!({ "payload": blocked_op }).to_string();
+            let resp = http_raw_call(
+                rem_connect,
+                &format!(
+                    "POST /api/ipc HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nX-Corvus-Token: allow-tok\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    rem_addr.port(),
+                    body.len()
+                ),
+            )
+            .await;
+            assert!(
+                resp.starts_with("HTTP/1.1 403 Forbidden"),
+                "Debe rechazar IPC remoto {body}: {resp}"
+            );
+        }
+
+        rem_handle.abort();
+    }
+
+    #[test]
+    fn oauth_endpoint_validation_rejects_prefix_spoofing_and_non_loopback_http() {
+        assert!(is_safe_oauth_endpoint(
+            "https://accounts.google.com/o/oauth2/v2/auth"
+        ));
+        assert!(is_safe_oauth_endpoint("http://127.0.0.1:8080/token"));
+        assert!(is_safe_oauth_endpoint("http://localhost:3000/callback"));
+        assert!(is_safe_oauth_endpoint("http://[::1]:8080/token"));
+
+        for bad in [
+            "http://localhost.evil.com/token",
+            "http://127.0.0.1.evil.com/token",
+            "http://127.0.0.2/token",
+            "http://example.com/token",
+            "http://169.254.169.254/latest",
+            "https://user:pass@example.com/token",
+            "http://localhost@evil.com/token",
+            "ftp://example.com/token",
+            "javascript:alert(1)",
+            "not-a-url",
+        ] {
+            assert!(
+                !is_safe_oauth_endpoint(bad),
+                "is_safe_oauth_endpoint debe rechazar {bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn forbidden_relative_paths_block_env_policy_gitmodules_and_key_material() {
+        for forbidden in [
+            ".env",
+            ".env.local",
+            ".env.production",
+            "config/.env",
+            "config/.env.dev",
+            ".corvus-policy.toml",
+            "nested/.corvus-policy.toml",
+            ".gitmodules",
+            "certs/server.pem",
+            "secrets/private.key",
+            ".git/config",
+            ".ssh/id_rsa",
+            "corvusd.db",
+        ] {
+            assert!(
+                is_forbidden_relative_path(Path::new(forbidden)),
+                "Debe bloquear ruta sensible {forbidden}"
+            );
+        }
+        assert!(!is_forbidden_relative_path(Path::new("src/main.rs")));
+        assert!(!is_forbidden_relative_path(Path::new("README.md")));
+    }
+
+    #[test]
+    fn remote_ipc_allowlist_covers_expected_safe_and_blocked_variants() {
+        assert!(is_ipc_allowed_remote(&IpcRequest::Ping));
+        assert!(is_ipc_allowed_remote(&IpcRequest::Health));
+        assert!(is_ipc_allowed_remote(&IpcRequest::ListSessions));
+        assert!(is_ipc_allowed_remote(&IpcRequest::AccountsList));
+        assert!(is_ipc_allowed_remote(&IpcRequest::ExtensionsList));
+        assert!(is_ipc_allowed_remote(&IpcRequest::ListChatHistory));
+        assert!(!is_ipc_allowed_remote(&IpcRequest::Shutdown));
+        assert!(!is_ipc_allowed_remote(&IpcRequest::MemorySyncVault));
+        assert!(!is_ipc_allowed_remote(&IpcRequest::McpServerProbe {
+            id: "x".to_string()
+        }));
+        assert!(!is_ipc_allowed_remote(&IpcRequest::CustomToolDelete {
+            id: "x".to_string()
+        }));
+        assert!(!is_ipc_allowed_remote(&IpcRequest::McpServerDelete {
+            id: "x".to_string()
+        }));
     }
 }

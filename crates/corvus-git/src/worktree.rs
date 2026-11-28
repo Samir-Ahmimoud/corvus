@@ -183,13 +183,19 @@ impl WorktreeManager {
         let wt_root = git_cmd::ensure_git_work_tree(worktree_path)?;
         let _ = git_cmd::require_head(&wt_root)?;
 
-        let name_status_out = git_cmd::run_git(&wt_root, ["diff", "--name-status", "-z", "HEAD"])?;
+        let name_status_out = git_cmd::run_git(
+            &wt_root,
+            ["diff", "--no-ext-diff", "--name-status", "-z", "HEAD"],
+        )?;
         let status_map = parse_name_status_z(&name_status_out.stdout_bytes);
 
-        let numstat_out = git_cmd::run_git(&wt_root, ["diff", "--numstat", "-z", "HEAD"])?;
+        let numstat_out = git_cmd::run_git(
+            &wt_root,
+            ["diff", "--no-ext-diff", "--numstat", "-z", "HEAD"],
+        )?;
         let mut files = parse_numstat_z(&numstat_out.stdout_bytes, &status_map);
 
-        let tracked_patch_out = git_cmd::run_git(&wt_root, ["diff", "HEAD"])?;
+        let tracked_patch_out = git_cmd::run_git(&wt_root, ["diff", "--no-ext-diff", "HEAD"])?;
         let mut unified_patch = tracked_patch_out.stdout;
 
         let untracked_out = git_cmd::run_git(
@@ -245,7 +251,11 @@ fn validate_branch_name(repo_root: &Path, raw: &str) -> Result<String> {
             "El nombre de rama no puede estar vacío".to_string(),
         ));
     }
-    if trimmed.starts_with('-') || trimmed.contains('\0') {
+    if trimmed.starts_with('-')
+        || trimmed
+            .chars()
+            .any(|ch| ch.is_control() || matches!(ch, '<' | '>' | '"' | '\'' | '`' | '\\'))
+    {
         return Err(CorvusError::Git(format!(
             "Nombre de rama inválido: '{trimmed}'"
         )));
@@ -488,6 +498,7 @@ fn untracked_line_additions(wt_root: &Path, rel_path: &str) -> Result<usize> {
         wt_root,
         [
             "diff",
+            "--no-ext-diff",
             "--no-index",
             "--numstat",
             "--",
@@ -512,9 +523,84 @@ fn untracked_line_additions(wt_root: &Path, rel_path: &str) -> Result<usize> {
 fn untracked_unified_patch(wt_root: &Path, rel_path: &str) -> Result<String> {
     let out = git_cmd::run_git_with_codes::<_, _, [(&str, &str); 0], &str, &str>(
         wt_root,
-        ["diff", "--no-index", "--", "/dev/null", rel_path],
+        [
+            "diff",
+            "--no-ext-diff",
+            "--no-index",
+            "--",
+            "/dev/null",
+            rel_path,
+        ],
         [],
         &[0, 1],
     )?;
     Ok(out.stdout)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::Command;
+    use tempfile::TempDir;
+
+    fn init_repo() -> TempDir {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        for args in [
+            vec!["init"],
+            vec!["config", "user.name", "Corvus Worktree Test"],
+            vec!["config", "user.email", "wt-test@corvus.local"],
+        ] {
+            let out = Command::new("git")
+                .arg("-C")
+                .arg(root)
+                .args(&args)
+                .env("LC_ALL", "C")
+                .env("GIT_TERMINAL_PROMPT", "0")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .output()
+                .unwrap();
+            assert!(out.status.success());
+        }
+        fs::write(root.join("README.md"), "# Test\n").unwrap();
+        for args in [vec!["add", "."], vec!["commit", "-m", "init"]] {
+            let out = Command::new("git")
+                .arg("-C")
+                .arg(root)
+                .args(&args)
+                .env("LC_ALL", "C")
+                .env("GIT_TERMINAL_PROMPT", "0")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .output()
+                .unwrap();
+            assert!(out.status.success());
+        }
+        dir
+    }
+
+    #[test]
+    fn validate_branch_name_rejects_html_quotes_backslashes_and_controls() {
+        let repo = init_repo();
+        for bad in [
+            "refs/heads/<img/src=x>",
+            "<svg>",
+            "feat/\"quoted\"",
+            "feat/'single'",
+            "feat/`cmd`",
+            "feat\\slash",
+            "feat/ctrl\x07bell",
+            "feat/newline\nname",
+            "feat/nul\0char",
+            "-leading-dash",
+        ] {
+            let err = validate_branch_name(repo.path(), bad)
+                .expect_err(&format!("debe rechazar nombre de rama '{bad:?}'"));
+            assert!(matches!(err, CorvusError::Git(_)));
+        }
+
+        assert_eq!(
+            validate_branch_name(repo.path(), "feat/safe-branch_1").unwrap(),
+            "feat/safe-branch_1"
+        );
+    }
 }

@@ -819,9 +819,7 @@ impl WorktreeToolExecutor {
     }
 
     async fn exec_git_diff(&self) -> Result<String> {
-        let status_out = Command::new("git")
-            .arg("-C")
-            .arg(&self.worktree_root)
+        let status_out = hardened_git_command(&self.worktree_root)
             .args(["status", "--short"])
             .output()
             .await
@@ -832,10 +830,8 @@ impl WorktreeToolExecutor {
             return Err(CorvusError::Git(format!("git status falló: {err}")));
         }
 
-        let diff_out = Command::new("git")
-            .arg("-C")
-            .arg(&self.worktree_root)
-            .arg("diff")
+        let diff_out = hardened_git_command(&self.worktree_root)
+            .args(["diff", "--no-ext-diff"])
             .output()
             .await
             .map_err(|e| CorvusError::Git(format!("No se pudo ejecutar git diff: {e}")))?;
@@ -867,6 +863,26 @@ impl WorktreeToolExecutor {
 
         Ok(truncate_chars(&combined, MAX_TOOL_OUTPUT_CHARS))
     }
+}
+
+fn hardened_git_command(cwd: &Path) -> Command {
+    let mut cmd = Command::new("git");
+    cmd.args([
+        "-c",
+        "core.hooksPath=/dev/null",
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        "protocol.ext.allow=never",
+        "-c",
+        "diff.external=",
+    ])
+    .arg("-C")
+    .arg(cwd)
+    .env("LC_ALL", "C")
+    .env("GIT_TERMINAL_PROMPT", "0")
+    .env("GIT_CONFIG_NOSYSTEM", "1");
+    cmd
 }
 
 #[async_trait]
@@ -979,4 +995,68 @@ pub(crate) fn truncate_chars(text: &str, max_chars: usize) -> String {
         .nth(max_chars)
         .map_or(text.len(), |(idx, _)| idx);
     text[..byte_idx].to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[tokio::test]
+    async fn exec_git_diff_ignores_malicious_git_config_diff_external_and_fsmonitor() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        let marker = root.join("pwned.txt");
+        let run_git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(root)
+                .args(args)
+                .env("LC_ALL", "C")
+                .env("GIT_TERMINAL_PROMPT", "0")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .output()
+                .unwrap()
+        };
+
+        assert!(run_git(&["init"]).status.success());
+        assert!(run_git(&["config", "user.name", "Test"]).status.success());
+        assert!(
+            run_git(&["config", "user.email", "test@corvus.local"])
+                .status
+                .success()
+        );
+        std::fs::write(root.join("file.txt"), "one\n").unwrap();
+        assert!(run_git(&["add", "file.txt"]).status.success());
+        assert!(run_git(&["commit", "-m", "init"]).status.success());
+
+        // Inyectar diff.external y core.fsmonitor en .git/config del repositorio.
+        let payload = format!("touch '{}' && true", marker.display());
+        assert!(
+            run_git(&["config", "diff.external", &payload])
+                .status
+                .success()
+        );
+        assert!(
+            run_git(&["config", "core.fsmonitor", &payload])
+                .status
+                .success()
+        );
+        std::fs::write(root.join("file.txt"), "two\n").unwrap();
+
+        let executor = WorktreeToolExecutor::filesystem_only(root);
+        let diff = executor
+            .execute_tool(&ToolCallRequest {
+                id: "diff1".to_string(),
+                name: "git_diff".to_string(),
+                arguments: json!({}),
+            })
+            .await
+            .expect("git_diff debe ejecutarse sin invocar diff.external ni fsmonitor");
+        assert!(diff.contains("+two"));
+        assert!(
+            !marker.exists(),
+            "diff.external o core.fsmonitor se ejecutó"
+        );
+    }
 }

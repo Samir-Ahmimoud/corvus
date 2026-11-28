@@ -3641,6 +3641,203 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn session_http_endpoint_enforces_network_policy_end_to_end() {
+        let tmp = TempDir::new().unwrap();
+        let repo = init_repo();
+        let db_path = tmp.path().join("data/corvusd.db");
+        let vault_path = tmp.path().join("vault");
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 2048];
+            let _ = stream.read(&mut buf).await.unwrap();
+            let body = "session-http-ok";
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes()).await;
+        });
+
+        let mock = Arc::new(SessionMockLlm::new(vec![
+            Ok(LlmResponse {
+                content: r#"<tool_call>{"name": "ping_api", "arguments": {"id": "1"}}</tool_call>"#
+                    .to_string(),
+                thinking: None,
+                tool_calls: vec![],
+                usage: LlmUsage {
+                    prompt_tokens: 10,
+                    completion_tokens: 10,
+                    total_tokens: 20,
+                },
+                raw_finish_reason: None,
+            }),
+            Ok(LlmResponse {
+                content: "Bloqueado en DenyAll.".to_string(),
+                thinking: None,
+                tool_calls: vec![],
+                usage: LlmUsage {
+                    prompt_tokens: 10,
+                    completion_tokens: 10,
+                    total_tokens: 20,
+                },
+                raw_finish_reason: Some("stop".to_string()),
+            }),
+            Ok(LlmResponse {
+                content: r#"<tool_call>{"name": "ping_api", "arguments": {"id": "2"}}</tool_call>"#
+                    .to_string(),
+                thinking: None,
+                tool_calls: vec![],
+                usage: LlmUsage {
+                    prompt_tokens: 10,
+                    completion_tokens: 10,
+                    total_tokens: 20,
+                },
+                raw_finish_reason: None,
+            }),
+            Ok(LlmResponse {
+                content: "Permitido en Allowlist.".to_string(),
+                thinking: None,
+                tool_calls: vec![],
+                usage: LlmUsage {
+                    prompt_tokens: 10,
+                    completion_tokens: 10,
+                    total_tokens: 20,
+                },
+                raw_finish_reason: Some("stop".to_string()),
+            }),
+        ]));
+
+        let state = Arc::new(
+            DaemonState::with_vault_and_provider(
+                &db_path,
+                &vault_path,
+                tmp.path().join("corvusd.sock"),
+                "http://127.0.0.1:11434",
+                mock,
+            )
+            .unwrap(),
+        );
+
+        let upserted = handle_request(
+            &state,
+            IpcRequest::CustomToolUpsert {
+                tool: Box::new(corvus_core::CustomToolConfig {
+                    id: String::new(),
+                    name: "ping_api".to_string(),
+                    description: "Ping API".to_string(),
+                    parameters_schema: json!({
+                        "type": "object",
+                        "properties": { "id": { "type": "string" } }
+                    }),
+                    enabled: true,
+                    kind: corvus_core::CustomToolKind::HttpEndpoint {
+                        method: "GET".to_string(),
+                        url_template: format!("http://{addr}/ping/{{{{id}}}}"),
+                        headers: std::collections::HashMap::new(),
+                    },
+                }),
+            },
+        )
+        .await;
+        assert!(matches!(upserted, IpcResponse::Ok { .. }));
+
+        // 1. Sesión DenyAll bloquea ping_api.
+        let s_deny = match handle_request(
+            &state,
+            IpcRequest::CreateSession {
+                repo_path: repo.path().to_path_buf(),
+                branch_name: None,
+                model: "gemma4:e4b-it-qat".to_string(),
+                profile: CapabilityProfile::Frontier,
+                network_policy: NetworkPolicy::DenyAll,
+            },
+        )
+        .await
+        {
+            IpcResponse::Ok {
+                payload: IpcPayload::SessionCreated(s),
+            } => s,
+            other => panic!("esperaba SessionCreated, obtenido: {other:?}"),
+        };
+        let _ = handle_request(
+            &state,
+            IpcRequest::SendPrompt {
+                session_id: s_deny.session_id,
+                prompt: "Llama ping_api".to_string(),
+            },
+        )
+        .await;
+        let deny_events = match handle_request(
+            &state,
+            IpcRequest::GetEvents {
+                session_id: s_deny.session_id,
+                limit: None,
+            },
+        )
+        .await
+        {
+            IpcResponse::Ok {
+                payload: IpcPayload::Events(ev),
+            } => ev,
+            other => panic!("esperaba Events, obtenido: {other:?}"),
+        };
+        assert!(deny_events.iter().any(|e| matches!(
+            &e.event,
+            AgentEvent::ToolCallBlocked { tool_name, .. } if tool_name == "ping_api"
+        )));
+
+        // 2. Sesión Allowlist(["127.0.0.1"]) permite ping_api.
+        let s_allow = match handle_request(
+            &state,
+            IpcRequest::CreateSession {
+                repo_path: repo.path().to_path_buf(),
+                branch_name: None,
+                model: "gemma4:e4b-it-qat".to_string(),
+                profile: CapabilityProfile::Frontier,
+                network_policy: NetworkPolicy::Allowlist(vec!["127.0.0.1".to_string()]),
+            },
+        )
+        .await
+        {
+            IpcResponse::Ok {
+                payload: IpcPayload::SessionCreated(s),
+            } => s,
+            other => panic!("esperaba SessionCreated, obtenido: {other:?}"),
+        };
+        let _ = handle_request(
+            &state,
+            IpcRequest::SendPrompt {
+                session_id: s_allow.session_id,
+                prompt: "Llama ping_api".to_string(),
+            },
+        )
+        .await;
+        let allow_events = match handle_request(
+            &state,
+            IpcRequest::GetEvents {
+                session_id: s_allow.session_id,
+                limit: None,
+            },
+        )
+        .await
+        {
+            IpcResponse::Ok {
+                payload: IpcPayload::Events(ev),
+            } => ev,
+            other => panic!("esperaba Events, obtenido: {other:?}"),
+        };
+        assert!(allow_events.iter().any(|e| matches!(
+            &e.event,
+            AgentEvent::ToolCallCompleted { tool_name, success: true, .. } if tool_name == "ping_api"
+        )));
+
+        srv.await.unwrap();
+    }
+
+    #[tokio::test]
     async fn accounts_include_opencode_custom_keyless_and_openrouter_model_routing() {
         let tmp = TempDir::new().unwrap();
         let db_path = tmp.path().join("data/corvusd.db");

@@ -3,7 +3,7 @@
 use std::fmt;
 use std::fs::{self, Permissions};
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -230,6 +230,7 @@ impl AccountManager {
         if let Ok(raw) = fs::read_to_string(&storage_path)
             && let Ok(mut loaded) = serde_json::from_str::<AccountsFile>(&raw)
         {
+            enforce_private_storage_permissions(&storage_path);
             for default_acc in catalog.accounts {
                 if !loaded.accounts.iter().any(|a| a.id == default_acc.id) {
                     loaded.accounts.push(default_acc);
@@ -848,5 +849,50 @@ impl LlmProvider for DynamicLlmRouter {
 
     fn provider_name(&self) -> &'static str {
         "dynamic_router"
+    }
+}
+
+fn enforce_private_storage_permissions(path: &Path) {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+        && let Err(err) = fs::set_permissions(parent, Permissions::from_mode(0o700))
+    {
+        warn!(
+            dir = %parent.display(),
+            "No se pudieron reforzar permisos 0o700 en directorio padre de accounts.json: {err}"
+        );
+    }
+    if let Err(err) = fs::set_permissions(path, Permissions::from_mode(0o600)) {
+        warn!(
+            file = %path.display(),
+            "No se pudieron reforzar permisos 0o600 en accounts.json: {err}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn open_reapplies_0600_on_existing_accounts_file_and_0700_on_parent() {
+        let tmp = TempDir::new().unwrap();
+        let parent = tmp.path().join("cfg");
+        fs::create_dir_all(&parent).unwrap();
+        let acc_path = parent.join("accounts.json");
+
+        let mgr = AccountManager::open(&acc_path, "http://127.0.0.1:11434");
+        drop(mgr);
+
+        fs::set_permissions(&parent, Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(&acc_path, Permissions::from_mode(0o644)).unwrap();
+
+        let _reopened = AccountManager::open(&acc_path, "http://127.0.0.1:11434");
+
+        let parent_mode = fs::metadata(&parent).unwrap().permissions().mode() & 0o777;
+        let file_mode = fs::metadata(&acc_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(parent_mode, 0o700);
+        assert_eq!(file_mode, 0o600);
     }
 }
