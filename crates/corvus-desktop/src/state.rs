@@ -2,6 +2,7 @@
 
 use std::collections::HashSet;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow, bail};
 use chrono::{DateTime, Utc};
@@ -15,6 +16,7 @@ use corvus_core::{
 
 use crate::daemon::DaemonBootStatus;
 use crate::ipc::DesktopEvent;
+use crate::terminal::TerminalManager;
 use crate::voice::VoiceDiagnostics;
 use crate::workspace::{
     DesktopSettings, EditorLanguage, FileTreeEntry, default_desktop_config_path,
@@ -41,6 +43,8 @@ args = ["check"]
 pub enum TabKind {
     Chat(u64),
     Editor(u64),
+    Terminal(u64),
+    Preview(u64),
     Diff,
     Inbox,
     Skills,
@@ -49,6 +53,38 @@ pub enum TabKind {
     Integrations,
     Settings,
     Help,
+}
+
+/// Modo de renderizado de una pestaña nativa de vista previa (`Markdown`, `HTML`, `URL`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PreviewMode {
+    Markdown,
+    Html,
+    Url,
+}
+
+/// Documento abierto en una pestaña de vista previa nativa en `--native`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreviewDocument {
+    pub id: u64,
+    pub title: String,
+    pub mode: PreviewMode,
+    pub source: String,
+    pub content: String,
+}
+
+/// Estado local de una pestaña de terminal interactiva en `--native`.
+#[derive(Debug, Clone)]
+pub struct NativeTerminalTabState {
+    pub id: u64,
+    pub pty_id: Option<u64>,
+    pub title: String,
+    pub shell_name: String,
+    pub buffer: String,
+    pub cursor: u64,
+    pub running: bool,
+    pub exit_code: Option<u32>,
+    pub input_line: String,
 }
 
 /// Pestaña dinámica abierta en el panel central de `corvus-desktop`.
@@ -168,6 +204,9 @@ pub struct DesktopState {
     next_doc_id: u64,
     pub chats: Vec<ChatDocument>,
     pub editors: Vec<EditorDocument>,
+    pub terminal_manager: Arc<TerminalManager>,
+    pub terminal_tabs: Vec<NativeTerminalTabState>,
+    pub previews: Vec<PreviewDocument>,
 
     pub workspace_root: PathBuf,
     pub file_tree: Vec<FileTreeEntry>,
@@ -318,6 +357,9 @@ impl DesktopState {
             next_doc_id: 2,
             chats: initial_chats,
             editors: Vec::new(),
+            terminal_manager: Arc::new(TerminalManager::new()),
+            terminal_tabs: Vec::new(),
+            previews: Vec::new(),
             workspace_root,
             file_tree: Vec::new(),
             expanded_dirs: HashSet::new(),
@@ -465,6 +507,108 @@ impl DesktopState {
             title,
             closable: true,
             kind: TabKind::Editor(doc_id),
+        });
+        self.active_tab_id = tab_id;
+        tab_id
+    }
+
+    /// Abre una nueva pestaña interactiva de terminal (`bash` o `PowerShell`) y la enfoca.
+    pub fn new_terminal_tab(&mut self) -> u64 {
+        let doc_id = self.next_doc_id;
+        self.next_doc_id += 1;
+        let spawned = self
+            .terminal_manager
+            .spawn(self.workspace_root.clone(), 100, 28);
+        let (pty_id, shell_name, running, exit_code, buffer, title) = match spawned {
+            Ok(summary) => (
+                Some(summary.id),
+                summary.shell_name.clone(),
+                summary.running,
+                summary.exit_code,
+                String::new(),
+                summary.title,
+            ),
+            Err(err) => (
+                None,
+                "shell".to_string(),
+                false,
+                None,
+                format!("No se pudo iniciar la terminal PTY: {err:#}"),
+                format!("Terminal {doc_id}"),
+            ),
+        };
+        self.terminal_tabs.push(NativeTerminalTabState {
+            id: doc_id,
+            pty_id,
+            title: title.clone(),
+            shell_name,
+            buffer,
+            cursor: 0,
+            running,
+            exit_code,
+            input_line: String::new(),
+        });
+        let tab_id = self.next_tab_id;
+        self.next_tab_id += 1;
+        self.tabs.push(WorkspaceTab {
+            id: tab_id,
+            title,
+            closable: true,
+            kind: TabKind::Terminal(doc_id),
+        });
+        self.active_tab_id = tab_id;
+        tab_id
+    }
+
+    /// Abre un archivo Markdown o HTML en una pestaña de vista previa nativa (`--native`).
+    pub fn open_preview_file(&mut self, path: PathBuf, mode: PreviewMode) -> Result<u64> {
+        let content = std::fs::read_to_string(&path)
+            .with_context(|| format!("No se pudo leer '{}' para vista previa", path.display()))?;
+        let doc_id = self.next_doc_id;
+        self.next_doc_id += 1;
+        let title = format!("Vista: {}", file_title_from_path(&path));
+        self.previews.push(PreviewDocument {
+            id: doc_id,
+            title: title.clone(),
+            mode,
+            source: path.display().to_string(),
+            content,
+        });
+        let tab_id = self.next_tab_id;
+        self.next_tab_id += 1;
+        self.tabs.push(WorkspaceTab {
+            id: tab_id,
+            title,
+            closable: true,
+            kind: TabKind::Preview(doc_id),
+        });
+        self.active_tab_id = tab_id;
+        Ok(tab_id)
+    }
+
+    /// Abre una pestaña de vista previa para una URL `http://` / `https://`.
+    pub fn open_url_preview_tab(&mut self, url: String) -> u64 {
+        let doc_id = self.next_doc_id;
+        self.next_doc_id += 1;
+        let title = if url.trim().is_empty() {
+            "Navegador Web".to_string()
+        } else {
+            url.clone()
+        };
+        self.previews.push(PreviewDocument {
+            id: doc_id,
+            title: title.clone(),
+            mode: PreviewMode::Url,
+            source: url,
+            content: String::new(),
+        });
+        let tab_id = self.next_tab_id;
+        self.next_tab_id += 1;
+        self.tabs.push(WorkspaceTab {
+            id: tab_id,
+            title,
+            closable: true,
+            kind: TabKind::Preview(doc_id),
         });
         self.active_tab_id = tab_id;
         tab_id
@@ -626,6 +770,17 @@ impl DesktopState {
             }
             TabKind::Editor(editor_id) => {
                 self.editors.retain(|e| e.id != editor_id);
+            }
+            TabKind::Terminal(term_id) => {
+                if let Some(pos) = self.terminal_tabs.iter().position(|t| t.id == term_id) {
+                    let removed_term = self.terminal_tabs.remove(pos);
+                    if let Some(pty_id) = removed_term.pty_id {
+                        let _ = self.terminal_manager.close(pty_id);
+                    }
+                }
+            }
+            TabKind::Preview(preview_id) => {
+                self.previews.retain(|p| p.id != preview_id);
             }
             TabKind::Diff
             | TabKind::Inbox

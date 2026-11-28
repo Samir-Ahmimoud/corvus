@@ -5,7 +5,7 @@
 //! desde un cliente **Windows / macOS / otro dispositivo** hacia un **servidor Linux**
 //! donde se ejecuta `corvusd` (`--bind 0.0.0.0:7878 --token <CLAVE>`).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::SocketAddr;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -59,12 +59,32 @@ const PWA_MANIFEST: &str = r##"{
       "sizes": "any",
       "type": "image/svg+xml",
       "purpose": "any maskable"
+    },
+    {
+      "src": "/icon-256.png",
+      "sizes": "256x256",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
     }
   ]
 }"##;
 
 /// Logo vectorial oficial de Corvus ADE en formato SVG.
 pub const STUDIO_ICON_SVG: &str = include_str!("../assets/corvus-logo.svg");
+/// Icono rasterizado oficial Bohemian de 48×48 px.
+pub const STUDIO_ICON_PNG_48: &[u8] = include_bytes!("../assets/corvus-logo-48.png");
+/// Icono rasterizado oficial Bohemian de 128×128 px.
+pub const STUDIO_ICON_PNG_128: &[u8] = include_bytes!("../assets/corvus-logo-128.png");
+/// Icono rasterizado oficial Bohemian de 256×256 px.
+pub const STUDIO_ICON_PNG_256: &[u8] = include_bytes!("../assets/corvus-logo-256.png");
+/// Icono rasterizado oficial Bohemian de 512×512 px.
+pub const STUDIO_ICON_PNG_512: &[u8] = include_bytes!("../assets/corvus-logo-512.png");
 
 const SERVICE_WORKER_JS: &str = r#"// corvus-sw-v2: nunca interceptar ni envolver /api/* para evitar timeouts en prompts largos
 self.addEventListener('install', () => {
@@ -196,6 +216,8 @@ struct StudioContext {
     active_recording: Mutex<Option<ActiveRecording>>,
     jobs: Mutex<HashMap<String, PromptJobState>>,
     oauth_states: Mutex<HashMap<String, PendingOAuthFlow>>,
+    terminals: Arc<crate::terminal::TerminalManager>,
+    preview_docs: Mutex<VecDeque<(String, String)>>,
 }
 
 #[derive(Debug, Serialize)]
@@ -550,6 +572,8 @@ pub async fn spawn_studio_server(
         active_recording: Mutex::new(None),
         jobs: Mutex::new(HashMap::new()),
         oauth_states: Mutex::new(HashMap::new()),
+        terminals: Arc::new(crate::terminal::TerminalManager::new()),
+        preview_docs: Mutex::new(VecDeque::with_capacity(16)),
     });
 
     let handle = tokio::spawn(async move {
@@ -614,6 +638,7 @@ pub fn run_studio_desktop_app(mut cfg: StudioServerConfig) -> Result<()> {
                 width: 1440,
                 height: 900,
                 icon_svg: STUDIO_ICON_SVG,
+                icon_png: STUDIO_ICON_PNG_256,
             },
         );
     }
@@ -671,7 +696,7 @@ fn try_open_app_window(url: &str) {
     if let Some(bin) = crate::voice::find_binary(&chromium_candidates, "")
         && Command::new(&bin)
             .arg(format!("--app={url}"))
-            .arg("--class=CorvusADE")
+            .arg("--class=corvus-ade")
             .arg("--window-size=1440,900")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -702,7 +727,57 @@ fn try_open_app_window(url: &str) {
         .spawn();
 }
 
-/// Instala el icono SVG oficial y el archivo `.desktop` dentro de `xdg_data_home`.
+/// Valida que una URL externa use exclusivamente los esquemas `http://` o `https://` sin caracteres de control.
+#[must_use]
+pub fn is_valid_external_http_url(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 2048
+        || trimmed.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return false;
+    }
+    let Ok(parsed) = reqwest::Url::parse(trimmed) else {
+        return false;
+    };
+    matches!(parsed.scheme(), "http" | "https") && parsed.has_host()
+}
+
+/// Abre de forma segura una URL `http://` o `https://` validada en el navegador del sistema.
+pub fn open_external_http_url(url: &str) {
+    if !is_valid_external_http_url(url) {
+        return;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = Command::new("open")
+            .arg(url)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let _ = Command::new("rundll32")
+            .args(["url.dll,FileProtocolHandler", url])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = Command::new("xdg-open")
+            .arg(url)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+    }
+}
+
+/// Instala los iconos Bohemian (SVG + PNG 48..512px) y el archivo `.desktop` dentro de `xdg_data_home`.
 pub fn install_desktop_launcher_in(xdg_data_home: &Path, exe_path: &Path) -> Result<PathBuf> {
     let icons_dir = xdg_data_home.join("icons/hicolor/scalable/apps");
     let apps_dir = xdg_data_home.join("applications");
@@ -727,6 +802,25 @@ pub fn install_desktop_launcher_in(xdg_data_home: &Path, exe_path: &Path) -> Res
         )
     })?;
 
+    for (subdir, bytes) in [
+        ("icons/hicolor/48x48/apps", STUDIO_ICON_PNG_48),
+        ("icons/hicolor/128x128/apps", STUDIO_ICON_PNG_128),
+        ("icons/hicolor/256x256/apps", STUDIO_ICON_PNG_256),
+        ("icons/hicolor/512x512/apps", STUDIO_ICON_PNG_512),
+    ] {
+        let dir = xdg_data_home.join(subdir);
+        std::fs::create_dir_all(&dir).with_context(|| {
+            format!(
+                "No se pudo crear el directorio de iconos rasterizados {}",
+                dir.display()
+            )
+        })?;
+        let png_path = dir.join("corvus-ade.png");
+        std::fs::write(&png_path, bytes).with_context(|| {
+            format!("No se pudo escribir el icono PNG en {}", png_path.display())
+        })?;
+    }
+
     let desktop_path = apps_dir.join("corvus-ade.desktop");
     let exe_display = exe_path.display();
     let entry = format!(
@@ -735,13 +829,14 @@ pub fn install_desktop_launcher_in(xdg_data_home: &Path, exe_path: &Path) -> Res
          Version=1.0\n\
          Name=Corvus ADE\n\
          GenericName=Entorno de Desarrollo Agéntico\n\
-         Comment=Entorno de Desarrollo Agéntico Zero-Trust\n\
+         Comment=Entorno de Desarrollo Agéntico Zero-Trust Bohemian\n\
          Exec=\"{exe_display}\" %F\n\
          Icon=corvus-ade\n\
          Terminal=false\n\
          Categories=Development;IDE;\n\
+         MimeType=text/markdown;text/html;text/plain;\n\
          StartupNotify=true\n\
-         StartupWMClass=CorvusADE\n"
+         StartupWMClass=corvus-ade\n"
     );
     std::fs::write(&desktop_path, entry).with_context(|| {
         format!(
@@ -753,7 +848,7 @@ pub fn install_desktop_launcher_in(xdg_data_home: &Path, exe_path: &Path) -> Res
     Ok(desktop_path)
 }
 
-/// Instala el lanzador de escritorio `.desktop` y el icono SVG en el perfil de usuario actual.
+/// Instala el lanzador de escritorio `.desktop`, los iconos Bohemian y actualiza las cachés XDG/GTK.
 pub fn install_desktop_launcher() -> Result<PathBuf> {
     let data_home = if let Ok(dir) = std::env::var("XDG_DATA_HOME")
         && !dir.trim().is_empty()
@@ -771,7 +866,29 @@ pub fn install_desktop_launcher() -> Result<PathBuf> {
 
     let exe_path = std::env::current_exe()
         .context("No se pudo resolver la ruta del ejecutable corvus-desktop")?;
-    install_desktop_launcher_in(&data_home, &exe_path)
+    let desktop_path = install_desktop_launcher_in(&data_home, &exe_path)?;
+
+    #[cfg(target_os = "linux")]
+    {
+        let hicolor_dir = data_home.join("icons/hicolor");
+        let apps_dir = data_home.join("applications");
+        let _ = Command::new("gtk-update-icon-cache")
+            .arg("-f")
+            .arg("-t")
+            .arg(&hicolor_dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        let _ = Command::new("update-desktop-database")
+            .arg(&apps_dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+
+    Ok(desktop_path)
 }
 
 struct ParsedHttpRequest {
@@ -932,6 +1049,24 @@ async fn write_http_response_with_nonce(
     body: &[u8],
     script_nonce: Option<&str>,
 ) -> Result<()> {
+    let script_src = match script_nonce {
+        Some(nonce) => format!("'self' 'nonce-{nonce}'"),
+        None => "'none'".to_string(),
+    };
+    let csp = format!(
+        "default-src 'self'; script-src {script_src}; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; frame-src 'self' http: https: blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+    );
+    write_http_response_with_csp(stream, status, content_type, body, &csp, "DENY").await
+}
+
+async fn write_http_response_with_csp(
+    stream: &mut TcpStream,
+    status: u16,
+    content_type: &str,
+    body: &[u8],
+    csp: &str,
+    x_frame_options: &'static str,
+) -> Result<()> {
     let reason = match status {
         200 => "OK",
         400 => "Bad Request",
@@ -941,20 +1076,16 @@ async fn write_http_response_with_nonce(
         500 => "Internal Server Error",
         _ => "OK",
     };
-    let script_src = match script_nonce {
-        Some(nonce) => format!("'self' 'nonce-{nonce}'"),
-        None => "'none'".to_string(),
-    };
     let header = format!(
         "HTTP/1.1 {status} {reason}\r\n\
          Content-Type: {content_type}\r\n\
          Content-Length: {}\r\n\
          Cache-Control: no-store\r\n\
          X-Content-Type-Options: nosniff\r\n\
-         X-Frame-Options: DENY\r\n\
+         X-Frame-Options: {x_frame_options}\r\n\
          Referrer-Policy: no-referrer\r\n\
          Cross-Origin-Resource-Policy: same-origin\r\n\
-         Content-Security-Policy: default-src 'self'; script-src {script_src}; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'\r\n\
+         Content-Security-Policy: {csp}\r\n\
          Connection: close\r\n\r\n",
         body.len()
     );
@@ -1101,6 +1232,12 @@ async fn handle_connection(mut stream: TcpStream, ctx: Arc<StudioContext>) -> Re
             )
             .await;
         }
+        ("GET", "/icon-256.png") => {
+            return write_http_response(&mut stream, 200, "image/png", STUDIO_ICON_PNG_256).await;
+        }
+        ("GET", "/icon-512.png") => {
+            return write_http_response(&mut stream, 200, "image/png", STUDIO_ICON_PNG_512).await;
+        }
         ("GET", "/sw.js") => {
             return write_http_response(
                 &mut stream,
@@ -1116,6 +1253,12 @@ async fn handle_connection(mut stream: TcpStream, ctx: Arc<StudioContext>) -> Re
         _ => {}
     }
 
+    if req.method == "GET"
+        && let Some(grant) = req.path.strip_prefix("/preview-doc/")
+    {
+        return handle_public_preview_doc(&mut stream, &ctx, grant).await;
+    }
+
     if !is_authorized(&req, &ctx.auth_token) {
         return write_http_response(
             &mut stream,
@@ -1124,6 +1267,10 @@ async fn handle_connection(mut stream: TcpStream, ctx: Arc<StudioContext>) -> Re
             b"Token de acceso Corvus Studio requerido (X-Corvus-Token)",
         )
         .await;
+    }
+
+    if req.method == "GET" && req.path == "/api/preview/asset" {
+        return handle_api_preview_asset(&mut stream, &ctx, &req).await;
     }
 
     let result: Result<(u16, &'static str, Vec<u8>)> =
@@ -1178,6 +1325,14 @@ async fn handle_connection(mut stream: TcpStream, ctx: Arc<StudioContext>) -> Re
             ("POST", "/api/voice/record/stop") => handle_api_voice_record_stop(&ctx).await,
             ("POST", "/api/voice/stt") => handle_api_voice_stt(&ctx, &req).await,
             ("POST", "/api/voice/tts") => handle_api_voice_tts(&ctx, &req).await,
+            ("GET", "/api/terminal/list") => handle_api_terminal_list(&ctx),
+            ("POST", "/api/terminal/spawn") => handle_api_terminal_spawn(&ctx, &req),
+            ("GET", "/api/terminal/poll") => handle_api_terminal_poll(&ctx, &req),
+            ("POST", "/api/terminal/input") => handle_api_terminal_input(&ctx, &req),
+            ("POST", "/api/terminal/resize") => handle_api_terminal_resize(&ctx, &req),
+            ("POST", "/api/terminal/close") => handle_api_terminal_close(&ctx, &req),
+            ("GET", "/api/preview/html") => handle_api_preview_html(&ctx, &req),
+            ("POST", "/api/system/open-url") => handle_api_system_open_url(&ctx, &req),
             _ => Ok((
                 404,
                 "application/json; charset=utf-8",
@@ -3221,6 +3376,383 @@ async fn handle_api_voice_tts(
 }
 
 #[derive(Debug, Deserialize)]
+struct TerminalSpawnRequest {
+    #[serde(default)]
+    cwd: Option<String>,
+    #[serde(default = "default_term_cols")]
+    cols: u16,
+    #[serde(default = "default_term_rows")]
+    rows: u16,
+}
+
+const fn default_term_cols() -> u16 {
+    100
+}
+
+const fn default_term_rows() -> u16 {
+    28
+}
+
+#[derive(Debug, Deserialize)]
+struct TerminalInputRequest {
+    id: u64,
+    data: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct TerminalResizeRequest {
+    id: u64,
+    cols: u16,
+    rows: u16,
+}
+
+#[derive(Debug, Deserialize)]
+struct TerminalCloseRequest {
+    id: u64,
+}
+
+#[derive(Debug, Deserialize)]
+struct SystemOpenUrlRequest {
+    url: String,
+}
+
+fn require_loopback(ctx: &StudioContext) -> Result<(), (u16, &'static str, Vec<u8>)> {
+    if ctx.is_loopback {
+        Ok(())
+    } else {
+        Err(json_error_bytes(
+            403,
+            "Seguridad Zero-Trust: acción restringida exclusivamente al host local (loopback).",
+        ))
+    }
+}
+
+fn handle_api_terminal_list(ctx: &StudioContext) -> Result<(u16, &'static str, Vec<u8>)> {
+    if let Err(resp) = require_loopback(ctx) {
+        return Ok(resp);
+    }
+    let shell = crate::terminal::resolve_default_shell();
+    let terminals = ctx.terminals.list();
+    json_ok_bytes(&serde_json::json!({
+        "shell": shell,
+        "terminals": terminals,
+    }))
+}
+
+fn handle_api_terminal_spawn(
+    ctx: &StudioContext,
+    req: &ParsedHttpRequest,
+) -> Result<(u16, &'static str, Vec<u8>)> {
+    if let Err(resp) = require_loopback(ctx) {
+        return Ok(resp);
+    }
+    let parsed: TerminalSpawnRequest = if req.body.is_empty() {
+        TerminalSpawnRequest {
+            cwd: None,
+            cols: default_term_cols(),
+            rows: default_term_rows(),
+        }
+    } else {
+        match serde_json::from_slice(&req.body) {
+            Ok(v) => v,
+            Err(err) => return Ok(json_error_bytes(400, &format!("JSON inválido: {err}"))),
+        }
+    };
+
+    let ws_root = ctx.workspace_root.lock().expect("lock ws").clone();
+    let cwd = if let Some(raw_cwd) = parsed
+        .cwd
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        match resolve_safe_workspace_path(&ws_root, raw_cwd, true) {
+            Ok(p) if p.is_dir() => p,
+            Ok(_) => {
+                return Ok(json_error_bytes(
+                    400,
+                    "La ruta 'cwd' de terminal debe ser un directorio dentro del workspace",
+                ));
+            }
+            Err(err) => {
+                return Ok(json_error_bytes(403, &err.to_string()));
+            }
+        }
+    } else {
+        ws_root
+    };
+
+    match ctx.terminals.spawn(cwd, parsed.cols, parsed.rows) {
+        Ok(terminal) => json_ok_bytes(&serde_json::json!({ "terminal": terminal })),
+        Err(err) => Ok(json_error_bytes(400, &err.to_string())),
+    }
+}
+
+fn handle_api_terminal_poll(
+    ctx: &StudioContext,
+    req: &ParsedHttpRequest,
+) -> Result<(u16, &'static str, Vec<u8>)> {
+    if let Err(resp) = require_loopback(ctx) {
+        return Ok(resp);
+    }
+    let Some(id) = req.query.get("id").and_then(|v| v.parse::<u64>().ok()) else {
+        return Ok(json_error_bytes(400, "Parámetro 'id' de terminal inválido"));
+    };
+    let cursor = req
+        .query
+        .get("cursor")
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(0);
+    match ctx.terminals.poll(id, cursor) {
+        Ok(polled) => json_ok_bytes(&polled),
+        Err(err) => Ok(json_error_bytes(404, &err.to_string())),
+    }
+}
+
+fn handle_api_terminal_input(
+    ctx: &StudioContext,
+    req: &ParsedHttpRequest,
+) -> Result<(u16, &'static str, Vec<u8>)> {
+    if let Err(resp) = require_loopback(ctx) {
+        return Ok(resp);
+    }
+    let parsed: TerminalInputRequest = match serde_json::from_slice(&req.body) {
+        Ok(v) => v,
+        Err(err) => return Ok(json_error_bytes(400, &format!("JSON inválido: {err}"))),
+    };
+    match ctx.terminals.write_input(parsed.id, &parsed.data) {
+        Ok(()) => json_ok_bytes(&serde_json::json!({ "ok": true })),
+        Err(err) => Ok(json_error_bytes(400, &err.to_string())),
+    }
+}
+
+fn handle_api_terminal_resize(
+    ctx: &StudioContext,
+    req: &ParsedHttpRequest,
+) -> Result<(u16, &'static str, Vec<u8>)> {
+    if let Err(resp) = require_loopback(ctx) {
+        return Ok(resp);
+    }
+    let parsed: TerminalResizeRequest = match serde_json::from_slice(&req.body) {
+        Ok(v) => v,
+        Err(err) => return Ok(json_error_bytes(400, &format!("JSON inválido: {err}"))),
+    };
+    match ctx.terminals.resize(parsed.id, parsed.cols, parsed.rows) {
+        Ok(()) => json_ok_bytes(&serde_json::json!({ "ok": true })),
+        Err(err) => Ok(json_error_bytes(400, &err.to_string())),
+    }
+}
+
+fn handle_api_terminal_close(
+    ctx: &StudioContext,
+    req: &ParsedHttpRequest,
+) -> Result<(u16, &'static str, Vec<u8>)> {
+    if let Err(resp) = require_loopback(ctx) {
+        return Ok(resp);
+    }
+    let parsed: TerminalCloseRequest = match serde_json::from_slice(&req.body) {
+        Ok(v) => v,
+        Err(err) => return Ok(json_error_bytes(400, &format!("JSON inválido: {err}"))),
+    };
+    match ctx.terminals.close(parsed.id) {
+        Ok(()) => json_ok_bytes(&serde_json::json!({ "ok": true })),
+        Err(err) => Ok(json_error_bytes(404, &err.to_string())),
+    }
+}
+
+fn preview_asset_mime(path: &Path) -> Option<(&'static str, bool)> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    match ext.as_str() {
+        "png" => Some(("image/png", false)),
+        "jpg" | "jpeg" => Some(("image/jpeg", false)),
+        "gif" => Some(("image/gif", false)),
+        "webp" => Some(("image/webp", false)),
+        "ico" => Some(("image/x-icon", false)),
+        "bmp" => Some(("image/bmp", false)),
+        "svg" => Some(("image/svg+xml; charset=utf-8", true)),
+        _ => None,
+    }
+}
+
+fn handle_api_preview_html(
+    ctx: &StudioContext,
+    req: &ParsedHttpRequest,
+) -> Result<(u16, &'static str, Vec<u8>)> {
+    let Some(raw_path) = req.query.get("path").map(String::as_str) else {
+        return Ok(json_error_bytes(400, "Parámetro 'path' requerido"));
+    };
+    let ws_root = ctx.workspace_root.lock().expect("lock ws").clone();
+    let path = match resolve_safe_workspace_path(&ws_root, raw_path, true) {
+        Ok(p) => p,
+        Err(err) => return Ok(json_error_bytes(403, &err.to_string())),
+    };
+    let is_html = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "html" | "htm"));
+    if !is_html {
+        return Ok(json_error_bytes(
+            400,
+            "Solo se permite vista previa HTML para archivos .html o .htm",
+        ));
+    }
+    let meta = match std::fs::metadata(&path) {
+        Ok(m) if m.is_file() => m,
+        _ => return Ok(json_error_bytes(404, "Archivo HTML no encontrado")),
+    };
+    if meta.len() > MAX_WEB_FILE_BYTES {
+        return Ok(json_error_bytes(
+            400,
+            "El archivo HTML supera el límite permitido para vista previa",
+        ));
+    }
+    let html = match std::fs::read_to_string(&path) {
+        Ok(s) => s,
+        Err(err) => return Ok(json_error_bytes(400, &format!("UTF-8 inválido: {err}"))),
+    };
+    let title = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("preview.html")
+        .to_string();
+    let grant = generate_ephemeral_token();
+    {
+        let mut docs = ctx.preview_docs.lock().expect("lock preview_docs");
+        if docs.len() >= 16 {
+            docs.pop_front();
+        }
+        docs.push_back((grant.clone(), html.clone()));
+    }
+    json_ok_bytes(&serde_json::json!({
+        "path": path.display().to_string(),
+        "title": title,
+        "html": html,
+        "grant": grant,
+    }))
+}
+
+async fn handle_public_preview_doc(
+    stream: &mut TcpStream,
+    ctx: &StudioContext,
+    grant: &str,
+) -> Result<()> {
+    let html_opt = {
+        let docs = ctx.preview_docs.lock().expect("lock preview_docs");
+        docs.iter()
+            .rfind(|(g, _)| constant_time_eq(g.as_bytes(), grant.as_bytes()))
+            .map(|(_, body)| body.clone())
+    };
+    let Some(html) = html_opt else {
+        return write_http_response(
+            stream,
+            404,
+            "text/plain; charset=utf-8",
+            b"Documento HTML de vista previa no encontrado o expirado",
+        )
+        .await;
+    };
+    write_http_response_with_csp(
+        stream,
+        200,
+        "text/html; charset=utf-8",
+        html.as_bytes(),
+        "sandbox allow-scripts allow-forms allow-modals allow-popups; default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:; style-src 'self' 'unsafe-inline' data:; img-src * data: blob:; font-src * data: blob:; connect-src * data: blob:; frame-ancestors 'self'",
+        "SAMEORIGIN",
+    )
+    .await
+}
+
+async fn handle_api_preview_asset(
+    stream: &mut TcpStream,
+    ctx: &StudioContext,
+    req: &ParsedHttpRequest,
+) -> Result<()> {
+    let ws_root = ctx.workspace_root.lock().expect("lock ws").clone();
+    let target_raw = if let Some(path) = req.query.get("path").filter(|s| !s.trim().is_empty()) {
+        path.clone()
+    } else if let (Some(base), Some(asset)) = (req.query.get("base"), req.query.get("asset")) {
+        let base_safe = match resolve_safe_workspace_path(&ws_root, base, true) {
+            Ok(p) => p,
+            Err(err) => {
+                let (st, ct, body) = json_error_bytes(403, &err.to_string());
+                return write_http_response(stream, st, ct, &body).await;
+            }
+        };
+        let parent = base_safe.parent().unwrap_or(&ws_root);
+        let asset_clean = asset.split('#').next().unwrap_or(asset);
+        let asset_clean = asset_clean.split('?').next().unwrap_or(asset_clean).trim();
+        let asset_path = Path::new(asset_clean);
+        if asset_path.is_absolute() {
+            asset_clean.to_string()
+        } else {
+            parent.join(asset_path).display().to_string()
+        }
+    } else {
+        let (st, ct, body) = json_error_bytes(400, "Parámetro 'path' o 'base'+'asset' requerido");
+        return write_http_response(stream, st, ct, &body).await;
+    };
+
+    let resolved = match resolve_safe_workspace_path(&ws_root, &target_raw, true) {
+        Ok(p) => p,
+        Err(err) => {
+            let (st, ct, body) = json_error_bytes(403, &err.to_string());
+            return write_http_response(stream, st, ct, &body).await;
+        }
+    };
+    let Some((mime, is_svg)) = preview_asset_mime(&resolved) else {
+        let (st, ct, body) = json_error_bytes(
+            400,
+            "Tipo de asset no permitido; solo imágenes raster y SVG dentro del workspace",
+        );
+        return write_http_response(stream, st, ct, &body).await;
+    };
+    let Ok(meta) = std::fs::metadata(&resolved) else {
+        let (st, ct, body) = json_error_bytes(404, "Asset no encontrado");
+        return write_http_response(stream, st, ct, &body).await;
+    };
+    if !meta.is_file() || meta.len() > MAX_WEB_FILE_BYTES {
+        let (st, ct, body) = json_error_bytes(400, "Asset inválido o demasiado grande");
+        return write_http_response(stream, st, ct, &body).await;
+    }
+    let bytes = std::fs::read(&resolved)?;
+    if is_svg {
+        write_http_response_with_csp(
+            stream,
+            200,
+            mime,
+            &bytes,
+            "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+            "DENY",
+        )
+        .await
+    } else {
+        write_http_response(stream, 200, mime, &bytes).await
+    }
+}
+
+fn handle_api_system_open_url(
+    ctx: &StudioContext,
+    req: &ParsedHttpRequest,
+) -> Result<(u16, &'static str, Vec<u8>)> {
+    if let Err(resp) = require_loopback(ctx) {
+        return Ok(resp);
+    }
+    let parsed: SystemOpenUrlRequest = match serde_json::from_slice(&req.body) {
+        Ok(v) => v,
+        Err(err) => return Ok(json_error_bytes(400, &format!("JSON inválido: {err}"))),
+    };
+    let trimmed = parsed.url.trim();
+    if !is_valid_external_http_url(trimmed) {
+        return Ok(json_error_bytes(
+            400,
+            "URL inválida o bloqueada: solo se permiten direcciones http:// o https://",
+        ));
+    }
+    open_external_http_url(trimmed);
+    json_ok_bytes(&serde_json::json!({ "ok": true, "url": trimmed }))
+}
+
+#[derive(Debug, Deserialize)]
 struct AccountIdRequest {
     account_id: String,
 }
@@ -4335,10 +4867,20 @@ mod tests {
         assert!(icon_contents.contains("<svg"));
         assert!(icon_contents.contains("corvus-wing"));
 
+        for size in ["48x48", "128x128", "256x256", "512x512"] {
+            let png_path = tmp
+                .path()
+                .join(format!("icons/hicolor/{size}/apps/corvus-ade.png"));
+            assert!(png_path.is_file(), "Debe existir icono PNG {size}");
+            let bytes = std::fs::read(&png_path).expect("leer png");
+            assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+        }
+
         assert!(desktop_file.is_file());
         let entry = std::fs::read_to_string(&desktop_file).expect("leer .desktop");
         assert!(entry.contains("Name=Corvus ADE"));
-        assert!(entry.contains("StartupWMClass=CorvusADE"));
+        assert!(entry.contains("StartupWMClass=corvus-ade"));
+        assert!(entry.contains("MimeType=text/markdown;text/html;text/plain;"));
         assert!(entry.contains("bin/corvus-desktop"));
         assert!(entry.contains("Icon=corvus-ade"));
     }
@@ -4922,6 +5464,13 @@ mod tests {
             "init-workspace-git",
             "/api/git/commit",
             "/api/workspace/init-git",
+            "new-terminal",
+            "new-url-preview",
+            "preview-file",
+            "/api/terminal/spawn",
+            "/api/preview/html",
+            "/api/system/open-url",
+            "sandbox=\"allow-scripts allow-forms allow-modals allow-popups\"",
         ] {
             assert!(
                 STUDIO_HTML.contains(marker),
@@ -5603,5 +6152,200 @@ mod tests {
         assert!(!is_ipc_allowed_remote(&IpcRequest::McpServerDelete {
             id: "x".to_string()
         }));
+    }
+
+    #[tokio::test]
+    async fn studio_terminal_and_preview_endpoints_enforce_zero_trust_boundaries() {
+        let tmp = TempDir::new().expect("tempdir");
+        let ws = tmp.path().join("ws");
+        std::fs::create_dir_all(ws.join("docs")).expect("mkdir docs");
+        std::fs::write(ws.join("docs/demo.html"), "<h1>Hola Corvus</h1>").expect("write html");
+        std::fs::write(ws.join("docs/notes.md"), "# Nota\n![pic](./img.png)\n").expect("write md");
+        std::fs::write(ws.join("docs/img.png"), STUDIO_ICON_PNG_48).expect("write png");
+        std::fs::write(ws.join("docs/code.rs"), "fn nope() {}").expect("write rs");
+        let outside = tmp.path().join("outside.html");
+        std::fs::write(&outside, "<h1>SECRET</h1>").expect("write outside");
+
+        let sock_path = tmp.path().join("unused.sock");
+
+        // 1. Loopback server tests
+        let (addr, tok, handle) = spawn_studio_server(StudioServerConfig {
+            bind_addr: "127.0.0.1:0".parse().unwrap(),
+            socket_path: sock_path.clone(),
+            default_model: "gemma4:e4b-it-qat".to_string(),
+            auto_start_daemon: false,
+            auth_token: None,
+            open_browser: false,
+            web_only: true,
+            initial_workspace: Some(ws.clone()),
+        })
+        .await
+        .expect("spawn loopback studio");
+
+        // Icon PNG route & CSP frame-src
+        let png_resp = http_raw_call(
+            addr,
+            "GET /icon-256.png HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        assert!(png_resp.starts_with("HTTP/1.1 200 OK"));
+        assert!(png_resp.contains("Content-Type: image/png"));
+
+        let root_resp = http_raw_call(
+            addr,
+            "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        assert!(root_resp.contains("frame-src 'self' http: https: blob:"));
+        assert!(root_resp.contains("frame-ancestors 'none'"));
+
+        // Terminal spawn, input, poll, close on loopback
+        let spawn_body = r#"{"cols":90,"rows":24}"#;
+        let spawn_resp = http_raw_call(
+            addr,
+            &format!(
+                "POST /api/terminal/spawn HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Corvus-Token: {tok}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{spawn_body}",
+                spawn_body.len()
+            ),
+        )
+        .await;
+        assert!(spawn_resp.starts_with("HTTP/1.1 200 OK"), "{spawn_resp}");
+        let json_start = spawn_resp.find('{').expect("json body");
+        let spawn_json: serde_json::Value =
+            serde_json::from_str(&spawn_resp[json_start..]).unwrap();
+        let term_id = spawn_json["terminal"]["id"].as_u64().expect("term id");
+
+        let close_body = format!(r#"{{"id":{term_id}}}"#);
+        let close_resp = http_raw_call(
+            addr,
+            &format!(
+                "POST /api/terminal/close HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Corvus-Token: {tok}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{close_body}",
+                close_body.len()
+            ),
+        )
+        .await;
+        assert!(close_resp.starts_with("HTTP/1.1 200 OK"));
+
+        // HTML preview & confinement
+        let html_ok = http_raw_call(
+            addr,
+            &format!(
+                "GET /api/preview/html?path=docs/demo.html HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Corvus-Token: {tok}\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(html_ok.starts_with("HTTP/1.1 200 OK"));
+        assert!(html_ok.contains("Hola Corvus"));
+        let html_json_start = html_ok.find('{').expect("html json");
+        let html_json: serde_json::Value =
+            serde_json::from_str(&html_ok[html_json_start..]).unwrap();
+        let grant = html_json["grant"].as_str().expect("preview grant");
+        let doc_ok = http_raw_call(
+            addr,
+            &format!(
+                "GET /preview-doc/{grant} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(doc_ok.starts_with("HTTP/1.1 200 OK"));
+        assert!(doc_ok.contains("X-Frame-Options: SAMEORIGIN"));
+        assert!(doc_ok.contains("sandbox allow-scripts allow-forms allow-modals allow-popups"));
+        assert!(!doc_ok.contains("allow-same-origin"));
+        assert!(doc_ok.contains("Hola Corvus"));
+
+        let html_escape = http_raw_call(
+            addr,
+            &format!(
+                "GET /api/preview/html?path=../outside.html HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Corvus-Token: {tok}\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(html_escape.starts_with("HTTP/1.1 403 Forbidden"));
+
+        let html_wrong_ext = http_raw_call(
+            addr,
+            &format!(
+                "GET /api/preview/html?path=docs/code.rs HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Corvus-Token: {tok}\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(html_wrong_ext.starts_with("HTTP/1.1 400 Bad Request"));
+
+        // Preview asset MIME allowlist
+        let asset_ok = http_raw_call(
+            addr,
+            &format!(
+                "GET /api/preview/asset?base=docs/notes.md&asset=./img.png HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Corvus-Token: {tok}\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(asset_ok.starts_with("HTTP/1.1 200 OK"));
+        assert!(asset_ok.contains("Content-Type: image/png"));
+
+        let asset_bad = http_raw_call(
+            addr,
+            &format!(
+                "GET /api/preview/asset?path=docs/code.rs HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Corvus-Token: {tok}\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(asset_bad.starts_with("HTTP/1.1 400 Bad Request"));
+
+        // URL scheme validation
+        assert!(is_valid_external_http_url("https://example.com/docs?q=1"));
+        assert!(!is_valid_external_http_url("javascript:alert(1)"));
+        assert!(!is_valid_external_http_url("file:///etc/passwd"));
+        let bad_url_body = r#"{"url":"javascript:alert(1)"}"#;
+        let bad_url_resp = http_raw_call(
+            addr,
+            &format!(
+                "POST /api/system/open-url HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Corvus-Token: {tok}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{bad_url_body}",
+                bad_url_body.len()
+            ),
+        )
+        .await;
+        assert!(bad_url_resp.starts_with("HTTP/1.1 400 Bad Request"));
+
+        handle.abort();
+
+        // 2. Remote server mode must block terminal & system open-url with 403
+        let (rem_addr, _, rem_handle) = spawn_studio_server(StudioServerConfig {
+            bind_addr: "0.0.0.0:0".parse().unwrap(),
+            socket_path: sock_path,
+            default_model: "gemma4:e4b-it-qat".to_string(),
+            auto_start_daemon: false,
+            auth_token: Some("rem-tok".to_string()),
+            open_browser: false,
+            web_only: true,
+            initial_workspace: Some(ws),
+        })
+        .await
+        .expect("spawn remote");
+        let rem_connect: SocketAddr = format!("127.0.0.1:{}", rem_addr.port()).parse().unwrap();
+
+        let rem_term = http_raw_call(
+            rem_connect,
+            &format!(
+                "POST /api/terminal/spawn HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nX-Corvus-Token: rem-tok\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}",
+                rem_addr.port()
+            ),
+        )
+        .await;
+        assert!(rem_term.starts_with("HTTP/1.1 403 Forbidden"), "{rem_term}");
+
+        let rem_open_url = http_raw_call(
+            rem_connect,
+            &format!(
+                "POST /api/system/open-url HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nX-Corvus-Token: rem-tok\r\nContent-Type: application/json\r\nContent-Length: 29\r\nConnection: close\r\n\r\n{{\"url\":\"https://example.com\"}}",
+                rem_addr.port()
+            ),
+        )
+        .await;
+        assert!(
+            rem_open_url.starts_with("HTTP/1.1 403 Forbidden"),
+            "{rem_open_url}"
+        );
+
+        rem_handle.abort();
     }
 }

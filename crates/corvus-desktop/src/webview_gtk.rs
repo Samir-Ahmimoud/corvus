@@ -12,6 +12,7 @@ pub struct NativeWindowConfig {
     pub width: i32,
     pub height: i32,
     pub icon_svg: &'static str,
+    pub icon_png: &'static [u8],
 }
 
 /// Determina si debe desactivarse el renderizador DMABuf en WebKit2GTK para evitar fallos SIGSEGV en Mesa/GBM.
@@ -75,8 +76,8 @@ fn build_recovery_html(url: &str) -> String {
     margin: 0;
     padding: 0;
     height: 100%;
-    background: #0b0d12;
-    color: #e2e8f0;
+    background: #17120f;
+    color: #f5ede0;
     font-family: system-ui, -apple-system, sans-serif;
     display: flex;
     align-items: center;
@@ -86,17 +87,17 @@ fn build_recovery_html(url: &str) -> String {
     max-width: 520px;
     padding: 28px 32px;
     border-radius: 14px;
-    background: #111622;
-    border: 1px solid #263145;
+    background: #1e1713;
+    border: 1px solid #3c2f27;
     box-shadow: 0 20px 48px rgba(0, 0, 0, 0.45);
   }}
-  h1 {{ margin: 0 0 12px; font-size: 19px; color: #f8fafc; }}
-  p {{ margin: 0 0 14px; line-height: 1.55; font-size: 14px; color: #cbd5e1; }}
+  h1 {{ margin: 0 0 12px; font-size: 19px; color: #f5ede0; }}
+  p {{ margin: 0 0 14px; line-height: 1.55; font-size: 14px; color: #cbbfa9; }}
   code {{
     padding: 2px 6px;
     border-radius: 5px;
-    background: #0b0d12;
-    color: #38bdf8;
+    background: #17120f;
+    color: #e5b24c;
     font-size: 13px;
   }}
   .btn {{
@@ -104,8 +105,8 @@ fn build_recovery_html(url: &str) -> String {
     margin-top: 6px;
     padding: 10px 16px;
     border-radius: 8px;
-    background: #38bdf8;
-    color: #0b0d12;
+    background: #d97248;
+    color: #17120f;
     font-weight: 600;
     font-size: 14px;
     text-decoration: none;
@@ -192,6 +193,7 @@ mod linux {
     type FnGtkWindowSetDefaultSize = unsafe extern "C" fn(*mut c_void, c_int, c_int);
     type FnGtkWindowSetIconFromFile =
         unsafe extern "C" fn(*mut c_void, *const c_char, *mut *mut c_void) -> c_int;
+    type FnGtkWindowSetIconName = unsafe extern "C" fn(*mut c_void, *const c_char);
     type FnGtkContainerAdd = unsafe extern "C" fn(*mut c_void, *mut c_void);
     type FnGtkWidgetShowAll = unsafe extern "C" fn(*mut c_void);
     type FnGtkMain = unsafe extern "C" fn();
@@ -278,6 +280,7 @@ mod linux {
         gtk_window_set_title: FnGtkWindowSetTitle,
         gtk_window_set_default_size: FnGtkWindowSetDefaultSize,
         gtk_window_set_icon_from_file: FnGtkWindowSetIconFromFile,
+        gtk_window_set_icon_name: Option<FnGtkWindowSetIconName>,
         gtk_container_add: FnGtkContainerAdd,
         gtk_widget_show_all: FnGtkWidgetShowAll,
         gtk_main: FnGtkMain,
@@ -335,6 +338,8 @@ mod linux {
                     libs.sym(2, "gtk_window_set_default_size")?;
                 let gtk_window_set_icon_from_file: FnGtkWindowSetIconFromFile =
                     libs.sym(2, "gtk_window_set_icon_from_file")?;
+                let gtk_window_set_icon_name: Option<FnGtkWindowSetIconName> =
+                    libs.sym(2, "gtk_window_set_icon_name").ok();
                 let gtk_container_add: FnGtkContainerAdd = libs.sym(2, "gtk_container_add")?;
                 let gtk_widget_show_all: FnGtkWidgetShowAll = libs.sym(2, "gtk_widget_show_all")?;
                 let gtk_main: FnGtkMain = libs.sym(2, "gtk_main")?;
@@ -390,6 +395,7 @@ mod linux {
                     gtk_window_set_title,
                     gtk_window_set_default_size,
                     gtk_window_set_icon_from_file,
+                    gtk_window_set_icon_name,
                     gtk_container_add,
                     gtk_widget_show_all,
                     gtk_main,
@@ -622,16 +628,23 @@ mod linux {
 
         let mut tmp_icon_file = tempfile::Builder::new()
             .prefix("corvus-ade-icon-")
-            .suffix(".svg")
+            .suffix(".png")
             .tempfile()
             .context("No se pudo crear el archivo temporal seguro para el icono")?;
-        tmp_icon_file
-            .write_all(cfg.icon_svg.as_bytes())
-            .context("No se pudo escribir el icono temporal")?;
+        if !cfg.icon_png.is_empty() {
+            tmp_icon_file
+                .write_all(cfg.icon_png)
+                .context("No se pudo escribir el icono PNG temporal")?;
+        } else {
+            tmp_icon_file
+                .write_all(cfg.icon_svg.as_bytes())
+                .context("No se pudo escribir el icono SVG temporal")?;
+        }
         tmp_icon_file
             .flush()
             .context("No se pudo sincronizar el icono temporal")?;
         let c_icon_path = CString::new(tmp_icon_file.path().to_string_lossy().as_bytes())?;
+        let c_icon_name = CString::new("corvus-ade")?;
 
         // SAFETY: todas las cadenas C y el estado alojado con `LifecyclePtrGuard` viven durante todo `gtk_main()`
         // y todos los punteros GTK/WebKit se validan antes de usarse.
@@ -662,6 +675,9 @@ mod linux {
             }
             (api.gtk_window_set_title)(window, c_title.as_ptr());
             (api.gtk_window_set_default_size)(window, cfg.width.max(640), cfg.height.max(480));
+            if let Some(set_icon_name) = api.gtk_window_set_icon_name {
+                set_icon_name(window, c_icon_name.as_ptr());
+            }
             let _ =
                 (api.gtk_window_set_icon_from_file)(window, c_icon_path.as_ptr(), ptr::null_mut());
 
@@ -694,9 +710,9 @@ mod linux {
 
             if let Some(set_bg) = api.webkit_web_view_set_background_color {
                 let dark_bg = GdkRgba {
-                    red: 0.043,
-                    green: 0.051,
-                    blue: 0.071,
+                    red: 0.090,
+                    green: 0.071,
+                    blue: 0.059,
                     alpha: 1.0,
                 };
                 set_bg(webview, &dark_bg);
@@ -815,7 +831,8 @@ mod tests {
     #[test]
     fn recovery_html_escapes_special_characters_and_matches_dark_theme() {
         let html = build_recovery_html("http://127.0.0.1:7878/?a=1&b=<script>\"");
-        assert!(html.contains("#0b0d12"));
+        assert!(html.contains("#17120f"));
+        assert!(html.contains("#d97248"));
         assert!(html.contains("corvus desktop --web"));
         assert!(!html.contains("<script>"));
         assert!(html.contains("&amp;b=&lt;script&gt;&quot;"));

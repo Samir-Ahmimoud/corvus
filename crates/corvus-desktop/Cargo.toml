@@ -26,6 +26,7 @@ reqwest = { workspace = true }
 sha2 = { workspace = true }
 tempfile = { workspace = true }
 uuid = { workspace = true }
+portable-pty = { workspace = true }
 
 [lints]
 workspace = true

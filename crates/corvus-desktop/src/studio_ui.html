@@ -1386,6 +1386,9 @@
       border-radius: 4px;
       font-size: 0.8rem;
     }
+    .tree-quick-attach.tree-preview-btn {
+      opacity: 0.78;
+    }
     .tree-row:hover .tree-quick-attach { opacity: 1; }
     .tree-quick-attach:hover { background: var(--accent-soft); color: var(--accent); }
 
@@ -1974,6 +1977,159 @@
       border: 1.5px solid var(--accent-border);
       box-shadow: var(--shadow-elevated);
     }
+
+    /* Native PTY Terminal Tab & ANSI Bohemian Renderer */
+    .terminal-layout {
+      display: flex;
+      flex-direction: column;
+      height: 100%;
+      gap: 8px;
+      min-height: 0;
+    }
+    .terminal-toolbar, .preview-toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 7px;
+      padding: 7px 10px;
+      background: var(--bg-card);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+    }
+    .terminal-screen {
+      flex: 1;
+      min-height: 220px;
+      overflow: auto;
+      padding: 12px 14px;
+      border-radius: var(--radius-md);
+      background: #120e0c;
+      color: #f3ead8;
+      border: 1px solid var(--border-strong);
+      font-family: var(--font-mono);
+      font-size: var(--font-size-code);
+      line-height: 1.44;
+      white-space: pre-wrap;
+      word-break: break-word;
+      outline: none;
+      cursor: text;
+      user-select: text;
+    }
+    .terminal-screen:focus {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 26%, transparent);
+    }
+    [data-theme="BohemianParchment"] .terminal-screen,
+    [data-theme="BohemianSageStudio"] .terminal-screen,
+    [data-theme="BohemianOchreSun"] .terminal-screen {
+      background: #1c1613;
+      color: #f7eedc;
+    }
+    .terminal-input-bar {
+      display: flex;
+      gap: 6px;
+      align-items: center;
+    }
+    .ansi-bold { font-weight: 700; }
+    .ansi-dim { opacity: 0.68; }
+    .ansi-italic { font-style: italic; }
+    .ansi-ul { text-decoration: underline; }
+
+    /* Native Markdown / HTML / URL Preview Tabs */
+    .preview-layout {
+      display: flex;
+      flex-direction: column;
+      height: 100%;
+      gap: 8px;
+      min-height: 0;
+    }
+    .preview-frame-shell {
+      flex: 1;
+      min-height: 240px;
+      display: flex;
+      justify-content: center;
+      overflow: auto;
+      padding: 6px;
+      border-radius: var(--radius-md);
+      background: var(--bg-input);
+      border: 1px solid var(--border-subtle);
+    }
+    .preview-frame-wrap {
+      height: 100%;
+      min-height: 360px;
+      background: #ffffff;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border-strong);
+      overflow: hidden;
+      transition: width 0.15s ease;
+    }
+    .preview-iframe {
+      width: 100%;
+      height: 100%;
+      border: 0;
+      display: block;
+      background: #ffffff;
+    }
+    .md-scroll {
+      flex: 1;
+      min-height: 200px;
+      overflow: auto;
+      padding: 16px 20px;
+      background: var(--bg-card);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+    }
+    .md-article {
+      max-width: 860px;
+      margin: 0 auto;
+      line-height: 1.65;
+      color: var(--text-primary);
+      font-size: var(--font-size-ui);
+    }
+    .md-article h1, .md-article h2, .md-article h3, .md-article h4 {
+      color: var(--text-primary);
+      margin: 1.1em 0 0.45em;
+      line-height: 1.28;
+    }
+    .md-article h1 { font-size: 1.55rem; border-bottom: 1px solid var(--border-subtle); padding-bottom: 6px; }
+    .md-article h2 { font-size: 1.25rem; color: var(--accent); }
+    .md-article table { width: 100%; border-collapse: collapse; margin: 10px 0; font-size: 0.88em; }
+    .md-article th, .md-article td { border: 1px solid var(--border-strong); padding: 6px 9px; text-align: left; }
+    .md-article th { background: var(--bg-elevated); }
+    .md-article blockquote {
+      margin: 10px 0;
+      padding: 8px 12px;
+      border-left: 3px solid var(--accent);
+      background: var(--bg-elevated);
+      color: var(--text-secondary);
+      border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+    }
+    .md-article img {
+      max-width: 100%;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border-subtle);
+      margin: 8px 0;
+    }
+    .md-task-box { margin-right: 6px; font-weight: 700; color: var(--accent); }
+    .editor-split {
+      flex: 1;
+      min-height: 0;
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+    .preview-url-hint {
+      font-size: 0.76rem;
+      color: var(--text-muted);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 4px 8px;
+      background: var(--bg-surface);
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border-subtle);
+    }
   </style>
 </head>
 <body>
@@ -2014,6 +2170,8 @@
             <div class="menu-dropdown">
               <button class="menu-option" data-act="new-chat"><span>+ Nuevo Chat</span><span class="kbd">Alt+T</span></button>
               <button class="menu-option" data-act="new-editor"><span>+ Nuevo Editor</span><span class="kbd">Alt+N</span></button>
+              <button class="menu-option" data-act="new-terminal"><span>+ Nueva Terminal (bash / PowerShell)</span></button>
+              <button class="menu-option" data-act="new-url-preview"><span>+ Abrir URL en navegador nativo</span></button>
               <div class="menu-sep"></div>
               <button class="menu-option" data-act="open-singleton" data-kind="Diff" data-title="Diff & Revisión"><span>Diff & Revisión</span></button>
               <button class="menu-option" data-act="open-singleton" data-kind="Inbox" data-title="Inbox"><span>Inbox Zero-Trust</span></button>
@@ -2200,7 +2358,9 @@
             <div class="tabbar">
               <div class="tabbar-list" id="tabbar-0"></div>
               <div class="tabbar-actions">
-                <button class="btn sm ghost" data-act="toggle-chat-terminal" title="Alternar Chat ↔ Terminal/Sandbox (Ctrl+J)">⌨ Terminal</button>
+                <button class="btn sm ghost" data-act="new-terminal-in" data-pane="0" title="Abrir nueva pestaña Terminal nativa (bash / PowerShell)">&gt;_ Terminal</button>
+                <button class="btn sm ghost" data-act="new-url-in" data-pane="0" title="Abrir URL http/https en pestaña nativa">🌐 URL</button>
+                <button class="btn sm ghost" data-act="toggle-chat-terminal" title="Alternar panel inferior Sandbox (Ctrl+J)">⌨ Sandbox</button>
                 <button class="icon-btn" data-act="new-editor-in" data-pane="0" title="Nuevo archivo en Grupo 1">+</button>
                 <button class="icon-btn" data-act="move-active-tab" data-pane="0" title="Mover pestaña al otro grupo (⇄)">⇄</button>
                 <button class="icon-btn" data-act="cycle-split" title="Dividir / Cambiar diseño (Ctrl+\)">◫</button>
@@ -2216,7 +2376,9 @@
             <div class="tabbar">
               <div class="tabbar-list" id="tabbar-1"></div>
               <div class="tabbar-actions">
-                <button class="btn sm ghost" data-act="toggle-chat-terminal" title="Alternar Chat ↔ Terminal/Sandbox (Ctrl+J)">⌨ Terminal</button>
+                <button class="btn sm ghost" data-act="new-terminal-in" data-pane="1" title="Abrir nueva pestaña Terminal nativa">&gt;_ Terminal</button>
+                <button class="btn sm ghost" data-act="new-url-in" data-pane="1" title="Abrir URL http/https en pestaña nativa">🌐 URL</button>
+                <button class="btn sm ghost" data-act="toggle-chat-terminal" title="Alternar panel inferior Sandbox (Ctrl+J)">⌨ Sandbox</button>
                 <button class="icon-btn" data-act="new-chat-in" data-pane="1" title="Nuevo Chat en Grupo 2">+</button>
                 <button class="icon-btn" data-act="move-active-tab" data-pane="1" title="Mover pestaña al Grupo 1 (⇄)">⇄</button>
                 <button class="icon-btn" data-act="set-split" data-mode="single" title="Cerrar división">×</button>
@@ -2296,7 +2458,9 @@
       folder: '<svg class="icon" viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>',
       file: '<svg class="icon" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>',
       speaker: '<svg class="icon" viewBox="0 0 24 24"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>',
-      plus: '<svg class="icon" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>'
+      plus: '<svg class="icon" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>',
+      terminal: '<svg class="icon" viewBox="0 0 24 24"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>',
+      globe: '<svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>'
     };
 
     const BOHEMIAN_THEMES = [
@@ -2323,6 +2487,11 @@
       _codeSnippets: [],
       _graphMouseBound: false,
       _modalResolver: null,
+      _termPollTimer: null,
+      _termResizeObserver: null,
+      _previewAssetCache: {},
+      terminals: {},
+      previews: {},
       state: {
         health: null,
         sessions: [],
@@ -3247,13 +3416,467 @@
         }
         const id = this.nextId++;
         const name = title || `nuevo_${id}.rs`;
-        this.editors[id] = { id, title: name, path, language, dirty: false, content };
+        this.editors[id] = { id, title: name, path, language, dirty: false, splitPreview: false, content };
         const tabId = `editor-${id}`;
         this.panes[paneIdx].tabs.push({ id: tabId, kind: 'Editor', title: name, closable: true, editorId: id });
         this.panes[paneIdx].activeTabId = tabId;
         this.layout.activePane = paneIdx;
         this.applyLayoutStyles();
         this.renderPanes();
+      },
+
+      isPreviewablePath(path) {
+        const lower = String(path || '').trim().toLowerCase();
+        return lower.endsWith('.md') || lower.endsWith('.markdown') || lower.endsWith('.html') || lower.endsWith('.htm');
+      },
+
+      isMarkdownPath(path) {
+        const lower = String(path || '').trim().toLowerCase();
+        return lower.endsWith('.md') || lower.endsWith('.markdown');
+      },
+
+      isHtmlPath(path) {
+        const lower = String(path || '').trim().toLowerCase();
+        return lower.endsWith('.html') || lower.endsWith('.htm');
+      },
+
+      newTerminalTab() { return this.newTerminalTabIn(this.targetPaneIdx()); },
+      async newTerminalTabIn(paneIdx) {
+        const id = this.nextId++;
+        const tabId = `term-${id}`;
+        this.terminals[id] = {
+          id,
+          ptyId: null,
+          shellName: 'Terminal',
+          cwd: this.state.workspaceRoot || '',
+          running: true,
+          exitCode: null,
+          cursor: 0,
+          rawOutput: '',
+          cmdDraft: '',
+          error: null
+        };
+        this.panes[paneIdx].tabs.push({ id: tabId, kind: 'Terminal', title: `Terminal #${id}`, closable: true, termId: id });
+        this.panes[paneIdx].activeTabId = tabId;
+        this.layout.activePane = paneIdx;
+        if (paneIdx === 1 && this.layout.splitMode === 'single') this.layout.splitMode = 'horizontal';
+        this.applyLayoutStyles();
+        this.renderPanes();
+
+        if (this.state.security && this.state.security.is_loopback === false) {
+          this.terminals[id].running = false;
+          this.terminals[id].error = 'Seguridad Zero-Trust: la terminal interactiva solo está habilitada en sesiones locales (loopback).';
+          this.renderPanes();
+          return;
+        }
+        try {
+          const res = await this.api('/api/terminal/spawn', {
+            method: 'POST',
+            body: JSON.stringify({ cwd: this.state.workspaceRoot || null, cols: 100, rows: 28 })
+          });
+          const info = res.terminal || {};
+          const term = this.terminals[id];
+          if (!term) return;
+          term.ptyId = info.id;
+          term.shellName = info.shell_name || 'shell';
+          term.cwd = info.cwd || term.cwd;
+          term.running = info.running !== false;
+          term.exitCode = info.exit_code ?? null;
+          const tab = this.panes[paneIdx].tabs.find(t => t.id === tabId);
+          if (tab) tab.title = `${term.shellName} #${id}`;
+          this.renderPanes();
+          this.ensureTerminalPoller();
+        } catch (err) {
+          const term = this.terminals[id];
+          if (term) {
+            term.running = false;
+            term.error = err.message || 'No se pudo iniciar la terminal PTY';
+            this.renderPanes();
+          }
+        }
+      },
+
+      ensureTerminalPoller() {
+        if (this._termPollTimer) return;
+        const tick = async () => {
+          const visibleTermIds = [];
+          for (const pIdx of [0, 1]) {
+            if (pIdx === 1 && this.layout.splitMode === 'single') continue;
+            const p = this.panes[pIdx];
+            const t = p.tabs.find(x => x.id === p.activeTabId);
+            if (t && t.kind === 'Terminal' && this.terminals[t.termId]?.ptyId) {
+              visibleTermIds.push(t.termId);
+            }
+          }
+          if (!visibleTermIds.length) {
+            this._termPollTimer = null;
+            return;
+          }
+          await Promise.all(visibleTermIds.map(id => this.pollTerminalOnce(id)));
+          this._termPollTimer = setTimeout(tick, 115);
+        };
+        this._termPollTimer = setTimeout(tick, 60);
+      },
+
+      async pollTerminalOnce(termId) {
+        const term = this.terminals[termId];
+        if (!term || !term.ptyId || term._polling) return;
+        term._polling = true;
+        try {
+          const res = await this.api(`/api/terminal/poll?id=${term.ptyId}&cursor=${term.cursor}`);
+          const hadChange = Boolean(res.data) || res.running !== term.running || res.truncated;
+          term.cursor = res.cursor ?? term.cursor;
+          term.running = Boolean(res.running);
+          term.exitCode = res.exit_code ?? null;
+          if (res.truncated && res.data) {
+            term.rawOutput = res.data;
+          } else if (res.data) {
+            term.rawOutput += res.data;
+            if (term.rawOutput.length > 200000) {
+              term.rawOutput = term.rawOutput.slice(-160000);
+            }
+          }
+          if (hadChange) {
+            const scr = document.getElementById(`term-screen-${termId}`);
+            if (scr) {
+              scr.innerHTML = this.renderAnsiHtml(term.rawOutput || '');
+              scr.scrollTop = scr.scrollHeight;
+            }
+            const st = document.getElementById(`term-status-${termId}`);
+            if (st) {
+              st.className = `badge ${term.running ? 'success' : 'warning'}`;
+              st.textContent = term.running ? 'Activa' : `Finalizada (${term.exitCode ?? 0})`;
+            }
+          }
+        } catch (_) {
+        } finally {
+          if (this.terminals[termId]) this.terminals[termId]._polling = false;
+        }
+      },
+
+      async sendTerminalRaw(termId, data) {
+        const term = this.terminals[termId];
+        if (!term || !term.ptyId || !data) return;
+        try {
+          await this.api('/api/terminal/input', {
+            method: 'POST',
+            body: JSON.stringify({ id: term.ptyId, data })
+          });
+          setTimeout(() => this.pollTerminalOnce(termId), 35);
+        } catch (err) {
+          this.toast(`Error enviando a terminal: ${err.message}`, 'danger');
+        }
+      },
+
+      async sendTerminalInputBar(termId) {
+        const term = this.terminals[termId];
+        if (!term) return;
+        const cmd = String(term.cmdDraft ?? '');
+        term.cmdDraft = '';
+        const inp = document.getElementById(`term-cmd-${termId}`);
+        if (inp) inp.value = '';
+        await this.sendTerminalRaw(termId, `${cmd}\r`);
+      },
+
+      clearTerminalView(termId) {
+        const term = this.terminals[termId];
+        if (!term) return;
+        term.rawOutput = '';
+        const scr = document.getElementById(`term-screen-${termId}`);
+        if (scr) scr.innerHTML = '';
+      },
+
+      async restartTerminalTab(termId) {
+        const term = this.terminals[termId];
+        if (!term) return;
+        const oldPty = term.ptyId;
+        term.ptyId = null;
+        term.rawOutput = '';
+        term.cursor = 0;
+        term.running = true;
+        term.exitCode = null;
+        term.error = null;
+        if (oldPty) {
+          await this.api('/api/terminal/close', { method: 'POST', body: JSON.stringify({ id: oldPty }) }).catch(() => {});
+        }
+        try {
+          const res = await this.api('/api/terminal/spawn', {
+            method: 'POST',
+            body: JSON.stringify({ cwd: term.cwd || this.state.workspaceRoot || null, cols: 100, rows: 28 })
+          });
+          const info = res.terminal || {};
+          term.ptyId = info.id;
+          term.shellName = info.shell_name || term.shellName;
+          term.running = info.running !== false;
+          this.renderPanes();
+          this.ensureTerminalPoller();
+        } catch (err) {
+          term.running = false;
+          term.error = err.message;
+          this.renderPanes();
+        }
+      },
+
+      copyTerminalOutput(termId) {
+        const term = this.terminals[termId];
+        if (!term) return;
+        const clean = this.stripAnsi(term.rawOutput || '');
+        navigator.clipboard?.writeText(clean)
+          .then(() => this.toast('Salida de terminal copiada al portapapeles', 'success'))
+          .catch(() => this.toast('No se pudo copiar automáticamente', 'warning'));
+      },
+
+      async openPreviewFileTab(path, preferredPane = null) {
+        const paneIdx = preferredPane !== null ? preferredPane : this.targetPaneIdx();
+        const isMd = this.isMarkdownPath(path);
+        const isHtml = this.isHtmlPath(path);
+        if (!isMd && !isHtml) {
+          return this.openFileFromServer(path, paneIdx);
+        }
+        const mode = isMd ? 'markdown' : 'html';
+        for (let p = 0; p < 2; p++) {
+          const existing = this.panes[p].tabs.find(
+            t => t.kind === 'Preview' && this.previews[t.previewId]?.path === path && this.previews[t.previewId]?.mode === mode
+          );
+          if (existing) {
+            await this.loadPreviewFileContent(existing.previewId);
+            this.panes[p].activeTabId = existing.id;
+            this.layout.activePane = p;
+            this.applyLayoutStyles();
+            this.renderPanes();
+            return;
+          }
+        }
+        const id = this.nextId++;
+        const leaf = String(path).split(/[\\/]/).pop() || 'preview';
+        this.previews[id] = {
+          id,
+          mode,
+          path,
+          title: leaf,
+          content: '',
+          html: '',
+          viewport: 'full',
+          loading: true,
+          error: null
+        };
+        const tabId = `preview-${id}`;
+        this.panes[paneIdx].tabs.push({ id: tabId, kind: 'Preview', title: `👁 ${leaf}`, closable: true, previewId: id });
+        this.panes[paneIdx].activeTabId = tabId;
+        this.layout.activePane = paneIdx;
+        if (paneIdx === 1 && this.layout.splitMode === 'single') this.layout.splitMode = 'horizontal';
+        this.applyLayoutStyles();
+        this.renderPanes();
+        await this.loadPreviewFileContent(id);
+        this.renderPanes();
+      },
+
+      async loadPreviewFileContent(previewId) {
+        const pv = this.previews[previewId];
+        if (!pv || !pv.path) return;
+        pv.loading = true;
+        pv.error = null;
+        try {
+          if (pv.mode === 'markdown') {
+            const res = await this.api(`/api/fs/read?path=${encodeURIComponent(pv.path)}`);
+            pv.title = res.name || pv.title;
+            pv.path = res.path || pv.path;
+            pv.content = res.content || '';
+          } else if (pv.mode === 'html') {
+            const res = await this.api(`/api/preview/html?path=${encodeURIComponent(pv.path)}`);
+            pv.title = res.title || pv.title;
+            pv.path = res.path || pv.path;
+            pv.html = res.html || '';
+            pv.grant = res.grant || null;
+          }
+        } catch (err) {
+          pv.error = err.message || 'No se pudo cargar vista previa';
+        } finally {
+          pv.loading = false;
+        }
+      },
+
+      normalizeExternalUrl(raw) {
+        let s = String(raw ?? '').trim();
+        if (!s) return { ok: false, error: 'Introduce una dirección URL' };
+        if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(s)) s = `https://${s}`;
+        let parsed;
+        try { parsed = new URL(s); } catch (_) {
+          return { ok: false, error: 'URL inválida' };
+        }
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+          return { ok: false, error: `Esquema no permitido (${parsed.protocol}): solo http:// o https://` };
+        }
+        if (parsed.origin === window.location.origin) {
+          return { ok: false, error: 'Por seguridad, no se puede embeber el propio panel Corvus Studio dentro de sí mismo.' };
+        }
+        return { ok: true, url: parsed.toString() };
+      },
+
+      openUrlPreviewTab(initialUrl = '') {
+        return this.openUrlPreviewTabIn(this.targetPaneIdx(), initialUrl);
+      },
+
+      openUrlPreviewTabIn(paneIdx, initialUrl = '') {
+        const id = this.nextId++;
+        const trimmed = String(initialUrl || '').trim();
+        let activeUrl = '';
+        let draftUrl = trimmed;
+        let err = null;
+        if (trimmed) {
+          const check = this.normalizeExternalUrl(trimmed);
+          if (check.ok) {
+            activeUrl = check.url;
+            draftUrl = check.url;
+          } else {
+            err = check.error;
+          }
+        }
+        const hostLabel = activeUrl ? (new URL(activeUrl).hostname || 'Navegador') : 'Navegador Web';
+        this.previews[id] = {
+          id,
+          mode: 'url',
+          url: activeUrl,
+          draftUrl: draftUrl || 'https://',
+          history: activeUrl ? [activeUrl] : [],
+          historyIdx: activeUrl ? 0 : -1,
+          viewport: 'full',
+          reloadNonce: 0,
+          error: err
+        };
+        const tabId = `preview-url-${id}`;
+        this.panes[paneIdx].tabs.push({ id: tabId, kind: 'Preview', title: hostLabel, closable: true, previewId: id });
+        this.panes[paneIdx].activeTabId = tabId;
+        this.layout.activePane = paneIdx;
+        if (paneIdx === 1 && this.layout.splitMode === 'single') this.layout.splitMode = 'horizontal';
+        this.applyLayoutStyles();
+        this.renderPanes();
+        if (!activeUrl) {
+          setTimeout(() => document.getElementById(`preview-url-input-${id}`)?.focus(), 20);
+        }
+      },
+
+      navigatePreviewUrl(previewId, explicitUrl = null) {
+        const pv = this.previews[previewId];
+        if (!pv) return;
+        const raw = explicitUrl !== null ? explicitUrl : (document.getElementById(`preview-url-input-${previewId}`)?.value ?? pv.draftUrl);
+        pv.draftUrl = raw;
+        const check = this.normalizeExternalUrl(raw);
+        if (!check.ok) {
+          pv.error = check.error;
+          this.toast(check.error, 'warning');
+          this.renderPanes();
+          return;
+        }
+        pv.error = null;
+        pv.url = check.url;
+        pv.draftUrl = check.url;
+        pv.reloadNonce = (pv.reloadNonce || 0) + 1;
+        if (pv.history[pv.historyIdx] !== check.url) {
+          pv.history = pv.history.slice(0, pv.historyIdx + 1);
+          pv.history.push(check.url);
+          pv.historyIdx = pv.history.length - 1;
+        }
+        const label = new URL(check.url).hostname || 'URL';
+        for (const p of this.panes) {
+          const t = p.tabs.find(x => x.kind === 'Preview' && x.previewId === previewId);
+          if (t) t.title = label;
+        }
+        this.renderPanes();
+      },
+
+      historyPreviewUrl(previewId, delta) {
+        const pv = this.previews[previewId];
+        if (!pv || pv.mode !== 'url') return;
+        const nextIdx = pv.historyIdx + delta;
+        if (nextIdx < 0 || nextIdx >= pv.history.length) return;
+        pv.historyIdx = nextIdx;
+        pv.url = pv.history[nextIdx];
+        pv.draftUrl = pv.url;
+        pv.error = null;
+        this.renderPanes();
+      },
+
+      async reloadPreviewTab(previewId) {
+        const pv = this.previews[previewId];
+        if (!pv) return;
+        if (pv.mode === 'markdown' || pv.mode === 'html') {
+          await this.loadPreviewFileContent(previewId);
+          this.renderPanes();
+        } else if (pv.mode === 'url' && pv.url) {
+          pv.reloadNonce = (pv.reloadNonce || 0) + 1;
+          this.renderPanes();
+        }
+      },
+
+      setPreviewViewport(previewId, size) {
+        const pv = this.previews[previewId];
+        if (!pv) return;
+        pv.viewport = size || 'full';
+        this.renderPanes();
+      },
+
+      async openPreviewUrlExternal(previewId) {
+        const pv = this.previews[previewId];
+        if (!pv) return;
+        const target = pv.url || pv.draftUrl;
+        const check = this.normalizeExternalUrl(target);
+        if (!check.ok) {
+          this.toast(check.error, 'warning');
+          return;
+        }
+        try {
+          await this.api('/api/system/open-url', {
+            method: 'POST',
+            body: JSON.stringify({ url: check.url })
+          });
+          this.toast(`Abriendo ${check.url} en navegador del sistema`, 'info');
+        } catch (err) {
+          this.toast(`No se pudo abrir URL externa: ${err.message}`, 'danger');
+        }
+      },
+
+      async openEditorPreview(editorId) {
+        const ed = this.editors[editorId];
+        if (!ed) return;
+        if (ed.path) {
+          if (ed.dirty) await this.saveActiveEditor(ed.path);
+          return this.openPreviewFileTab(ed.path);
+        }
+        const id = this.nextId++;
+        const mode = this.isHtmlPath(ed.title) ? 'html' : 'markdown';
+        this.previews[id] = {
+          id,
+          mode,
+          path: null,
+          title: ed.title,
+          content: mode === 'markdown' ? ed.content : '',
+          html: mode === 'html' ? ed.content : '',
+          viewport: 'full',
+          loading: false,
+          error: null
+        };
+        const paneIdx = this.targetPaneIdx();
+        const tabId = `preview-unsaved-${id}`;
+        this.panes[paneIdx].tabs.push({ id: tabId, kind: 'Preview', title: `👁 ${ed.title}`, closable: true, previewId: id });
+        this.panes[paneIdx].activeTabId = tabId;
+        this.renderPanes();
+      },
+
+      toggleEditorSplitPreview(editorId) {
+        const ed = this.editors[editorId];
+        if (!ed) return;
+        ed.splitPreview = !ed.splitPreview;
+        this.renderPanes();
+      },
+
+      onPreviewMarkdownLink(href) {
+        const check = this.normalizeExternalUrl(href);
+        if (check.ok) {
+          this.openUrlPreviewTab(check.url);
+        } else {
+          this.toast(check.error || 'Enlace bloqueado', 'warning');
+        }
       },
 
       openSingleton(kind, title) {
@@ -3300,6 +3923,16 @@
         const totalTabs = this.panes[0].tabs.length + this.panes[1].tabs.length;
         if (totalTabs <= 1) return;
         pane.tabs.splice(idx, 1);
+        if (tab.kind === 'Terminal' && this.terminals[tab.termId]) {
+          const t = this.terminals[tab.termId];
+          delete this.terminals[tab.termId];
+          if (t.ptyId) {
+            this.api('/api/terminal/close', { method: 'POST', body: JSON.stringify({ id: t.ptyId }) }).catch(() => {});
+          }
+        }
+        if (tab.kind === 'Preview' && this.previews[tab.previewId]) {
+          delete this.previews[tab.previewId];
+        }
         if (pane.activeTabId === tabId) {
           pane.activeTabId = pane.tabs[Math.max(0, idx - 1)]?.id || null;
         }
@@ -3953,11 +4586,15 @@
           } else {
             if (filter && !f.name.toLowerCase().includes(filter)) continue;
             const pad = Math.min(depth * 14, 72);
+            const previewBtn = this.isPreviewablePath(f.name)
+              ? `<button class="tree-quick-attach tree-preview-btn" data-act="preview-file" data-path="${this.escapeAttr(f.path)}" data-name="${this.escapeAttr(f.name)}" title="Abrir en visor nativo">👁</button>`
+              : '';
             html += `
               <div class="tree-row">
                 <div class="tree-item" style="padding-left:${pad + 18}px" data-act="open-file" data-path="${this.escapeAttr(f.path)}">
                   ${ICONS.file}<span>${this.escape(f.name)}</span>
                 </div>
+                ${previewBtn}
                 <button class="tree-quick-attach" data-act="attach-tree-file" data-path="${this.escapeAttr(f.path)}" data-name="${this.escapeAttr(f.name)}" title="Adjuntar archivo al Chat">+</button>
               </div>`;
           }
@@ -4208,8 +4845,9 @@
         const bar = document.getElementById(`tabbar-${paneIdx}`);
         if (!bar) return;
         const pane = this.panes[paneIdx];
-        const iconFor = (k) => ({
-          Chat: ICONS.chat, Editor: ICONS.code, Diff: ICONS.diff, Inbox: ICONS.inbox,
+        const iconFor = (k, t) => ({
+          Chat: ICONS.chat, Editor: ICONS.code, Terminal: ICONS.terminal, Preview: (this.previews[t?.previewId]?.mode === 'url' ? ICONS.globe : ICONS.file),
+          Diff: ICONS.diff, Inbox: ICONS.inbox,
           Skills: ICONS.skills, Orchestration: ICONS.dag, Memory: ICONS.graph,
           Integrations: ICONS.plug, History: ICONS.history, Accounts: ICONS.accounts, Extensions: ICONS.extensions,
           Settings: ICONS.settings, Help: ICONS.help
@@ -4222,7 +4860,7 @@
             <div class="tab-pill ${active ? 'active' : ''}" draggable="true"
                  data-drag-tab="${this.escapeAttr(t.id)}" data-pane="${paneIdx}"
                  data-act="select-tab" data-id="${this.escapeAttr(t.id)}">
-              ${iconFor(t.kind)}
+              ${iconFor(t.kind, t)}
               <span>${this.escape(t.title)}${dirty}</span>
               ${t.closable ? `<button class="tab-close" data-act="close-tab" data-pane="${paneIdx}" data-id="${this.escapeAttr(t.id)}" title="Cerrar pestaña">×</button>` : ''}
             </div>
@@ -4241,9 +4879,11 @@
               <img src="/icon.svg" style="width:48px;height:48px;margin-bottom:8px" alt="Corvus"/>
               <div class="display-heading" style="font-size:1.15rem;margin-bottom:6px">Corvus Bohemian Studio</div>
               <div style="color:var(--text-secondary);font-size:0.84rem;margin-bottom:12px">Arrastra cualquier pestaña aquí o abre una nueva vista para combinar tu espacio de trabajo.</div>
-              <div style="display:flex;gap:8px;justify-content:center">
+              <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap">
                 <button class="btn primary sm" data-act="new-editor-in" data-pane="${paneIdx}">+ Nuevo Editor</button>
                 <button class="btn sm" data-act="new-chat-in" data-pane="${paneIdx}">+ Nuevo Chat IA</button>
+                <button class="btn sm" data-act="new-terminal-in" data-pane="${paneIdx}">&gt;_ Terminal</button>
+                <button class="btn sm" data-act="new-url-in" data-pane="${paneIdx}">🌐 URL</button>
               </div>
             </div>
           `;
@@ -4252,6 +4892,8 @@
 
         if (tab.kind === 'Chat') return this.renderChatView(vp, tab.chatId);
         if (tab.kind === 'Editor') return this.renderEditorView(vp, tab.editorId);
+        if (tab.kind === 'Terminal') return this.renderTerminalView(vp, tab.termId);
+        if (tab.kind === 'Preview') return this.renderPreviewView(vp, tab.previewId);
         if (tab.kind === 'Diff') return this.renderDiffView(vp);
         if (tab.kind === 'Inbox') return this.renderInboxView(vp);
         if (tab.kind === 'Skills') return this.renderSkillsView(vp);
@@ -4694,6 +5336,20 @@
         if (!ed) return;
         const linesCount = Math.max(1, ed.content.split('\n').length);
         const nums = Array.from({ length: linesCount }, (_, i) => i + 1).join('\n');
+        const targetName = ed.path || ed.title || '';
+        const isMd = ed.language === 'Markdown' || this.isMarkdownPath(targetName);
+        const isHtml = ed.language === 'HTML' || this.isHtmlPath(targetName);
+        const previewBtn = (isMd || isHtml)
+          ? `<button class="btn sm" data-act="open-editor-preview" data-id="${editorId}">👁 Vista previa</button>`
+          : '';
+        const splitBtn = isMd
+          ? `<button class="btn sm ${ed.splitPreview ? 'primary' : ''}" data-act="toggle-editor-split-preview" data-id="${editorId}">◫ Split MD</button>`
+          : '';
+        const editorSurfaceHtml = `
+            <div class="editor-surface">
+              <pre class="editor-gutter" id="ed-gutter-${editorId}">${nums}</pre>
+              <textarea class="editor-textarea" id="ed-area-${editorId}" data-input="editor-area" data-id="${editorId}" spellcheck="false">${this.escape(ed.content)}</textarea>
+            </div>`;
         vp.innerHTML = `
           <div class="editor-layout">
             <div class="card" style="padding:8px 12px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px">
@@ -4704,16 +5360,17 @@
                 <span id="ed-dirty-${editorId}" class="badge ${ed.dirty ? 'warning' : 'success'}">${ed.dirty ? 'Modificado ●' : 'OK'}</span>
                 <span id="ed-pos-${editorId}" class="badge">Ln 1, Col 1</span>
               </div>
-              <div style="display:flex;gap:5px">
+              <div style="display:flex;gap:5px;flex-wrap:wrap">
+                ${previewBtn}
+                ${splitBtn}
                 <button class="btn primary sm" data-act="save-editor">Guardar (Ctrl+S)</button>
                 <button class="btn sm" data-act="save-as-editor">Guardar como…</button>
                 <button class="btn sm" id="ed-send-btn-${editorId}" data-act="send-editor-chat" data-id="${editorId}">Adjuntar al Chat</button>
               </div>
             </div>
-            <div class="editor-surface">
-              <pre class="editor-gutter" id="ed-gutter-${editorId}">${nums}</pre>
-              <textarea class="editor-textarea" id="ed-area-${editorId}" data-input="editor-area" data-id="${editorId}" spellcheck="false">${this.escape(ed.content)}</textarea>
-            </div>
+            ${ed.splitPreview && isMd
+              ? `<div class="editor-split">${editorSurfaceHtml}<div class="md-scroll"><article class="md-article" id="ed-split-md-${editorId}">${this.formatMarkdown(ed.content, ed.path)}</article></div></div>`
+              : editorSurfaceHtml}
           </div>
         `;
         const area = document.getElementById(`ed-area-${editorId}`);
@@ -4721,6 +5378,238 @@
         if (area && gutter) {
           area.addEventListener('scroll', () => { gutter.scrollTop = area.scrollTop; });
         }
+        if (ed.splitPreview && isMd) {
+          this.hydrateMarkdownImages(document.getElementById(`ed-split-md-${editorId}`), ed.path);
+        }
+      },
+
+      stripAnsi(text) {
+        return String(text ?? '').replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]/g, '');
+      },
+
+      renderAnsiHtml(rawText) {
+        const cleanCtrl = String(rawText ?? '')
+          .replace(/\r\n/g, '\n')
+          .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '')
+          .replace(/\x1b[()][AB012]/g, '');
+        // Handle bare CR (progress bars overwriting current line)
+        const normalizedLines = cleanCtrl.split('\n').map(line => {
+          const parts = line.split('\r');
+          return parts[parts.length - 1];
+        });
+        const input = normalizedLines.join('\n');
+
+        const fgPalette = [
+          '#1c1512', '#c8583c', '#7aa874', '#e5b24c', '#6a8eae', '#b57ba6', '#6ca8a0', '#e8dcc8',
+          '#6f6154', '#e88266', '#98c791', '#f3c96e', '#8cb0d1', '#d19ec3', '#8cc9c0', '#fdf7ea'
+        ];
+        let fg = null, bg = null, bold = false, dim = false, italic = false, ul = false;
+        const applyStyleSpan = (chunk) => {
+          if (!chunk) return '';
+          const esc = this.escape(chunk);
+          if (!fg && !bg && !bold && !dim && !italic && !ul) return esc;
+          const cls = [
+            bold ? 'ansi-bold' : '',
+            dim ? 'ansi-dim' : '',
+            italic ? 'ansi-italic' : '',
+            ul ? 'ansi-ul' : ''
+          ].filter(Boolean).join(' ');
+          const styles = [
+            fg ? `color:${fg}` : '',
+            bg ? `background:${bg}` : ''
+          ].filter(Boolean).join(';');
+          return `<span${cls ? ` class="${cls}"` : ''}${styles ? ` style="${styles}"` : ''}>${esc}</span>`;
+        };
+
+        const csiRe = /\x1b\[([0-9;?]*)([A-Za-z])/g;
+        let last = 0, out = '', m;
+        while ((m = csiRe.exec(input)) !== null) {
+          out += applyStyleSpan(input.slice(last, m.index));
+          last = csiRe.lastIndex;
+          if (m[2] !== 'm') continue;
+          const codes = (m[1] === '' ? [0] : m[1].split(';').map(n => Number(n || 0)));
+          for (let i = 0; i < codes.length; i++) {
+            const c = codes[i];
+            if (c === 0) { fg = null; bg = null; bold = false; dim = false; italic = false; ul = false; }
+            else if (c === 1) bold = true;
+            else if (c === 2) dim = true;
+            else if (c === 3) italic = true;
+            else if (c === 4) ul = true;
+            else if (c === 22) { bold = false; dim = false; }
+            else if (c === 23) italic = false;
+            else if (c === 24) ul = false;
+            else if (c >= 30 && c <= 37) fg = fgPalette[c - 30];
+            else if (c === 39) fg = null;
+            else if (c >= 90 && c <= 97) fg = fgPalette[8 + (c - 90)];
+            else if (c >= 40 && c <= 47) bg = fgPalette[c - 40];
+            else if (c === 49) bg = null;
+            else if (c >= 100 && c <= 107) bg = fgPalette[8 + (c - 100)];
+            else if ((c === 38 || c === 48) && codes[i + 1] === 2 && i + 4 < codes.length) {
+              const r = Math.min(255, Math.max(0, codes[i + 2]));
+              const g = Math.min(255, Math.max(0, codes[i + 3]));
+              const b = Math.min(255, Math.max(0, codes[i + 4]));
+              if (c === 38) fg = `rgb(${r},${g},${b})`; else bg = `rgb(${r},${g},${b})`;
+              i += 4;
+            }
+          }
+        }
+        out += applyStyleSpan(input.slice(last));
+        return out;
+      },
+
+      renderTerminalView(vp, termId) {
+        const term = this.terminals[termId];
+        if (!term) return;
+        const statusCls = term.running ? 'success' : 'warning';
+        const statusTxt = term.running ? 'Activa' : `Finalizada (${term.exitCode ?? 0})`;
+        vp.innerHTML = `
+          <div class="terminal-layout">
+            <div class="terminal-toolbar">
+              <div style="display:flex;align-items:center;gap:7px;min-width:0;flex-wrap:wrap">
+                <strong>Terminal (${this.escape(term.shellName || 'shell')})</strong>
+                <span id="term-status-${termId}" class="badge ${statusCls}">${this.escape(statusTxt)}</span>
+                <span class="mono hide-md" style="font-size:0.74rem;color:var(--text-muted);overflow:hidden;text-overflow:ellipsis">${this.escape(term.cwd || '')}</span>
+              </div>
+              <div style="display:flex;gap:5px;flex-wrap:wrap">
+                <button class="btn sm" data-act="term-ctrl-c" data-id="${termId}" title="Enviar interrupción (SIGINT)">Ctrl+C</button>
+                <button class="btn sm" data-act="term-clear" data-id="${termId}">Limpiar</button>
+                <button class="btn sm" data-act="term-copy" data-id="${termId}">Copiar</button>
+                <button class="btn sm" data-act="term-restart" data-id="${termId}">↻ Reiniciar</button>
+              </div>
+            </div>
+            ${term.error
+              ? `<div class="card" style="border-color:var(--danger);color:var(--danger)"><strong>No disponible:</strong> ${this.escape(term.error)}</div>`
+              : `<div class="terminal-screen" id="term-screen-${termId}" tabindex="0" data-term-screen="${termId}" aria-label="Terminal interactiva">${this.renderAnsiHtml(term.rawOutput || '')}</div>
+                 <div class="terminal-input-bar">
+                   <input class="input mono" id="term-cmd-${termId}" data-input="term-cmd" data-id="${termId}" value="${this.escapeAttr(term.cmdDraft || '')}" placeholder="Escribe un comando o haz clic arriba para escribir en tiempo real…" />
+                   <button class="btn primary sm" data-act="term-send-cmd" data-id="${termId}">Ejecutar ↵</button>
+                 </div>`
+            }
+          </div>
+        `;
+        const scr = document.getElementById(`term-screen-${termId}`);
+        if (scr) {
+          scr.scrollTop = scr.scrollHeight;
+          this.ensureTerminalPoller();
+        }
+      },
+
+      async hydrateMarkdownImages(rootEl, basePath) {
+        if (!rootEl) return;
+        const imgs = rootEl.querySelectorAll('img[data-asset-src]');
+        for (const img of imgs) {
+          const rawSrc = img.getAttribute('data-asset-src') || '';
+          const cacheKey = `${basePath || ''}::${rawSrc}`;
+          if (this._previewAssetCache[cacheKey]) {
+            img.src = this._previewAssetCache[cacheKey];
+            continue;
+          }
+          try {
+            const url = basePath
+              ? `/api/preview/asset?base=${encodeURIComponent(basePath)}&asset=${encodeURIComponent(rawSrc)}`
+              : `/api/preview/asset?path=${encodeURIComponent(rawSrc)}`;
+            const resp = await fetch(url, { headers: this.token ? { 'X-Corvus-Token': this.token } : {} });
+            if (!resp.ok) continue;
+            const blob = await resp.blob();
+            const objUrl = URL.createObjectURL(blob);
+            this._previewAssetCache[cacheKey] = objUrl;
+            img.src = objUrl;
+          } catch (_) {}
+        }
+      },
+
+      renderPreviewView(vp, previewId) {
+        const pv = this.previews[previewId];
+        if (!pv) return;
+        const vpWidth = pv.viewport === 'mobile' ? '390px' : (pv.viewport === 'tablet' ? '768px' : '100%');
+        const viewportButtons = `
+          <div style="display:inline-flex;gap:3px">
+            <button class="btn sm ${pv.viewport === 'full' ? 'primary' : ''}" data-act="preview-viewport" data-id="${previewId}" data-size="full">Desktop</button>
+            <button class="btn sm ${pv.viewport === 'tablet' ? 'primary' : ''}" data-act="preview-viewport" data-id="${previewId}" data-size="tablet">768px</button>
+            <button class="btn sm ${pv.viewport === 'mobile' ? 'primary' : ''}" data-act="preview-viewport" data-id="${previewId}" data-size="mobile">390px</button>
+          </div>`;
+
+        if (pv.mode === 'markdown') {
+          vp.innerHTML = `
+            <div class="preview-layout">
+              <div class="preview-toolbar">
+                <div style="display:flex;align-items:center;gap:7px;min-width:0;flex-wrap:wrap">
+                  <strong>${this.escape(pv.title || 'Markdown')}</strong>
+                  <span class="badge accent">Markdown</span>
+                  <span class="mono hide-md" style="font-size:0.74rem;color:var(--text-muted)">${this.escape(pv.path || '')}</span>
+                </div>
+                <div style="display:flex;gap:5px;flex-wrap:wrap">
+                  ${pv.path ? `<button class="btn sm" data-act="preview-reload" data-id="${previewId}">↻ Recargar</button>` : ''}
+                  ${pv.path ? `<button class="btn sm" data-act="preview-open-in-editor" data-path="${this.escapeAttr(pv.path)}">✎ Abrir en Editor</button>` : ''}
+                </div>
+              </div>
+              ${pv.error
+                ? `<div class="card" style="border-color:var(--danger);color:var(--danger)">${this.escape(pv.error)}</div>`
+                : `<div class="md-scroll"><article class="md-article" id="preview-md-body-${previewId}">${pv.loading ? '<span style="color:var(--text-muted)">Cargando…</span>' : this.formatMarkdown(pv.content || '', pv.path)}</article></div>`}
+            </div>
+          `;
+          if (!pv.loading && !pv.error) {
+            this.hydrateMarkdownImages(document.getElementById(`preview-md-body-${previewId}`), pv.path);
+          }
+          return;
+        }
+
+        if (pv.mode === 'html') {
+          const frameSrcAttr = pv.grant ? ` src="/preview-doc/${this.escapeAttr(pv.grant)}"` : '';
+          vp.innerHTML = `
+            <div class="preview-layout">
+              <div class="preview-toolbar">
+                <div style="display:flex;align-items:center;gap:7px;min-width:0;flex-wrap:wrap">
+                  <strong>${this.escape(pv.title || 'HTML')}</strong>
+                  <span class="badge success">🔒 Sandbox opaco</span>
+                  <span class="mono hide-md" style="font-size:0.74rem;color:var(--text-muted)">${this.escape(pv.path || '')}</span>
+                </div>
+                <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+                  ${viewportButtons}
+                  ${pv.path ? `<button class="btn sm" data-act="preview-reload" data-id="${previewId}">↻ Recargar</button>` : ''}
+                  ${pv.path ? `<button class="btn sm" data-act="preview-open-in-editor" data-path="${this.escapeAttr(pv.path)}">✎ Ver código</button>` : ''}
+                </div>
+              </div>
+              ${pv.error
+                ? `<div class="card" style="border-color:var(--danger);color:var(--danger)">${this.escape(pv.error)}</div>`
+                : `<div class="preview-frame-shell"><div class="preview-frame-wrap" style="width:${vpWidth}"><iframe class="preview-iframe" id="preview-iframe-${previewId}"${frameSrcAttr} sandbox="allow-scripts allow-forms allow-modals allow-popups" referrerpolicy="no-referrer" title="${this.escapeAttr(pv.title || 'HTML')}"></iframe></div></div>`}
+            </div>
+          `;
+          const frame = document.getElementById(`preview-iframe-${previewId}`);
+          if (frame && !pv.loading && !pv.error && !pv.grant) {
+            frame.srcdoc = pv.html || '';
+          }
+          return;
+        }
+
+        const canBack = pv.historyIdx > 0;
+        const canFwd = pv.historyIdx >= 0 && pv.historyIdx < pv.history.length - 1;
+        vp.innerHTML = `
+          <div class="preview-layout">
+            <div class="preview-toolbar" style="gap:6px">
+              <div style="display:flex;align-items:center;gap:4px">
+                <button class="icon-btn" data-act="preview-url-back" data-id="${previewId}" ${canBack ? '' : 'disabled'} title="Atrás">←</button>
+                <button class="icon-btn" data-act="preview-url-forward" data-id="${previewId}" ${canFwd ? '' : 'disabled'} title="Adelante">→</button>
+                <button class="icon-btn" data-act="preview-url-reload" data-id="${previewId}" title="Recargar URL">↻</button>
+              </div>
+              <input class="input mono" id="preview-url-input-${previewId}" data-input="preview-url-input" data-id="${previewId}" value="${this.escapeAttr(pv.draftUrl || '')}" placeholder="https://example.com o http://127.0.0.1:3000" style="flex:1;min-width:180px" />
+              <div style="display:flex;gap:5px;align-items:center;flex-wrap:wrap">
+                <button class="btn primary sm" data-act="preview-url-go" data-id="${previewId}">Ir</button>
+                ${viewportButtons}
+                <button class="btn sm" data-act="preview-open-external" data-id="${previewId}" title="Abrir en el navegador del sistema">Abrir externo ↗</button>
+              </div>
+            </div>
+            <div class="preview-url-hint">
+              <span>Navegador integrado (<code>http://</code> / <code>https://</code>). Si un sitio bloquea iframes (<code>X-Frame-Options</code>), usa <strong>Abrir externo ↗</strong>.</span>
+              <span class="badge">Referrer: no-referrer</span>
+            </div>
+            ${pv.error
+              ? `<div class="card" style="border-color:var(--warning);color:var(--warning-ink)">${this.escape(pv.error)}</div>`
+              : (pv.url
+                ? `<div class="preview-frame-shell"><div class="preview-frame-wrap" style="width:${vpWidth}"><iframe class="preview-iframe" id="preview-url-frame-${previewId}" src="${this.escapeAttr(pv.url)}" referrerpolicy="no-referrer" sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox" title="Navegador Corvus"></iframe></div></div>`
+                : `<div class="card" style="margin:auto;max-width:480px;text-align:center"><div class="card-title">Abrir dirección URL</div><p style="color:var(--text-secondary);font-size:0.84rem">Introduce cualquier dirección <code>http://</code> o <code>https://</code> arriba (por ejemplo tu servidor local o documentación) y pulsa <strong>Ir</strong>.</p></div>`)}
+          </div>
+        `;
       },
 
       onEditorInput(editorId, textarea) {
@@ -4736,6 +5625,11 @@
         if (dirtyEl) {
           dirtyEl.className = 'badge warning';
           dirtyEl.textContent = 'Modificado ●';
+        }
+        const splitMd = document.getElementById(`ed-split-md-${editorId}`);
+        if (splitMd && ed.splitPreview) {
+          splitMd.innerHTML = this.formatMarkdown(ed.content, ed.path);
+          this.hydrateMarkdownImages(splitMd, ed.path);
         }
         this.updateEditorCursor(textarea, editorId);
         if (!wasDirty) {
@@ -7710,6 +8604,20 @@ Arrastrar tab  Suelta cualquier pestaña en el otro panel para combinar vistas</
         });
         items.push({
           scope: 'sessions',
+          title: '+ Nueva Terminal (bash / PowerShell)',
+          meta: 'Shell interactiva PTY nativa en tu workspace',
+          kbd: 'PTY',
+          run: () => this.newTerminalTab()
+        });
+        items.push({
+          scope: 'sessions',
+          title: '+ Abrir URL en navegador nativo',
+          meta: 'Navegador http/https embebido dentro de Corvus Studio',
+          kbd: 'URL',
+          run: () => this.openUrlPreviewTab('')
+        });
+        items.push({
+          scope: 'sessions',
           title: 'Alternar Chat ↔ Terminal / Sandbox',
           meta: 'Consola bwrap + BYOA manteniendo sesión y diff',
           kbd: 'Ctrl+J',
@@ -7912,6 +8820,30 @@ Arrastrar tab  Suelta cualquier pestaña en el otro panel para combinar vistas</
           case 'open-path': this.openPathModal(d.dir === 'true'); break;
           case 'new-editor': this.newEditorTab(); break;
           case 'new-editor-in': this.newEditorTabIn(Number(d.pane || 0)); break;
+          case 'new-terminal': this.newTerminalTab(); break;
+          case 'new-terminal-in': this.newTerminalTabIn(Number(d.pane || 0)); break;
+          case 'new-url-preview': this.openUrlPreviewTab(''); break;
+          case 'new-url-in': this.openUrlPreviewTabIn(Number(d.pane || 0), ''); break;
+          case 'preview-file': this.openPreviewFileTab(d.path); break;
+          case 'open-editor-preview': this.openEditorPreview(Number(d.id)); break;
+          case 'toggle-editor-split-preview': this.toggleEditorSplitPreview(Number(d.id)); break;
+          case 'term-send-cmd': this.sendTerminalInputBar(Number(d.id)); break;
+          case 'term-ctrl-c': this.sendTerminalRaw(Number(d.id), '\x03'); break;
+          case 'term-clear': this.clearTerminalView(Number(d.id)); break;
+          case 'term-restart': this.restartTerminalTab(Number(d.id)); break;
+          case 'term-copy': this.copyTerminalOutput(Number(d.id)); break;
+          case 'preview-reload': this.reloadPreviewTab(Number(d.id)); break;
+          case 'preview-open-in-editor': if (d.path) this.openFileFromServer(d.path); break;
+          case 'preview-viewport': this.setPreviewViewport(Number(d.id), d.size || 'full'); break;
+          case 'preview-url-go': this.navigatePreviewUrl(Number(d.id)); break;
+          case 'preview-url-back': this.historyPreviewUrl(Number(d.id), -1); break;
+          case 'preview-url-forward': this.historyPreviewUrl(Number(d.id), 1); break;
+          case 'preview-url-reload': this.reloadPreviewTab(Number(d.id)); break;
+          case 'preview-open-external': this.openPreviewUrlExternal(Number(d.id)); break;
+          case 'preview-md-link':
+            ev?.preventDefault?.();
+            if (d.href) this.onPreviewMarkdownLink(d.href);
+            break;
           case 'new-chat': this.newChatTab(); break;
           case 'new-chat-in': this.newChatTabIn(Number(d.pane || 0)); break;
           case 'save-editor': this.saveActiveEditor(); break;
@@ -8325,6 +9257,13 @@ Arrastrar tab  Suelta cualquier pestaña en el otro panel para combinar vistas</
           else if (kind === 'cdp-host') { this.state.designCdpHost = el.value; }
           else if (kind === 'cdp-sel') { this.state.designCdpSelector = el.value; }
           else if (kind === 'cdp-inst') { this.state.designCdpInstruction = el.value; }
+          else if (kind === 'term-cmd') {
+            const term = this.terminals[Number(el.dataset.id)];
+            if (term) term.cmdDraft = el.value;
+          } else if (kind === 'preview-url-input') {
+            const pv = this.previews[Number(el.dataset.id)];
+            if (pv) pv.draftUrl = el.value;
+          }
         });
 
         document.addEventListener('change', (e) => {
@@ -8454,10 +9393,56 @@ Arrastrar tab  Suelta cualquier pestaña en el otro panel para combinar vistas</
             if (e.target.id === 'quick-console-input') {
               e.preventDefault();
               this.sendQuickConsole();
+            } else if (e.target.dataset?.input === 'term-cmd') {
+              e.preventDefault();
+              this.sendTerminalInputBar(Number(e.target.dataset.id));
+            } else if (e.target.dataset?.input === 'preview-url-input') {
+              e.preventDefault();
+              this.navigatePreviewUrl(Number(e.target.dataset.id));
             } else if (e.target.id === 'modal-prompt-val' || e.target.id === 'modal-token-val') {
               e.preventDefault();
               this.closeModal(e.target.value || '');
             }
+          }
+          const termScr = e.target.closest?.('[data-term-screen]');
+          if (termScr) {
+            const termId = Number(termScr.dataset.termScreen);
+            if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') {
+              const sel = window.getSelection()?.toString();
+              if (!sel) {
+                e.preventDefault();
+                this.sendTerminalRaw(termId, '\x03');
+              }
+              return;
+            }
+            let seq = null;
+            if (e.ctrlKey && !e.metaKey && !e.altKey && e.key.length === 1) {
+              const code = e.key.toLowerCase().charCodeAt(0);
+              if (code >= 97 && code <= 122) seq = String.fromCharCode(code - 96);
+            } else if (e.key === 'Enter') seq = '\r';
+            else if (e.key === 'Backspace') seq = '\x7f';
+            else if (e.key === 'Tab') seq = '\t';
+            else if (e.key === 'ArrowUp') seq = '\x1b[A';
+            else if (e.key === 'ArrowDown') seq = '\x1b[B';
+            else if (e.key === 'ArrowRight') seq = '\x1b[C';
+            else if (e.key === 'ArrowLeft') seq = '\x1b[D';
+            else if (e.key === 'Home') seq = '\x1b[H';
+            else if (e.key === 'End') seq = '\x1b[F';
+            else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) seq = e.key;
+            if (seq !== null) {
+              e.preventDefault();
+              this.sendTerminalRaw(termId, seq);
+            }
+          }
+        });
+
+        document.addEventListener('paste', (e) => {
+          const termScr = e.target.closest?.('[data-term-screen]');
+          if (!termScr) return;
+          const text = e.clipboardData?.getData('text');
+          if (text) {
+            e.preventDefault();
+            this.sendTerminalRaw(Number(termScr.dataset.termScreen), text);
           }
         });
       },
@@ -8567,7 +9552,7 @@ Arrastrar tab  Suelta cualquier pestaña en el otro panel para combinar vistas</
         });
       },
 
-      formatMarkdown(text) {
+      formatMarkdown(text, basePath = null) {
         const raw = String(text ?? '');
         const parts = [];
         let lastIndex = 0;
@@ -8575,7 +9560,7 @@ Arrastrar tab  Suelta cualquier pestaña en el otro panel para combinar vistas</
         let match;
         while ((match = fenceRe.exec(raw)) !== null) {
           if (match.index > lastIndex) {
-            parts.push(this.formatProseBlocks(raw.slice(lastIndex, match.index)));
+            parts.push(this.formatProseBlocks(raw.slice(lastIndex, match.index), basePath));
           }
           const lang = match[1] || 'code';
           const code = match[2];
@@ -8596,12 +9581,12 @@ Arrastrar tab  Suelta cualquier pestaña en el otro panel para combinar vistas</
           lastIndex = fenceRe.lastIndex;
         }
         if (lastIndex < raw.length) {
-          parts.push(this.formatProseBlocks(raw.slice(lastIndex)));
+          parts.push(this.formatProseBlocks(raw.slice(lastIndex), basePath));
         }
         return parts.join('');
       },
 
-      formatProseBlocks(text) {
+      formatProseBlocks(text, basePath = null) {
         const lines = String(text || '').split('\n');
         const out = [];
         let i = 0;
@@ -8609,24 +9594,24 @@ Arrastrar tab  Suelta cualquier pestaña en el otro panel para combinar vistas</
           const line = lines[i];
           if (/^\s*$/.test(line)) { i++; continue; }
           if (/^---+$/.test(line.trim())) { out.push('<hr/>'); i++; continue; }
-          const h = line.match(/^(#{1,3})\s+(.+)$/);
+          const h = line.match(/^(#{1,4})\s+(.+)$/);
           if (h) {
             const lvl = h[1].length;
-            out.push(`<h${lvl}>${this.formatInlineMarkdown(h[2])}</h${lvl}>`);
+            out.push(`<h${lvl}>${this.formatInlineMarkdown(h[2], basePath)}</h${lvl}>`);
             i++;
             continue;
           }
           if (line.trim().startsWith('>')) {
             const qLines = [];
             while (i < lines.length && lines[i].trim().startsWith('>')) {
-              qLines.push(this.formatInlineMarkdown(lines[i].replace(/^\s*>\s?/, '')));
+              qLines.push(this.formatInlineMarkdown(lines[i].replace(/^\s*>\s?/, ''), basePath));
               i++;
             }
             out.push(`<blockquote>${qLines.join('<br/>')}</blockquote>`);
             continue;
           }
           if (line.trim().startsWith('|') && i + 1 < lines.length && /^\s*\|?[\s:-]+\|/.test(lines[i + 1])) {
-            const splitRow = (r) => r.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(c => this.formatInlineMarkdown(c.trim()));
+            const splitRow = (r) => r.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(c => this.formatInlineMarkdown(c.trim(), basePath));
             const headers = splitRow(line);
             i += 2;
             const rows = [];
@@ -8640,7 +9625,14 @@ Arrastrar tab  Suelta cualquier pestaña en el otro panel para combinar vistas</
           if (/^\s*[-*]\s+/.test(line)) {
             const items = [];
             while (i < lines.length && /^\s*[-*]\s+/.test(lines[i])) {
-              items.push(`<li>${this.formatInlineMarkdown(lines[i].replace(/^\s*[-*]\s+/, ''))}</li>`);
+              let body = lines[i].replace(/^\s*[-*]\s+/, '');
+              let taskPrefix = '';
+              const task = body.match(/^\[( |x|X)\]\s+(.*)$/);
+              if (task) {
+                taskPrefix = `<span class="md-task-box">${task[1] === ' ' ? '☐' : '☑'}</span>`;
+                body = task[2];
+              }
+              items.push(`<li>${taskPrefix}${this.formatInlineMarkdown(body, basePath)}</li>`);
               i++;
             }
             out.push(`<ul>${items.join('')}</ul>`);
@@ -8649,7 +9641,7 @@ Arrastrar tab  Suelta cualquier pestaña en el otro panel para combinar vistas</
           if (/^\s*\d+\.\s+/.test(line)) {
             const items = [];
             while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
-              items.push(`<li>${this.formatInlineMarkdown(lines[i].replace(/^\s*\d+\.\s+/, ''))}</li>`);
+              items.push(`<li>${this.formatInlineMarkdown(lines[i].replace(/^\s*\d+\.\s+/, ''), basePath)}</li>`);
               i++;
             }
             out.push(`<ol>${items.join('')}</ol>`);
@@ -8659,12 +9651,12 @@ Arrastrar tab  Suelta cualquier pestaña en el otro panel para combinar vistas</
           while (
             i < lines.length
             && !/^\s*$/.test(lines[i])
-            && !/^#{1,3}\s+/.test(lines[i])
+            && !/^#{1,4}\s+/.test(lines[i])
             && !lines[i].trim().startsWith('>')
             && !/^\s*[-*]\s+/.test(lines[i])
             && !/^\s*\d+\.\s+/.test(lines[i])
           ) {
-            pLines.push(this.formatInlineMarkdown(lines[i]));
+            pLines.push(this.formatInlineMarkdown(lines[i], basePath));
             i++;
           }
           out.push(`<p>${pLines.join('\n')}</p>`);
@@ -8672,11 +9664,38 @@ Arrastrar tab  Suelta cualquier pestaña en el otro panel para combinar vistas</
         return out.join('');
       },
 
-      formatInlineMarkdown(text) {
-        return this.escape(text)
+      formatInlineMarkdown(text, basePath = null) {
+        const imgs = [];
+        const links = [];
+        let s = this.escape(text)
+          .replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (_, alt, rawSrc) => {
+            const idx = imgs.length;
+            const decodedSrc = rawSrc.replace(/&amp;/g, '&');
+            const isRemote = /^https?:\/\//i.test(decodedSrc);
+            imgs.push(
+              isRemote
+                ? `<img alt="${alt}" src="${this.escapeAttr(decodedSrc)}" referrerpolicy="no-referrer" />`
+                : `<img alt="${alt}" data-asset-src="${this.escapeAttr(decodedSrc)}" />`
+            );
+            return `\u0000IMG${idx}\u0000`;
+          })
+          .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, label, rawHref) => {
+            const idx = links.length;
+            const decodedHref = rawHref.replace(/&amp;/g, '&');
+            if (/^https?:\/\//i.test(decodedHref)) {
+              links.push(`<a href="${this.escapeAttr(decodedHref)}" data-act="preview-md-link" data-href="${this.escapeAttr(decodedHref)}" rel="noopener noreferrer" style="color:var(--accent)">${label}</a>`);
+            } else {
+              links.push(`<span>${label}</span>`);
+            }
+            return `\u0000LNK${idx}\u0000`;
+          })
           .replace(/`([^`\n]+)`/g, (_, c) => `<code class="inline-code mono">${c}</code>`)
+          .replace(/~~([^~]+)~~/g, '<del>$1</del>')
           .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
           .replace(/(?<!\*)\*(\S[^*\n]*?\S|\S)\*(?!\*)/g, '<em>$1</em>');
+        s = s.replace(/\u0000IMG(\d+)\u0000/g, (_, i) => imgs[Number(i)] || '');
+        s = s.replace(/\u0000LNK(\d+)\u0000/g, (_, i) => links[Number(i)] || '');
+        return s;
       },
 
       escape(s) {

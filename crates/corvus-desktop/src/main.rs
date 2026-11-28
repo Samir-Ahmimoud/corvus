@@ -3,6 +3,7 @@
 mod daemon;
 mod ipc;
 mod state;
+mod terminal;
 mod theme;
 mod views;
 mod voice;
@@ -259,10 +260,15 @@ fn main() -> Result<()> {
         });
     }
 
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_inner_size([1440.0, 900.0])
+        .with_min_inner_size([960.0, 620.0]);
+    if let Ok(icon) = eframe::icon_data::from_png_bytes(web::STUDIO_ICON_PNG_128) {
+        viewport = viewport.with_icon(icon);
+    }
+
     let native_options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1440.0, 900.0])
-            .with_min_inner_size([960.0, 620.0]),
+        viewport,
         ..Default::default()
     };
     eframe::run_native(
@@ -632,6 +638,10 @@ mod tests {
             DEFAULT_DESKTOP_MODEL,
         );
         let editor_id = app.state.new_editor_tab();
+        let term_id = app.state.new_terminal_tab();
+        let preview_id = app
+            .state
+            .open_url_preview_tab("https://example.com".to_string());
         let chat_id = app.state.active_chat_id().unwrap_or(1);
 
         assert_eq!(ThemePreset::ALL.len(), 6);
@@ -640,6 +650,8 @@ mod tests {
         let all_kinds = [
             (TabKind::Chat(chat_id), "Chat 1"),
             (TabKind::Editor(editor_id), "Editor"),
+            (TabKind::Terminal(term_id), "Terminal"),
+            (TabKind::Preview(preview_id), "Preview"),
             (TabKind::Diff, "Diff"),
             (TabKind::Inbox, "Inbox"),
             (TabKind::Skills, "Skills"),
@@ -655,7 +667,10 @@ mod tests {
             theme::apply_theme_to_ctx(&ctx, &app.state.settings.appearance);
             for (kind, title) in all_kinds {
                 match kind {
-                    TabKind::Chat(_) | TabKind::Editor(_) => {
+                    TabKind::Chat(_)
+                    | TabKind::Editor(_)
+                    | TabKind::Terminal(_)
+                    | TabKind::Preview(_) => {
                         if let Some(tab) = app.state.tabs.iter().find(|t| t.kind == kind) {
                             app.state.select_tab(tab.id);
                         }

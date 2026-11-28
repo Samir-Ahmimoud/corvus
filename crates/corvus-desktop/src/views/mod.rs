@@ -7,6 +7,7 @@ pub mod editor;
 pub mod help;
 pub mod panels;
 pub mod settings;
+pub mod terminal;
 
 use std::path::PathBuf;
 
@@ -243,6 +244,14 @@ fn render_menu_bar(
             }
             if ui.button("+ Nuevo Editor (Ctrl+N)").clicked() {
                 let _ = state.new_editor_tab();
+                ui.close();
+            }
+            if ui.button("+ Nueva Terminal (bash / PowerShell)").clicked() {
+                let _ = state.new_terminal_tab();
+                ui.close();
+            }
+            if ui.button("+ Abrir URL en Vista previa").clicked() {
+                let _ = state.open_url_preview_tab("https://example.com".to_string());
                 ui.close();
             }
             ui.separator();
@@ -1071,6 +1080,14 @@ fn render_tab_strip(ui: &mut egui::Ui, state: &mut DesktopState) {
                 let _ = state.new_editor_tab();
                 ui.close();
             }
+            if ui.button("⌨ Nueva Terminal").clicked() {
+                let _ = state.new_terminal_tab();
+                ui.close();
+            }
+            if ui.button("🌐 Abrir URL").clicked() {
+                let _ = state.open_url_preview_tab("https://example.com".to_string());
+                ui.close();
+            }
             ui.separator();
             for (kind, title) in [
                 (TabKind::Diff, "Diff & Revisión"),
@@ -1107,6 +1124,12 @@ fn render_active_tab_body(
         Some(TabKind::Chat(chat_id)) => chat::render_chat_tab(ui, state, chat_id, commands),
         Some(TabKind::Editor(editor_id)) => {
             editor::render_editor_tab(ui, state, editor_id, commands);
+        }
+        Some(TabKind::Terminal(term_id)) => {
+            terminal::render_terminal_tab(ui, state, term_id, commands);
+        }
+        Some(TabKind::Preview(preview_id)) => {
+            terminal::render_preview_tab(ui, state, preview_id, commands);
         }
         Some(TabKind::Diff) => panels::render_diff_tab(ui, state, commands),
         Some(TabKind::Inbox) => panels::render_inbox_tab(ui, state, commands),
