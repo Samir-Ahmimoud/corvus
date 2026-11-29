@@ -27,6 +27,7 @@ use crate::workspace::{
 pub const DEFAULT_DESKTOP_MODEL: &str = "gemma4:e4b-it-qat";
 
 const MAX_EDITOR_FILE_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_PREVIEW_FILE_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_FILE_TREE_ENTRIES: usize = 500;
 
 const DEFAULT_DAG_TOML: &str = r#"name = "verify-flow"
@@ -562,6 +563,15 @@ impl DesktopState {
 
     /// Abre un archivo Markdown o HTML en una pestaña de vista previa nativa (`--native`).
     pub fn open_preview_file(&mut self, path: PathBuf, mode: PreviewMode) -> Result<u64> {
+        let metadata = std::fs::metadata(&path)
+            .with_context(|| format!("No se pudo leer '{}' para vista previa", path.display()))?;
+        if metadata.len() > MAX_PREVIEW_FILE_BYTES {
+            bail!(
+                "El archivo '{}' supera el límite de {} bytes para vista previa",
+                path.display(),
+                MAX_PREVIEW_FILE_BYTES
+            );
+        }
         let content = std::fs::read_to_string(&path)
             .with_context(|| format!("No se pudo leer '{}' para vista previa", path.display()))?;
         let doc_id = self.next_doc_id;
@@ -774,8 +784,13 @@ impl DesktopState {
             TabKind::Terminal(term_id) => {
                 if let Some(pos) = self.terminal_tabs.iter().position(|t| t.id == term_id) {
                     let removed_term = self.terminal_tabs.remove(pos);
-                    if let Some(pty_id) = removed_term.pty_id {
-                        let _ = self.terminal_manager.close(pty_id);
+                    if let Some(pty_id) = removed_term.pty_id
+                        && let Err(err) = self.terminal_manager.close(pty_id)
+                    {
+                        tracing::warn!(
+                            pty_id,
+                            "No se pudo cerrar el PTY al cerrar la pestaña: {err:#}"
+                        );
                     }
                 }
             }

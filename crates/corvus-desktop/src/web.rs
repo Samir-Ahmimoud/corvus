@@ -236,6 +236,7 @@ struct StudioGraphView {
 #[derive(Debug, Serialize)]
 struct StudioStateSnapshot {
     boot_message: Option<String>,
+    daemon_error: Option<String>,
     health: Option<corvus_core::HealthStatus>,
     sessions: Vec<corvus_core::SessionSummary>,
     chat_history: Vec<ChatHistorySummary>,
@@ -1054,7 +1055,7 @@ async fn write_http_response_with_nonce(
         None => "'none'".to_string(),
     };
     let csp = format!(
-        "default-src 'self'; script-src {script_src}; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; frame-src 'self' http: https: blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+        "default-src 'self'; script-src {script_src}; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' blob:; connect-src 'self'; frame-src 'self' http: https: blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
     );
     write_http_response_with_csp(stream, status, content_type, body, &csp, "DENY").await
 }
@@ -1343,9 +1344,14 @@ async fn handle_connection(mut stream: TcpStream, ctx: Arc<StudioContext>) -> Re
     match result {
         Ok((status, ctype, body)) => write_http_response(&mut stream, status, ctype, &body).await,
         Err(err) => {
-            tracing::warn!("Studio 500: {err:#}");
-            let (status, ctype, body) = json_error_bytes(500, "Error interno del servidor");
-            write_http_response(&mut stream, status, ctype, &body).await
+            if let Some(client) = err.downcast_ref::<ClientError>() {
+                let (status, ctype, body) = json_error_bytes(client.status, &client.message);
+                write_http_response(&mut stream, status, ctype, &body).await
+            } else {
+                tracing::warn!("Studio 500: {err:#}");
+                let (status, ctype, body) = json_error_bytes(500, "Error interno del servidor");
+                write_http_response(&mut stream, status, ctype, &body).await
+            }
         }
     }
 }
@@ -1365,9 +1371,13 @@ async fn handle_api_state(
     }
 
     let socket = &ctx.socket_path;
-    let health = match send_ipc_request(socket, &IpcRequest::Health).await {
-        Ok(IpcPayload::Health(h)) => Some(h),
-        _ => None,
+    let (health, daemon_error) = match send_ipc_request(socket, &IpcRequest::Health).await {
+        Ok(IpcPayload::Health(h)) => (Some(h), None),
+        Ok(other) => (
+            None,
+            Some(format!("Respuesta inesperada de corvusd en Health: {other:?}")),
+        ),
+        Err(err) => (None, Some(format!("{err:#}"))),
     };
 
     let sessions = match send_ipc_request(socket, &IpcRequest::ListSessions).await {
@@ -1384,7 +1394,7 @@ async fn handle_api_state(
     let workspace_root = ctx
         .workspace_root
         .lock()
-        .expect("lock workspace_root")
+        .unwrap_or_else(|e| e.into_inner())
         .clone();
     let repo_for_graph = sessions
         .iter()
@@ -1522,14 +1532,15 @@ async fn handle_api_state(
     let initial_file = ctx
         .initial_file
         .lock()
-        .expect("lock initial_file")
-        .take()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
         .map(|p| p.display().to_string());
-    let settings = ctx.settings.lock().expect("lock settings").clone();
+    let settings = ctx.settings.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let voice_diag = probe_voice_environment(&settings.voice);
 
     let snapshot = StudioStateSnapshot {
         boot_message,
+        daemon_error,
         health,
         sessions,
         chat_history,
@@ -1718,7 +1729,7 @@ fn handle_api_chat_prompt(
     let default_repo = ctx
         .workspace_root
         .lock()
-        .expect("lock workspace_root")
+        .unwrap_or_else(|e| e.into_inner())
         .clone();
     let canon_root = std::fs::canonicalize(&default_repo).unwrap_or_else(|_| default_repo.clone());
     let repo_path = if let Some(raw_repo) = parsed.repo_path {
@@ -1765,7 +1776,7 @@ fn handle_api_chat_prompt(
     let default_model = ctx
         .settings
         .lock()
-        .expect("lock settings")
+        .unwrap_or_else(|e| e.into_inner())
         .default_model
         .clone();
     let requested_model = parsed
@@ -1777,7 +1788,7 @@ fn handle_api_chat_prompt(
     let now_utc = chrono::Utc::now();
 
     {
-        let mut jobs = ctx.jobs.lock().expect("lock jobs");
+        let mut jobs = ctx.jobs.lock().unwrap_or_else(|e| e.into_inner());
         if jobs.len() > 64 {
             let done_ids: Vec<String> = jobs
                 .iter()
@@ -1829,7 +1840,7 @@ fn handle_api_chat_prompt(
         )
         .await;
 
-        let mut jobs = ctx.jobs.lock().expect("lock jobs");
+        let mut jobs = ctx.jobs.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(job) = jobs.get_mut(&job_id_bg) {
             job.elapsed_ms =
                 u64::try_from(job.started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -1868,21 +1879,21 @@ struct PromptJobOutcome {
 }
 
 fn set_job_phase(ctx: &StudioContext, job_id: &str, phase: impl Into<String>) {
-    let mut jobs = ctx.jobs.lock().expect("lock jobs");
+    let mut jobs = ctx.jobs.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(job) = jobs.get_mut(job_id) {
         job.active_phase = Some(phase.into());
     }
 }
 
 fn push_job_step(ctx: &StudioContext, job_id: &str, step: JobTraceStep) {
-    let mut jobs = ctx.jobs.lock().expect("lock jobs");
+    let mut jobs = ctx.jobs.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(job) = jobs.get_mut(job_id) {
         job.steps.push(step);
     }
 }
 
 fn complete_job_step(ctx: &StudioContext, job_id: &str, title: &str, status: &str) {
-    let mut jobs = ctx.jobs.lock().expect("lock jobs");
+    let mut jobs = ctx.jobs.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(job) = jobs.get_mut(job_id)
         && let Some(step) = job
             .steps
@@ -1898,7 +1909,7 @@ fn push_job_thinking(ctx: &StudioContext, job_id: &str, text: String) {
     if text.trim().is_empty() {
         return;
     }
-    let mut jobs = ctx.jobs.lock().expect("lock jobs");
+    let mut jobs = ctx.jobs.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(job) = jobs.get_mut(job_id) {
         job.thinking.push(text);
     }
@@ -1929,7 +1940,7 @@ async fn ensure_session_for_job(
     .await?;
     match payload {
         IpcPayload::SessionCreated(summary) => {
-            let mut jobs = ctx.jobs.lock().expect("lock jobs");
+            let mut jobs = ctx.jobs.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(job) = jobs.get_mut(job_id) {
                 job.session_id = Some(summary.session_id);
             }
@@ -2450,10 +2461,10 @@ async fn handle_api_job_status(
     let job_id = req
         .query
         .get("id")
-        .ok_or_else(|| anyhow!("Parámetro 'id' requerido"))?;
+        .ok_or_else(|| client_error(400, "Parámetro 'id' requerido"))?;
 
     let mut job_snapshot = {
-        let mut jobs = ctx.jobs.lock().expect("lock jobs");
+        let mut jobs = ctx.jobs.lock().unwrap_or_else(|e| e.into_inner());
         let Some(job) = jobs.get_mut(job_id) else {
             return Ok((
                 404,
@@ -2531,8 +2542,8 @@ async fn handle_api_ipc(
     if ctx.auto_start_daemon {
         let _ = ensure_corvusd_running(&ctx.socket_path).await;
     }
-    let parsed: IpcBridgeRequest =
-        serde_json::from_slice(&req.body).context("JSON IPC inválido")?;
+    let parsed: IpcBridgeRequest = serde_json::from_slice(&req.body)
+        .map_err(|err| client_error(400, format!("JSON IPC inválido: {err}")))?;
     if !ctx.is_loopback && !is_ipc_allowed_remote(&parsed.payload) {
         return Ok(json_error_bytes(
             403,
@@ -2548,6 +2559,9 @@ async fn handle_api_ipc(
 }
 
 async fn handle_api_daemon_ensure(ctx: &StudioContext) -> Result<(u16, &'static str, Vec<u8>)> {
+    if let Err(resp) = require_loopback(ctx) {
+        return Ok(resp);
+    }
     let status = ensure_corvusd_running(&ctx.socket_path).await?;
     let msg = match status {
         DaemonBootStatus::AlreadyRunning => "corvusd ya estaba activo",
@@ -2561,6 +2575,9 @@ async fn handle_api_daemon_ensure(ctx: &StudioContext) -> Result<(u16, &'static 
 }
 
 async fn handle_api_daemon_stop(ctx: &StudioContext) -> Result<(u16, &'static str, Vec<u8>)> {
+    if let Err(resp) = require_loopback(ctx) {
+        return Ok(resp);
+    }
     stop_corvusd(&ctx.socket_path).await?;
     Ok((
         200,
@@ -2609,7 +2626,7 @@ async fn handle_api_dialog_open(
     let initial_dir = ctx
         .workspace_root
         .lock()
-        .expect("lock workspace_root")
+        .unwrap_or_else(|e| e.into_inner())
         .clone();
     let is_folder = parsed.kind == "folder";
 
@@ -2626,20 +2643,20 @@ async fn handle_api_dialog_open(
         if is_folder && chosen.is_dir() {
             let canon = std::fs::canonicalize(chosen).unwrap_or_else(|_| chosen.clone());
             if is_allowed_workspace_dir(&canon) {
-                *ctx.workspace_root.lock().expect("lock ws") = canon;
+                *ctx.workspace_root.lock().unwrap_or_else(|e| e.into_inner()) = canon;
             }
         } else if !is_folder
             && chosen.is_file()
             && let Some(parent) = chosen.parent().filter(|p| p.is_dir())
         {
-            let ws_root = ctx.workspace_root.lock().expect("lock ws").clone();
+            let ws_root = ctx.workspace_root.lock().unwrap_or_else(|e| e.into_inner()).clone();
             let canon_chosen = std::fs::canonicalize(chosen).unwrap_or_else(|_| chosen.clone());
             let canon_ws = std::fs::canonicalize(&ws_root).unwrap_or(ws_root);
             if !canon_chosen.starts_with(&canon_ws) {
                 let canon_parent =
                     std::fs::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf());
                 if is_allowed_workspace_dir(&canon_parent) {
-                    *ctx.workspace_root.lock().expect("lock ws") = canon_parent;
+                    *ctx.workspace_root.lock().unwrap_or_else(|e| e.into_inner()) = canon_parent;
                 }
             }
         }
@@ -2658,10 +2675,11 @@ fn handle_api_save_settings(
     ctx: &StudioContext,
     req: &ParsedHttpRequest,
 ) -> Result<(u16, &'static str, Vec<u8>)> {
-    let mut updated: DesktopSettings = serde_json::from_slice(&req.body)?;
+    let mut updated: DesktopSettings = serde_json::from_slice(&req.body)
+        .map_err(|err| client_error(400, format!("Ajustes inválidos: {err}")))?;
     if !ctx.is_loopback {
         // SEC-05: Un cliente remoto no puede sobreescribir binarios ni comandos ejecutables del host Linux.
-        let current = ctx.settings.lock().expect("lock settings").clone();
+        let current = ctx.settings.lock().unwrap_or_else(|e| e.into_inner()).clone();
         updated.auto_start_daemon = current.auto_start_daemon;
         updated.appearance.custom_ui_font_path = current.appearance.custom_ui_font_path;
         updated.appearance.custom_mono_font_path = current.appearance.custom_mono_font_path;
@@ -2683,7 +2701,7 @@ fn handle_api_save_settings(
         }
     }
     save_settings_to(&ctx.config_path, &updated)?;
-    *ctx.settings.lock().expect("lock settings") = updated;
+    *ctx.settings.lock().unwrap_or_else(|e| e.into_inner()) = updated;
     Ok((
         200,
         "application/json; charset=utf-8",
@@ -2861,7 +2879,7 @@ fn handle_api_fs_tree(
     ctx: &StudioContext,
     req: &ParsedHttpRequest,
 ) -> Result<(u16, &'static str, Vec<u8>)> {
-    let ws_root = ctx.workspace_root.lock().expect("lock ws").clone();
+    let ws_root = ctx.workspace_root.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let canon_root = std::fs::canonicalize(&ws_root).unwrap_or(ws_root);
     let target_dir = match req.query.get("path").map(String::as_str).map(str::trim) {
         Some(raw) if !raw.is_empty() => {
@@ -2896,7 +2914,7 @@ fn handle_api_fs_children(
     ctx: &StudioContext,
     req: &ParsedHttpRequest,
 ) -> Result<(u16, &'static str, Vec<u8>)> {
-    let ws_root = ctx.workspace_root.lock().expect("lock ws").clone();
+    let ws_root = ctx.workspace_root.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let canon_root = std::fs::canonicalize(&ws_root).unwrap_or(ws_root);
     let raw = req
         .query
@@ -2950,7 +2968,7 @@ fn handle_api_workspace_open(
     if !is_allowed_workspace_dir(&canon) {
         bail!("Directorio restringido por política de seguridad");
     }
-    *ctx.workspace_root.lock().expect("lock ws") = canon.clone();
+    *ctx.workspace_root.lock().unwrap_or_else(|e| e.into_inner()) = canon.clone();
     let tree = list_direct_children(&canon, 240)?;
     let workspace_is_git = is_inside_git_repo(&canon);
     let (git_branch, git_remote_slug) = inspect_git_branch_and_remote(&canon);
@@ -2981,7 +2999,7 @@ fn handle_api_workspace_init_git(ctx: &StudioContext) -> Result<(u16, &'static s
             "Inicializar Git en el workspace solo está permitido en sesiones locales",
         ));
     }
-    let ws_root = ctx.workspace_root.lock().expect("lock ws").clone();
+    let ws_root = ctx.workspace_root.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let canon = std::fs::canonicalize(&ws_root)
         .with_context(|| format!("El workspace '{}' no existe", ws_root.display()))?;
     if !canon.is_dir() || !is_allowed_workspace_dir(&canon) {
@@ -3062,10 +3080,13 @@ async fn handle_api_git_commit(
         serde_json::from_slice(&req.body).context("Petición /api/git/commit inválida")?;
     let message = parsed.message.trim();
     if message.is_empty() {
-        bail!("El mensaje de commit no puede estar vacío");
+        return Err(client_error(400, "El mensaje de commit no puede estar vacío"));
     }
     if message.len() > 4096 {
-        bail!("El mensaje de commit supera el límite de 4096 caracteres");
+        return Err(client_error(
+            400,
+            "El mensaje de commit supera el límite de 4096 caracteres",
+        ));
     }
 
     let target_dir = if let Some(sid) = parsed.session_id {
@@ -3086,7 +3107,7 @@ async fn handle_api_git_commit(
                 "Commits directos fuera de una sesión requieren acceso local",
             ));
         }
-        ctx.workspace_root.lock().expect("lock ws").clone()
+        ctx.workspace_root.lock().unwrap_or_else(|e| e.into_inner()).clone()
     };
 
     if !target_dir.is_dir() || !is_inside_git_repo(&target_dir) {
@@ -3136,8 +3157,8 @@ fn handle_api_fs_read(
     let raw_path = req
         .query
         .get("path")
-        .ok_or_else(|| anyhow!("Parámetro 'path' requerido"))?;
-    let ws_root = ctx.workspace_root.lock().expect("lock ws").clone();
+        .ok_or_else(|| client_error(400, "Parámetro 'path' requerido"))?;
+    let ws_root = ctx.workspace_root.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let path = resolve_safe_workspace_path(&ws_root, raw_path, true)?;
     let meta = std::fs::metadata(&path)?;
     if !meta.is_file() {
@@ -3181,7 +3202,7 @@ fn handle_api_fs_write(
             MAX_WEB_FILE_BYTES
         );
     }
-    let ws_root = ctx.workspace_root.lock().expect("lock ws").clone();
+    let ws_root = ctx.workspace_root.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let path = resolve_safe_workspace_path(&ws_root, &payload.path, false)?;
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
@@ -3252,12 +3273,12 @@ async fn handle_api_workspace_create(
         write_policy: parsed.write_policy,
     })?;
     let canon_ws = std::fs::canonicalize(&ws_path).unwrap_or(ws_path);
-    *ctx.workspace_root.lock().expect("lock ws") = canon_ws.clone();
+    *ctx.workspace_root.lock().unwrap_or_else(|e| e.into_inner()) = canon_ws.clone();
 
     let model = ctx
         .settings
         .lock()
-        .expect("lock settings")
+        .unwrap_or_else(|e| e.into_inner())
         .default_model
         .clone();
     let _ = send_ipc_request(
@@ -3283,7 +3304,7 @@ async fn handle_api_workspace_create(
 }
 
 fn handle_api_voice_probe(ctx: &StudioContext) -> Result<(u16, &'static str, Vec<u8>)> {
-    let voice: VoiceSettings = ctx.settings.lock().expect("lock settings").voice.clone();
+    let voice: VoiceSettings = ctx.settings.lock().unwrap_or_else(|e| e.into_inner()).voice.clone();
     let diag = probe_voice_environment(&voice);
     Ok((
         200,
@@ -3293,8 +3314,8 @@ fn handle_api_voice_probe(ctx: &StudioContext) -> Result<(u16, &'static str, Vec
 }
 
 fn handle_api_voice_record_start(ctx: &StudioContext) -> Result<(u16, &'static str, Vec<u8>)> {
-    let voice = ctx.settings.lock().expect("lock settings").voice.clone();
-    let mut guard = ctx.active_recording.lock().expect("lock rec");
+    let voice = ctx.settings.lock().unwrap_or_else(|e| e.into_inner()).voice.clone();
+    let mut guard = ctx.active_recording.lock().unwrap_or_else(|e| e.into_inner());
     if guard.is_none() {
         let wav_path = next_web_temp_wav("corvus-studio-rec");
         *guard = Some(ActiveRecording::start_recording(&voice, wav_path)?);
@@ -3310,10 +3331,10 @@ async fn handle_api_voice_record_stop(ctx: &StudioContext) -> Result<(u16, &'sta
     let rec = ctx
         .active_recording
         .lock()
-        .expect("lock rec")
+        .unwrap_or_else(|e| e.into_inner())
         .take()
         .ok_or_else(|| anyhow!("No había grabación activa en el servidor"))?;
-    let voice = ctx.settings.lock().expect("lock settings").voice.clone();
+    let voice = ctx.settings.lock().unwrap_or_else(|e| e.into_inner()).voice.clone();
     let text = tokio::task::spawn_blocking(move || -> Result<String> {
         let wav_path = rec.stop()?;
         let out = transcribe_wav(&wav_path, &voice);
@@ -3336,7 +3357,7 @@ async fn handle_api_voice_stt(
     if req.body.is_empty() {
         return Err(anyhow!("Audio WAV vacío"));
     }
-    let voice = ctx.settings.lock().expect("lock settings").voice.clone();
+    let voice = ctx.settings.lock().unwrap_or_else(|e| e.into_inner()).voice.clone();
     let wav_bytes = req.body.clone();
     let text = tokio::task::spawn_blocking(move || -> Result<String> {
         let tmp_wav = next_web_temp_wav("corvus-remote-stt");
@@ -3363,7 +3384,7 @@ async fn handle_api_voice_tts(
     req: &ParsedHttpRequest,
 ) -> Result<(u16, &'static str, Vec<u8>)> {
     let parsed: TtsRequest = serde_json::from_slice(&req.body)?;
-    let voice = ctx.settings.lock().expect("lock settings").voice.clone();
+    let voice = ctx.settings.lock().unwrap_or_else(|e| e.into_inner()).voice.clone();
     let wav_bytes = tokio::task::spawn_blocking(move || -> Result<Vec<u8>> {
         let wav_path = next_web_temp_wav("corvus-studio-tts");
         let _guard = TempFileGuard(wav_path.clone());
@@ -3459,7 +3480,7 @@ fn handle_api_terminal_spawn(
         }
     };
 
-    let ws_root = ctx.workspace_root.lock().expect("lock ws").clone();
+    let ws_root = ctx.workspace_root.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let cwd = if let Some(raw_cwd) = parsed
         .cwd
         .as_deref()
@@ -3581,7 +3602,7 @@ fn handle_api_preview_html(
     let Some(raw_path) = req.query.get("path").map(String::as_str) else {
         return Ok(json_error_bytes(400, "Parámetro 'path' requerido"));
     };
-    let ws_root = ctx.workspace_root.lock().expect("lock ws").clone();
+    let ws_root = ctx.workspace_root.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let path = match resolve_safe_workspace_path(&ws_root, raw_path, true) {
         Ok(p) => p,
         Err(err) => return Ok(json_error_bytes(403, &err.to_string())),
@@ -3617,7 +3638,7 @@ fn handle_api_preview_html(
         .to_string();
     let grant = generate_ephemeral_token();
     {
-        let mut docs = ctx.preview_docs.lock().expect("lock preview_docs");
+        let mut docs = ctx.preview_docs.lock().unwrap_or_else(|e| e.into_inner());
         if docs.len() >= 16 {
             docs.pop_front();
         }
@@ -3637,7 +3658,7 @@ async fn handle_public_preview_doc(
     grant: &str,
 ) -> Result<()> {
     let html_opt = {
-        let docs = ctx.preview_docs.lock().expect("lock preview_docs");
+        let docs = ctx.preview_docs.lock().unwrap_or_else(|e| e.into_inner());
         docs.iter()
             .rfind(|(g, _)| constant_time_eq(g.as_bytes(), grant.as_bytes()))
             .map(|(_, body)| body.clone())
@@ -3667,7 +3688,7 @@ async fn handle_api_preview_asset(
     ctx: &StudioContext,
     req: &ParsedHttpRequest,
 ) -> Result<()> {
-    let ws_root = ctx.workspace_root.lock().expect("lock ws").clone();
+    let ws_root = ctx.workspace_root.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let target_raw = if let Some(path) = req.query.get("path").filter(|s| !s.trim().is_empty()) {
         path.clone()
     } else if let (Some(base), Some(asset)) = (req.query.get("base"), req.query.get("asset")) {
@@ -3797,6 +3818,28 @@ fn json_error_bytes(status: u16, message: &str) -> (u16, &'static str, Vec<u8>) 
     let body = serde_json::to_vec(&serde_json::json!({ "error": message }))
         .unwrap_or_else(|_| br#"{"error":"Error interno"}"#.to_vec());
     (status, "application/json; charset=utf-8", body)
+}
+
+/// Error atribuible a la petición del cliente (400/403/404), no al servidor.
+#[derive(Debug)]
+struct ClientError {
+    status: u16,
+    message: String,
+}
+
+impl std::fmt::Display for ClientError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for ClientError {}
+
+fn client_error(status: u16, message: impl Into<String>) -> anyhow::Error {
+    anyhow::Error::new(ClientError {
+        status,
+        message: message.into(),
+    })
 }
 
 fn base64url_encode(bytes: &[u8]) -> String {
@@ -3950,7 +3993,7 @@ async fn handle_oauth_callback(
         .map(str::trim)
         .unwrap_or("");
     let flow = {
-        let mut map = ctx.oauth_states.lock().expect("lock oauth_states");
+        let mut map = ctx.oauth_states.lock().unwrap_or_else(|e| e.into_inner());
         map.retain(|_, v| v.created_at.elapsed().as_secs() <= 600);
         map.remove(state)
     };
@@ -4299,7 +4342,7 @@ fn handle_api_accounts_oauth_start(
     let redirect_uri = format!("http://127.0.0.1:{}/oauth/callback", ctx.bound_port);
 
     {
-        let mut map = ctx.oauth_states.lock().expect("lock oauth_states");
+        let mut map = ctx.oauth_states.lock().unwrap_or_else(|e| e.into_inner());
         map.retain(|_, v| v.created_at.elapsed().as_secs() <= 600);
         map.insert(
             state.clone(),
@@ -4656,7 +4699,8 @@ async fn handle_api_checkpoints_create(
     ctx: &StudioContext,
     req: &ParsedHttpRequest,
 ) -> Result<(u16, &'static str, Vec<u8>)> {
-    let parsed: CheckpointCreateRequest = serde_json::from_slice(&req.body)?;
+    let parsed: CheckpointCreateRequest = serde_json::from_slice(&req.body)
+        .map_err(|err| client_error(400, format!("Checkpoint inválido: {err}")))?;
     match send_ipc_request(
         &ctx.socket_path,
         &IpcRequest::CreateCheckpoint {
@@ -4675,7 +4719,8 @@ async fn handle_api_checkpoints_rollback(
     ctx: &StudioContext,
     req: &ParsedHttpRequest,
 ) -> Result<(u16, &'static str, Vec<u8>)> {
-    let parsed: CheckpointRollbackRequest = serde_json::from_slice(&req.body)?;
+    let parsed: CheckpointRollbackRequest = serde_json::from_slice(&req.body)
+        .map_err(|err| client_error(400, format!("Rollback inválido: {err}")))?;
     match send_ipc_request(
         &ctx.socket_path,
         &IpcRequest::Rollback {
@@ -4819,12 +4864,15 @@ mod tests {
         assert!(state_resp.contains("\"pid\":9001"));
         assert!(state_resp.contains("entry.rs"));
 
+        // GET /api/state es idempotente: el archivo inicial sigue disponible para otra
+        // pestaña o un refresco, y la UI lo abre una sola vez por ruta.
         let second_state_resp = http_raw_call(
             addr,
             "GET /api/state HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Corvus-Token: secret-win-token\r\nConnection: close\r\n\r\n",
         )
         .await;
-        assert!(second_state_resp.contains("\"initial_file\":null"));
+        assert!(second_state_resp.contains("entry.rs"));
+        assert!(!second_state_resp.contains("\"initial_file\":null"));
 
         // 4. POST /api/fs/write & GET /api/fs/read on server filesystem
         let target_file = tmp.path().join("remote_from_windows.rs");
@@ -5009,6 +5057,67 @@ mod tests {
         })
         .await;
         assert!(res.is_err());
+    }
+
+    #[tokio::test]
+    async fn studio_server_guards_daemon_control_and_reports_client_errors() {
+        let tmp = TempDir::new().expect("tempdir");
+        let (addr, tok, handle) = spawn_studio_server(StudioServerConfig {
+            bind_addr: "0.0.0.0:0".parse().unwrap(),
+            socket_path: tmp.path().join("missing.sock"),
+            default_model: "gemma4:e4b-it-qat".to_string(),
+            auto_start_daemon: false,
+            auth_token: Some("remote-token".to_string()),
+            open_browser: false,
+            web_only: true,
+            initial_workspace: Some(tmp.path().to_path_buf()),
+        })
+        .await
+        .expect("spawn studio remoto");
+        assert_eq!(tok, "remote-token");
+
+        let stop = http_raw_call(
+            addr,
+            "POST /api/daemon/stop HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Corvus-Token: remote-token\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        assert!(
+            stop.starts_with("HTTP/1.1 403"),
+            "detener corvusd desde un cliente remoto debe ser 403: {stop}"
+        );
+
+        let ensure = http_raw_call(
+            addr,
+            "POST /api/daemon/ensure HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Corvus-Token: remote-token\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        assert!(
+            ensure.starts_with("HTTP/1.1 403"),
+            "arrancar corvusd desde un cliente remoto debe ser 403: {ensure}"
+        );
+
+        let missing_path = http_raw_call(
+            addr,
+            "GET /api/fs/read HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Corvus-Token: remote-token\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        assert!(
+            missing_path.starts_with("HTTP/1.1 400"),
+            "faltar el parámetro 'path' debe ser 400, no 500: {missing_path}"
+        );
+
+        let state = http_raw_call(
+            addr,
+            "GET /api/state HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Corvus-Token: remote-token\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        assert!(state.starts_with("HTTP/1.1 200"));
+        assert!(
+            state.contains("\"daemon_error\":\""),
+            "el estado debe exponer el fallo de corvusd en vez de una UI vacía: {state}"
+        );
+
+        handle.abort();
     }
 
     #[tokio::test]

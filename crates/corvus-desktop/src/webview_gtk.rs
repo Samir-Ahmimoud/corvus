@@ -210,6 +210,10 @@ mod linux {
         unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char);
     type FnWebkitWebViewSetBackgroundColor = unsafe extern "C" fn(*mut c_void, *const GdkRgba);
     type FnWebkitPermissionRequestDecision = unsafe extern "C" fn(*mut c_void);
+    type FnWebkitUserMediaIsForDevice = unsafe extern "C" fn(*mut c_void) -> c_int;
+    type FnWebkitNavigationActionGetRequest = unsafe extern "C" fn(*mut c_void) -> *mut c_void;
+    type FnWebkitUriRequestGetUri = unsafe extern "C" fn(*mut c_void) -> *const c_char;
+    type FnWebkitPolicyDecisionUse = unsafe extern "C" fn(*mut c_void);
     type FnGTypeNameFromInstance = unsafe extern "C" fn(*mut c_void) -> *const c_char;
     type FnGtkSettingsGetDefault = unsafe extern "C" fn() -> *mut c_void;
     type FnGObjectSet = unsafe extern "C" fn(*mut c_void, *const c_char, ...);
@@ -301,6 +305,12 @@ mod linux {
         webkit_web_view_set_background_color: Option<FnWebkitWebViewSetBackgroundColor>,
         webkit_permission_request_allow: FnWebkitPermissionRequestDecision,
         webkit_permission_request_deny: FnWebkitPermissionRequestDecision,
+        webkit_user_media_permission_is_for_audio_device: Option<FnWebkitUserMediaIsForDevice>,
+        webkit_user_media_permission_is_for_video_device: Option<FnWebkitUserMediaIsForDevice>,
+        webkit_navigation_action_get_request: Option<FnWebkitNavigationActionGetRequest>,
+        webkit_uri_request_get_uri: Option<FnWebkitUriRequestGetUri>,
+        webkit_policy_decision_use: Option<FnWebkitPolicyDecisionUse>,
+        webkit_policy_decision_ignore: Option<FnWebkitPolicyDecisionUse>,
         g_type_name_from_instance: FnGTypeNameFromInstance,
         gtk_settings_get_default: Option<FnGtkSettingsGetDefault>,
         g_object_set: Option<FnGObjectSet>,
@@ -379,6 +389,25 @@ mod linux {
                     libs.sym(3, "webkit_permission_request_allow")?;
                 let webkit_permission_request_deny: FnWebkitPermissionRequestDecision =
                     libs.sym(3, "webkit_permission_request_deny")?;
+                let webkit_user_media_permission_is_for_audio_device: Option<
+                    FnWebkitUserMediaIsForDevice,
+                > = libs
+                    .sym(3, "webkit_user_media_permission_is_for_audio_device")
+                    .ok();
+                let webkit_user_media_permission_is_for_video_device: Option<
+                    FnWebkitUserMediaIsForDevice,
+                > = libs
+                    .sym(3, "webkit_user_media_permission_is_for_video_device")
+                    .ok();
+                let webkit_navigation_action_get_request: Option<
+                    FnWebkitNavigationActionGetRequest,
+                > = libs.sym(3, "webkit_navigation_action_get_request").ok();
+                let webkit_uri_request_get_uri: Option<FnWebkitUriRequestGetUri> =
+                    libs.sym(3, "webkit_uri_request_get_uri").ok();
+                let webkit_policy_decision_use: Option<FnWebkitPolicyDecisionUse> =
+                    libs.sym(3, "webkit_policy_decision_use").ok();
+                let webkit_policy_decision_ignore: Option<FnWebkitPolicyDecisionUse> =
+                    libs.sym(3, "webkit_policy_decision_ignore").ok();
                 let g_type_name_from_instance: FnGTypeNameFromInstance =
                     libs.sym(1, "g_type_name_from_instance")?;
                 let gtk_settings_get_default: Option<FnGtkSettingsGetDefault> =
@@ -415,6 +444,12 @@ mod linux {
                     webkit_web_view_set_background_color,
                     webkit_permission_request_allow,
                     webkit_permission_request_deny,
+                    webkit_user_media_permission_is_for_audio_device,
+                    webkit_user_media_permission_is_for_video_device,
+                    webkit_navigation_action_get_request,
+                    webkit_uri_request_get_uri,
+                    webkit_policy_decision_use,
+                    webkit_policy_decision_ignore,
                     g_type_name_from_instance,
                     gtk_settings_get_default,
                     g_object_set,
@@ -433,6 +468,12 @@ mod linux {
         stop_loading: Option<FnWebkitWebViewStopLoading>,
         permission_allow: FnWebkitPermissionRequestDecision,
         permission_deny: FnWebkitPermissionRequestDecision,
+        user_media_is_for_audio: Option<FnWebkitUserMediaIsForDevice>,
+        user_media_is_for_video: Option<FnWebkitUserMediaIsForDevice>,
+        navigation_action_get_request: Option<FnWebkitNavigationActionGetRequest>,
+        uri_request_get_uri: Option<FnWebkitUriRequestGetUri>,
+        policy_decision_use: Option<FnWebkitPolicyDecisionUse>,
+        policy_decision_ignore: Option<FnWebkitPolicyDecisionUse>,
         g_type_name_from_instance: FnGTypeNameFromInstance,
         gtk_main_quit: FnGtkMainQuit,
         webview: *mut c_void,
@@ -451,6 +492,21 @@ mod linux {
                 }
             }
         }
+    }
+
+    /// La app solo necesita micrófono para STT: se exige audio y se deniega cualquier vídeo.
+    unsafe fn user_media_is_allowed(request: *mut c_void, state: &WebViewLifecycleState) -> bool {
+        // SAFETY: `request` es un `WebKitUserMediaPermissionRequest*` válido.
+        let wants_audio = match state.user_media_is_for_audio {
+            Some(is_audio) => unsafe { is_audio(request) != 0 },
+            None => true,
+        };
+        // SAFETY: `request` es un `WebKitUserMediaPermissionRequest*` válido.
+        let wants_video = match state.user_media_is_for_video {
+            Some(is_video) => unsafe { is_video(request) != 0 },
+            None => false,
+        };
+        wants_audio && !wants_video
     }
 
     unsafe extern "C" fn on_permission_request(
@@ -494,11 +550,14 @@ mod linux {
             )
         };
 
+        // SAFETY: `request` es un `WebKitUserMediaPermissionRequest*` válido en el hilo GTK.
+        let media_allowed = unsafe { user_media_is_allowed(request, state) };
         if should_allow_permission_request(
             current_uri.as_deref(),
             state.allowed_origin.as_deref(),
             type_name.as_deref(),
-        ) {
+        ) && media_allowed
+        {
             // SAFETY: `request` es un `WebKitUserMediaPermissionRequest*` válido de la app local loopback.
             unsafe {
                 (state.permission_allow)(request);
@@ -510,6 +569,81 @@ mod linux {
             // SAFETY: `request` es un `WebKitPermissionRequest*` válido rechazado por política Zero-Trust.
             unsafe {
                 (state.permission_deny)(request);
+            }
+        }
+        1
+    }
+
+    /// Reinicia el contador de reintentos cuando una carga termina correctamente.
+    unsafe extern "C" fn on_load_changed(
+        _webview: *mut c_void,
+        load_event: c_int,
+        user_data: *mut c_void,
+    ) {
+        // WEBKIT_LOAD_FINISHED == 3
+        if load_event != 3 || user_data.is_null() {
+            return;
+        }
+        // SAFETY: `user_data` apunta al `WebViewLifecycleState` alojado en heap mientras dura `gtk_main()`.
+        let state = unsafe { &*(user_data as *const WebViewLifecycleState) };
+        state.reload_attempts.store(0, Ordering::SeqCst);
+    }
+
+    /// Bloquea cualquier navegación fuera del origen loopback de la app.
+    unsafe extern "C" fn on_decide_policy(
+        _webview: *mut c_void,
+        decision: *mut c_void,
+        decision_type: c_int,
+        user_data: *mut c_void,
+    ) -> c_int {
+        // WEBKIT_POLICY_DECISION_TYPE_NAVIGATION_ACTION == 0
+        if decision_type != 0 || decision.is_null() || user_data.is_null() {
+            return 0;
+        }
+        // SAFETY: `user_data` apunta al `WebViewLifecycleState` alojado en heap mientras dura `gtk_main()`.
+        let state = unsafe { &*(user_data as *const WebViewLifecycleState) };
+        let (Some(get_request), Some(get_uri), Some(use_decision), Some(ignore_decision)) = (
+            state.navigation_action_get_request,
+            state.uri_request_get_uri,
+            state.policy_decision_use,
+            state.policy_decision_ignore,
+        ) else {
+            return 0;
+        };
+
+        // SAFETY: `decision` es un `WebKitNavigationPolicyDecision*` válido en el hilo GTK.
+        let request = unsafe { get_request(decision) };
+        let uri = if request.is_null() {
+            None
+        } else {
+            // SAFETY: `request` es un `WebKitURIRequest*` válido propiedad de la decisión.
+            let uri_ptr = unsafe { get_uri(request) };
+            if uri_ptr.is_null() {
+                None
+            } else {
+                // SAFETY: `uri_ptr` es un `const char*` terminado en NUL propiedad de WebKit.
+                Some(
+                    unsafe { std::ffi::CStr::from_ptr(uri_ptr) }
+                        .to_string_lossy()
+                        .into_owned(),
+                )
+            }
+        };
+
+        let allowed = match (uri.as_deref(), state.allowed_origin.as_deref()) {
+            (Some(target), Some(origin)) => {
+                target.starts_with(origin) || target.starts_with("about:") || target.starts_with("data:")
+            }
+            _ => false,
+        };
+
+        // SAFETY: `decision` es un `WebKitPolicyDecision*` válido; se consume exactamente una vez.
+        unsafe {
+            if allowed {
+                use_decision(decision);
+            } else {
+                tracing::warn!("Navegación externa bloqueada en la ventana nativa: {uri:?}");
+                ignore_decision(decision);
             }
         }
         1
@@ -620,6 +754,8 @@ mod linux {
         let c_sig_destroy = CString::new("destroy")?;
         let c_sig_perm = CString::new("permission-request")?;
         let c_sig_terminated = CString::new("web-process-terminated")?;
+        let c_sig_load_changed = CString::new("load-changed")?;
+        let c_sig_decide_policy = CString::new("decide-policy")?;
         let c_ua_name = CString::new("CorvusADE")?;
         let c_ua_version = CString::new(env!("CARGO_PKG_VERSION"))?;
         let allowed_origin = extract_loopback_origin(&cfg.url);
@@ -728,6 +864,12 @@ mod linux {
                 stop_loading: api.webkit_web_view_stop_loading,
                 permission_allow: api.webkit_permission_request_allow,
                 permission_deny: api.webkit_permission_request_deny,
+                user_media_is_for_audio: api.webkit_user_media_permission_is_for_audio_device,
+                user_media_is_for_video: api.webkit_user_media_permission_is_for_video_device,
+                navigation_action_get_request: api.webkit_navigation_action_get_request,
+                uri_request_get_uri: api.webkit_uri_request_get_uri,
+                policy_decision_use: api.webkit_policy_decision_use,
+                policy_decision_ignore: api.webkit_policy_decision_ignore,
                 g_type_name_from_instance: api.g_type_name_from_instance,
                 gtk_main_quit: api.gtk_main_quit,
                 webview,
@@ -749,6 +891,24 @@ mod linux {
                 webview,
                 c_sig_terminated.as_ptr(),
                 on_web_process_terminated as *const c_void,
+                lifecycle_ptr.cast::<c_void>(),
+                ptr::null(),
+                0,
+            );
+
+            (api.g_signal_connect_data)(
+                webview,
+                c_sig_load_changed.as_ptr(),
+                on_load_changed as *const c_void,
+                lifecycle_ptr.cast::<c_void>(),
+                ptr::null(),
+                0,
+            );
+
+            (api.g_signal_connect_data)(
+                webview,
+                c_sig_decide_policy.as_ptr(),
+                on_decide_policy as *const c_void,
                 lifecycle_ptr.cast::<c_void>(),
                 ptr::null(),
                 0,

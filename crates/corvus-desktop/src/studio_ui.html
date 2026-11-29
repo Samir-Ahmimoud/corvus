@@ -2344,7 +2344,7 @@
         </div>
         <div class="sidebar-tabs">
           <button class="sidebar-tab active" id="st-files" data-act="sidebar-section" data-section="files">Archivos</button>
-          <button class="sidebar-tab" id="st-sessions" data-act="sidebar-section" data-section="sessions">Historial</button>
+          <button class="sidebar-tab" id="st-sessions" data-act="sidebar-section" data-section="sessions">Sesiones</button>
         </div>
         <div class="sidebar-content" id="sidebar-body"></div>
       </aside>
@@ -2416,6 +2416,7 @@
     <footer class="statusbar">
       <div class="status-group">
         <span class="status-pill" id="status-branch" data-act="open-singleton" data-kind="Diff" data-title="Diff & Revisión">⑂ worktree</span>
+        <span class="status-pill" id="status-worktrees" data-act="sidebar-section" data-section="sessions" title="Ver flota de worktrees y sesiones">⑂ <span id="status-worktrees-n">0</span> worktrees</span>
         <span id="status-line" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">Inicializando Corvus Workbench…</span>
       </div>
       <div class="status-group">
@@ -2486,7 +2487,7 @@
       deferredInstallPrompt: null,
       _codeSnippets: [],
       _graphMouseBound: false,
-      _modalResolver: null,
+      _modalResolvers: [],
       _termPollTimer: null,
       _termResizeObserver: null,
       _previewAssetCache: {},
@@ -2788,6 +2789,20 @@
         this.applyLayoutStyles();
         this.renderAll();
         await this.refreshState();
+        this.startAutoRefresh();
+      },
+
+      startAutoRefresh() {
+        if (this._autoRefreshTimer) clearInterval(this._autoRefreshTimer);
+        this._autoRefreshTimer = setInterval(() => {
+          if (document.hidden || this._autoRefreshInFlight) return;
+          if (this.isTypingInViewport()) return;
+          this._autoRefreshInFlight = true;
+          this.refreshState().finally(() => { this._autoRefreshInFlight = false; });
+        }, 15000);
+        document.addEventListener('visibilitychange', () => {
+          if (!document.hidden) this.refreshState();
+        });
       },
 
       loadLayout() {
@@ -2960,19 +2975,24 @@
         document.getElementById('modal-backdrop').classList.add('open');
       },
 
+      setModalResolver(resolve) {
+        while (this._modalResolvers.length) {
+          const prev = this._modalResolvers.pop();
+          prev(null);
+        }
+        this._modalResolvers.push(resolve);
+      },
+
       closeModal(result = null) {
         document.getElementById('modal-backdrop').classList.remove('open');
         if (this.state.jumpPalette) this.state.jumpPalette.open = false;
-        if (this._modalResolver) {
-          const resolve = this._modalResolver;
-          this._modalResolver = null;
-          resolve(result);
-        }
+        const resolve = this._modalResolvers.pop();
+        if (resolve) resolve(result);
       },
 
       openTokenModal() {
         return new Promise((resolve) => {
-          this._modalResolver = resolve;
+          this.setModalResolver(resolve);
           this.openModal(`
             <div class="card-title">Autenticación Zero-Trust (--token)</div>
             <p style="font-size:0.84rem;color:var(--text-secondary)">Introduce el token de acceso del servidor Corvus. Se guardará solo en <code>sessionStorage</code> durante esta sesión.</p>
@@ -2988,7 +3008,7 @@
 
       openPromptModal(title, label, defaultVal = '', placeholder = '') {
         return new Promise((resolve) => {
-          this._modalResolver = resolve;
+          this.setModalResolver(resolve);
           this.openModal(`
             <div class="card-title">${this.escape(title)}</div>
             <label>${this.escape(label)}
@@ -3016,7 +3036,7 @@
 
       openConfirmModal(title, bodyText, confirmLabel = 'Confirmar') {
         return new Promise((resolve) => {
-          this._modalResolver = resolve;
+          this.setModalResolver(resolve);
           this.openModal(`
             <div class="card-title">${this.escape(title)}</div>
             <p style="font-size:0.86rem;color:var(--text-secondary)">${this.escape(bodyText)}</p>
@@ -3073,6 +3093,7 @@
       },
 
       async refreshState(forceViewports = false) {
+        this._historyPreviewFailed = new Set();
         try {
           const qs = this.state.selectedSessionId ? `?session_id=${encodeURIComponent(this.state.selectedSessionId)}` : '';
           const data = await this.api(`/api/state${qs}`);
@@ -3138,11 +3159,18 @@
           this.state.remote = data.remote || null;
           this.state.voiceDiag = data.voice_diag || null;
 
-          if (data.boot_message) this.setStatus(data.boot_message);
+          this.state.daemonError = data.daemon_error || null;
+          if (data.daemon_error) {
+            this.setStatus(`corvusd no disponible: ${data.daemon_error}`);
+          } else if (data.boot_message) this.setStatus(data.boot_message);
           else this.setStatus(`Sincronizado (${this.state.workspaceRoot})`);
 
           if (data.initial_file) {
-            await this.openFileFromServer(data.initial_file, 0);
+            this._openedInitialFiles = this._openedInitialFiles || new Set();
+            if (!this._openedInitialFiles.has(data.initial_file)) {
+              this._openedInitialFiles.add(data.initial_file);
+              await this.openFileFromServer(data.initial_file, 0);
+            }
           }
 
           this.renderChrome();
@@ -3440,6 +3468,11 @@
         return lower.endsWith('.html') || lower.endsWith('.htm');
       },
 
+      isImagePath(path) {
+        const lower = String(path || '').trim().toLowerCase();
+        return ['.png', '.jpg', '.jpeg', '.gif', '.webp', '.ico', '.bmp', '.svg'].some(ext => lower.endsWith(ext));
+      },
+
       newTerminalTab() { return this.newTerminalTabIn(this.targetPaneIdx()); },
       async newTerminalTabIn(paneIdx) {
         const id = this.nextId++;
@@ -3539,8 +3572,9 @@
           if (hadChange) {
             const scr = document.getElementById(`term-screen-${termId}`);
             if (scr) {
+              const nearBottom = scr.scrollHeight - scr.scrollTop - scr.clientHeight < 48;
               scr.innerHTML = this.renderAnsiHtml(term.rawOutput || '');
-              scr.scrollTop = scr.scrollHeight;
+              if (nearBottom) scr.scrollTop = scr.scrollHeight;
             }
             const st = document.getElementById(`term-status-${termId}`);
             if (st) {
@@ -3584,6 +3618,7 @@
         term.rawOutput = '';
         const scr = document.getElementById(`term-screen-${termId}`);
         if (scr) scr.innerHTML = '';
+        if (term.ptyId && term.running) this.sendTerminalRaw(termId, '\x0c');
       },
 
       async restartTerminalTab(termId) {
@@ -3630,10 +3665,11 @@
         const paneIdx = preferredPane !== null ? preferredPane : this.targetPaneIdx();
         const isMd = this.isMarkdownPath(path);
         const isHtml = this.isHtmlPath(path);
-        if (!isMd && !isHtml) {
+        const isImg = this.isImagePath(path);
+        if (!isMd && !isHtml && !isImg) {
           return this.openFileFromServer(path, paneIdx);
         }
-        const mode = isMd ? 'markdown' : 'html';
+        const mode = isMd ? 'markdown' : (isHtml ? 'html' : 'image');
         for (let p = 0; p < 2; p++) {
           const existing = this.panes[p].tabs.find(
             t => t.kind === 'Preview' && this.previews[t.previewId]?.path === path && this.previews[t.previewId]?.mode === mode
@@ -3656,6 +3692,7 @@
           title: leaf,
           content: '',
           html: '',
+          objectUrl: null,
           viewport: 'full',
           loading: true,
           error: null
@@ -3671,9 +3708,18 @@
         this.renderPanes();
       },
 
+      revokePreviewImage(pv) {
+        if (pv && pv.objectUrl) {
+          URL.revokeObjectURL(pv.objectUrl);
+          pv.objectUrl = null;
+        }
+      },
+
       async loadPreviewFileContent(previewId) {
         const pv = this.previews[previewId];
         if (!pv || !pv.path) return;
+        const seq = (pv.loadSeq || 0) + 1;
+        pv.loadSeq = seq;
         pv.loading = true;
         pv.error = null;
         try {
@@ -3688,11 +3734,31 @@
             pv.path = res.path || pv.path;
             pv.html = res.html || '';
             pv.grant = res.grant || null;
+          } else if (pv.mode === 'image') {
+            const resp = await fetch(`/api/preview/asset?path=${encodeURIComponent(pv.path)}`, {
+              headers: this.token ? { 'X-Corvus-Token': this.token } : {}
+            });
+            if (!resp.ok) {
+              let detail = `HTTP ${resp.status}`;
+              try {
+                const parsed = JSON.parse(await resp.text());
+                if (parsed && typeof parsed.error === 'string' && parsed.error) detail = parsed.error;
+              } catch (_) {}
+              throw new Error(detail);
+            }
+            const blob = await resp.blob();
+            const objUrl = URL.createObjectURL(blob);
+            if (this.previews[previewId] !== pv || pv.loadSeq !== seq) {
+              URL.revokeObjectURL(objUrl);
+              return;
+            }
+            this.revokePreviewImage(pv);
+            pv.objectUrl = objUrl;
           }
         } catch (err) {
-          pv.error = err.message || 'No se pudo cargar vista previa';
+          if (pv.loadSeq === seq) pv.error = err.message || 'No se pudo cargar vista previa';
         } finally {
-          pv.loading = false;
+          if (pv.loadSeq === seq) pv.loading = false;
         }
       },
 
@@ -3800,7 +3866,7 @@
       async reloadPreviewTab(previewId) {
         const pv = this.previews[previewId];
         if (!pv) return;
-        if (pv.mode === 'markdown' || pv.mode === 'html') {
+        if (pv.mode === 'markdown' || pv.mode === 'html' || pv.mode === 'image') {
           await this.loadPreviewFileContent(previewId);
           this.renderPanes();
         } else if (pv.mode === 'url' && pv.url) {
@@ -3926,12 +3992,17 @@
         if (tab.kind === 'Terminal' && this.terminals[tab.termId]) {
           const t = this.terminals[tab.termId];
           delete this.terminals[tab.termId];
+          if (this._termResizeObserver) this._termResizeObserver.disconnect();
           if (t.ptyId) {
             this.api('/api/terminal/close', { method: 'POST', body: JSON.stringify({ id: t.ptyId }) }).catch(() => {});
           }
         }
         if (tab.kind === 'Preview' && this.previews[tab.previewId]) {
+          this.revokePreviewImage(this.previews[tab.previewId]);
           delete this.previews[tab.previewId];
+        }
+        if (tab.kind === 'Chat' && this.chats[tab.chatId]) {
+          this.chats[tab.chatId].closed = true;
         }
         if (pane.activeTabId === tabId) {
           pane.activeTabId = pane.tabs[Math.max(0, idx - 1)]?.id || null;
@@ -3962,7 +4033,7 @@
         const dst = this.panes[toPane];
         const idx = src.tabs.findIndex(t => t.id === tabId);
         if (idx === -1) return;
-        if (src.tabs.length === 1 && dst.tabs.length === 0) return;
+        if (src.tabs.length === 1 && dst.tabs.length === 0 && this.layout.splitMode !== 'single') return;
         const [tab] = src.tabs.splice(idx, 1);
         if (src.activeTabId === tabId) {
           src.activeTabId = src.tabs[Math.max(0, idx - 1)]?.id || null;
@@ -4025,6 +4096,9 @@
 
       // File Operations
       async openFileFromServer(path, preferredPane = null) {
+        if (this.isImagePath(path)) {
+          return this.openPreviewFileTab(path, preferredPane);
+        }
         try {
           const res = await this.api(`/api/fs/read?path=${encodeURIComponent(path)}`);
           const pane = preferredPane !== null ? preferredPane : 0;
@@ -4197,6 +4271,7 @@
 
           while (true) {
             await new Promise(r => setTimeout(r, 900));
+            if (chat.closed) break;
             try {
               const job = await this.api(`/api/jobs?id=${encodeURIComponent(jobId)}`);
               netErrors = 0;
@@ -4240,6 +4315,7 @@
             }
           }
 
+          if (!finalJob) return;
           const reply = finalJob.response || '';
           chat.messages.push({
             role: 'assistant',
@@ -4256,17 +4332,24 @@
             }
           });
           this.lastAssistantReply = reply;
+          chat.lastError = null;
           if (this.state.settings.voice.auto_speak_responses) {
             this.speakText(reply);
           }
           await this.refreshState(true);
         } catch (err) {
+          const cls = this.classifyError(err);
+          chat.lastError = { kind: cls.kind, label: cls.label, severity: cls.severity, message: String(err.message || err) };
           chat.messages.push({
             role: 'system',
             time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-            content: `Error ejecutando prompt: ${err.message}`
+            errorKind: cls.kind,
+            errorLabel: cls.label,
+            errorHint: cls.hint,
+            severity: cls.severity,
+            content: `${cls.label}: ${err.message}`
           });
-          this.setStatus(`Error en prompt: ${err.message}`);
+          this.setStatus(`Error (${cls.label}): ${err.message}`);
         } finally {
           chat.sending = false;
           chat.elapsedSecs = 0;
@@ -4479,6 +4562,34 @@
         }
       },
 
+      classifyError(err) {
+        const raw = String(err?.message || err || '').trim();
+        const msg = raw.toLowerCase();
+        const has = (...needles) => needles.some(n => msg.includes(n));
+        if (has('networkerror', 'failed to fetch', 'load failed', 'conexión interrumpida', 'connection refused', 'econnrefused', 'socket', 'corvusd')) {
+          return { kind: 'red', label: 'Red / corvusd', severity: 'danger', hint: 'corvusd no responde o se cayó. Reinícialo desde la barra superior y reintenta.' };
+        }
+        if (has('401', '403', 'unauthorized', 'forbidden', 'api key', 'credencial', 'invalid token', 'authentication')) {
+          return { kind: 'auth', label: 'Credenciales', severity: 'danger', hint: 'Revisa la cuenta del proveedor en Ajustes → Cuentas y su token.' };
+        }
+        if (has('429', 'rate limit', 'quota', 'límite', 'limite', 'too many requests')) {
+          return { kind: 'cuota', label: 'Cuota / límite', severity: 'warning', hint: 'El proveedor limitó las peticiones. Espera o cambia de modelo.' };
+        }
+        if (has('timeout', 'timed out', 'tiempo de espera')) {
+          return { kind: 'timeout', label: 'Timeout', severity: 'warning', hint: 'El turno excedió el tiempo. Reduce el alcance o reintenta.' };
+        }
+        if (has('model', 'modelo', 'ollama', 'no such model')) {
+          return { kind: 'modelo', label: 'Modelo', severity: 'warning', hint: 'El modelo no está disponible. Verifica `ollama list` o elige otro en el selector.' };
+        }
+        if (has('sandbox', 'bwrap', 'zero-trust', 'permission denied', 'permiso denegado', 'policy')) {
+          return { kind: 'sandbox', label: 'Sandbox / permisos', severity: 'danger', hint: 'Una política Zero-Trust bloqueó la operación. Revisa la ruta o el binario implicado.' };
+        }
+        if (has('git', 'worktree', 'repositorio', 'repository')) {
+          return { kind: 'git', label: 'Git / worktree', severity: 'warning', hint: 'El workspace no es un repo Git válido o el worktree está bloqueado.' };
+        }
+        return { kind: 'interno', label: 'Error interno', severity: 'danger', hint: 'Revisa la pestaña Salida y los logs de corvusd para el detalle.' };
+      },
+
       getNeedsYouItems() {
         const items = [];
         for (const p of (this.state.inbox || [])) {
@@ -4496,12 +4607,13 @@
         for (const s of (this.state.sessions || [])) {
           if (s.status === 'error') {
             seenSessions.add(s.session_id);
+            const lastErr = Object.values(this.chats || {}).find(c => c.sessionId === s.session_id && c.lastError)?.lastError;
             items.push({
               kind: 'session',
               id: s.session_id,
               title: s.branch_name || `Sesión ${String(s.session_id).slice(0, 8)}`,
-              detail: 'Sesión bloqueada o con error',
-              severity: 'danger'
+              detail: lastErr ? `${lastErr.label}: ${lastErr.message}` : 'Sesión bloqueada o con error',
+              severity: lastErr && lastErr.severity === 'warning' ? 'warning' : 'danger'
             });
           }
         }
@@ -4527,6 +4639,9 @@
         } else {
           db.className = 'badge danger';
           db.innerHTML = `<span class="dot offline"></span><span class="hide-md">corvusd offline</span>`;
+          db.title = this.state.daemonError
+            ? `corvusd no disponible: ${this.state.daemonError}`
+            : 'corvusd offline · clic para iniciar o reconectar';
         }
 
         const wsLeaf = (this.state.workspaceRoot || '').split('/').filter(Boolean).pop() || 'local';
@@ -4751,6 +4866,7 @@
                 <span>⑂ Git Worktree</span>
                 <span>· ${this.escape(s.model || 'modelo')}</span>
               </div>
+              ${s.worktree_path ? `<div class="mono" title="${this.escapeAttr(s.worktree_path)}" style="font-size:0.68rem;color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${this.escape(s.worktree_path)}</div>` : ''}
             </div>
           `;
         }).join('');
@@ -4831,14 +4947,28 @@
                 </div>
               </div>
             ` : ''}
+            ${this.renderWorktreeFleetCards()}
             <div style="display:flex;gap:4px;flex-wrap:wrap">
               <button class="btn sm" style="flex:1" data-act="new-editor">+ Archivo</button>
-              <button class="btn sm" data-act="open-path" data-dir="true">Abrir proyecto…</button>
+              <button class="btn sm" data-act="open-path" data-dir="true">Abrir proyecto...</button>
             </div>
-            <input class="input" id="sidebar-file-filter" placeholder="Filtrar en árbol…" data-input="file-filter" value="${this.escapeAttr(this.state.fileFilter)}" />
+            <input class="input" id="sidebar-file-filter" placeholder="Filtrar en árbol..." data-input="file-filter" value="${this.escapeAttr(this.state.fileFilter)}" />
             <div id="file-tree-list" style="display:flex;flex-direction:column;gap:1px">${this.buildFileTreeHtml()}</div>
           `;
         }
+        this.updateSidebarTabCounts();
+      },
+
+      updateSidebarTabCounts() {
+        const sessions = (this.state.sessions || []).length;
+        const tab = document.getElementById('st-sessions');
+        if (tab) tab.textContent = sessions ? `Sesiones (${sessions})` : 'Sesiones';
+        const pill = document.getElementById('status-worktrees-n');
+        if (pill) pill.textContent = String(sessions);
+        const pillEl = document.getElementById('status-worktrees');
+        if (pillEl) pillEl.title = sessions
+          ? `${sessions} worktree(s) de sesión · clic para ver la flota`
+          : 'Sin worktrees de sesión · clic para ver el workspace';
       },
 
       renderTabBar(paneIdx) {
@@ -5082,6 +5212,7 @@
               </div>
               ${this.renderMessageAttachmentsHtml(m.attachments)}
               ${traceHtml}
+              ${m.errorKind ? `<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:5px"><span class="badge ${m.severity === 'warning' ? 'warning' : 'danger'}">${this.escape(m.errorLabel || m.errorKind)}</span><span style="font-size:0.76rem;color:var(--text-secondary)">${this.escape(m.errorHint || '')}</span></div>` : ''}
               <div class="turn-body md-prose">${this.formatMarkdown(m.content)}</div>
             </article>
           `;
@@ -5198,11 +5329,11 @@
             </div>
             ${offlineBanner}
             ${nonGitBanner}
-            <div class="chat-stream" id="chat-stream-${chatId}">${msgs}${liveHtml}</div>
+            <div class="chat-stream" id="chat-stream-${chatId}" role="log" aria-live="polite" aria-label="Conversación del chat">${msgs}${liveHtml}</div>
             <div class="chat-dock">
               <div class="chat-composer" data-drop-chat="${chatId}">
                 ${chipsHtml}
-                <textarea class="textarea" rows="3" id="chat-input-${chatId}" data-input="chat-composer" data-id="${chatId}" placeholder="Escribe un prompt, pega o arrastra una imagen / archivo… (Ctrl+Enter)">${this.escape(chat.composer)}</textarea>
+                <textarea class="textarea" rows="3" id="chat-input-${chatId}" data-input="chat-composer" data-id="${chatId}" aria-label="Mensaje para Corvus" placeholder="Escribe un prompt, pega o arrastra una imagen / archivo… (Ctrl+Enter)">${this.escape(chat.composer)}</textarea>
                 <input type="file" id="chat-img-input-${chatId}" accept="image/*" multiple data-change="chat-files-img" data-id="${chatId}" style="display:none" />
                 <input type="file" id="chat-doc-input-${chatId}" multiple data-change="chat-files-doc" data-id="${chatId}" style="display:none" />
                 <div class="composer-toolbar">
@@ -5387,17 +5518,141 @@
         return String(text ?? '').replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]/g, '');
       },
 
-      renderAnsiHtml(rawText) {
-        const cleanCtrl = String(rawText ?? '')
-          .replace(/\r\n/g, '\n')
+      resolveTerminalScreen(rawText) {
+        const text = String(rawText ?? '')
           .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '')
           .replace(/\x1b[()][AB012]/g, '');
-        // Handle bare CR (progress bars overwriting current line)
-        const normalizedLines = cleanCtrl.split('\n').map(line => {
-          const parts = line.split('\r');
-          return parts[parts.length - 1];
-        });
-        const input = normalizedLines.join('\n');
+        const rows = [];
+        let row = 0, col = 0;
+        let st = { fg: null, bg: null, bold: false, dim: false, italic: false, ul: false };
+        let sgr = '';
+        const sgrNow = () => {
+          const codes = [];
+          if (st.bold) codes.push('1');
+          if (st.dim) codes.push('2');
+          if (st.italic) codes.push('3');
+          if (st.ul) codes.push('4');
+          if (st.fg) codes.push(st.fg);
+          if (st.bg) codes.push(st.bg);
+          return codes.length ? `\x1b[${codes.join(';')}m` : '';
+        };
+        const rowAt = (r) => {
+          while (rows.length <= r) rows.push({ chars: [], styles: [] });
+          return rows[r];
+        };
+        const write = (ch) => {
+          const r = rowAt(row);
+          while (r.chars.length < col) { r.chars.push(' '); r.styles.push(''); }
+          r.chars[col] = ch;
+          r.styles[col] = sgr;
+          col += 1;
+        };
+        const eraseLine = (mode) => {
+          const r = rowAt(row);
+          if (mode === 1) {
+            for (let i = 0; i <= col && i < r.chars.length; i++) { r.chars[i] = ' '; r.styles[i] = ''; }
+          } else if (mode === 2) {
+            r.chars = [];
+            r.styles = [];
+          } else {
+            r.chars.length = Math.min(r.chars.length, col);
+            r.styles.length = r.chars.length;
+          }
+        };
+        const consume = (chunk) => {
+          for (const ch of chunk) {
+            if (ch === '\n') { row += 1; col = 0; }
+            else if (ch === '\r') { col = 0; }
+            else if (ch === '\b') { col = Math.max(0, col - 1); }
+            else if (ch === '\t') { col = (Math.floor(col / 8) + 1) * 8; }
+            else if (ch >= ' ') write(ch);
+          }
+        };
+        const csiRe = /\x1b\[([0-9;?]*)([@-~])/g;
+        let last = 0, m;
+        while ((m = csiRe.exec(text)) !== null) {
+          consume(text.slice(last, m.index));
+          last = csiRe.lastIndex;
+          const params = m[1] || '';
+          const final = m[2];
+          const n = Number(params.split(';')[0] || 0);
+          if (final === 'm') {
+            const codes = params === '' ? [0] : params.split(';').map(v => Number(v || 0));
+            for (let i = 0; i < codes.length; i++) {
+              const c = codes[i];
+              if (c === 0) st = { fg: null, bg: null, bold: false, dim: false, italic: false, ul: false };
+              else if (c === 1) st.bold = true;
+              else if (c === 2) st.dim = true;
+              else if (c === 3) st.italic = true;
+              else if (c === 4) st.ul = true;
+              else if (c === 22) { st.bold = false; st.dim = false; }
+              else if (c === 23) st.italic = false;
+              else if (c === 24) st.ul = false;
+              else if (c >= 30 && c <= 37) st.fg = String(c);
+              else if (c === 39) st.fg = null;
+              else if (c >= 90 && c <= 97) st.fg = String(c);
+              else if (c >= 40 && c <= 47) st.bg = String(c);
+              else if (c === 49) st.bg = null;
+              else if (c >= 100 && c <= 107) st.bg = String(c);
+              else if ((c === 38 || c === 48) && codes[i + 1] === 5 && i + 2 < codes.length) {
+                const rgb = this.xterm256ToRgb(codes[i + 2]);
+                const code = `${c};2;${rgb[0]};${rgb[1]};${rgb[2]}`;
+                if (c === 38) st.fg = code; else st.bg = code;
+                i += 2;
+              } else if ((c === 38 || c === 48) && codes[i + 1] === 2 && i + 4 < codes.length) {
+                const code = `${c};2;${codes[i + 2]};${codes[i + 3]};${codes[i + 4]}`;
+                if (c === 38) st.fg = code; else st.bg = code;
+                i += 4;
+              }
+            }
+            sgr = sgrNow();
+          } else if (final === 'K') eraseLine(n);
+          else if (final === 'J') {
+            if (n === 2 || n === 3) { rows.length = 0; row = 0; col = 0; }
+            else if (n === 1) { for (let r = 0; r < row; r++) { rows[r].chars = []; rows[r].styles = []; } eraseLine(1); }
+            else { eraseLine(0); while (rows.length <= row) rows.push({ chars: [], styles: [] }); }
+          } else if (final === 'A') row = Math.max(0, row - Math.max(1, n));
+          else if (final === 'B') row += Math.max(1, n);
+          else if (final === 'C') col += Math.max(1, n);
+          else if (final === 'D') col = Math.max(0, col - Math.max(1, n));
+          else if (final === 'E') { row += Math.max(1, n); col = 0; }
+          else if (final === 'F') { row = Math.max(0, row - Math.max(1, n)); col = 0; }
+          else if (final === 'G') col = Math.max(0, Math.max(1, n) - 1);
+          else if (final === 'H' || final === 'f') {
+            const parts = params.split(';');
+            row = Math.max(0, Number(parts[0] || 1) - 1);
+            col = Math.max(0, Number(parts[1] || 1) - 1);
+          }
+        }
+        consume(text.slice(last));
+        return rows.map(r => {
+          let line = '', cur = null;
+          for (let i = 0; i < r.chars.length; i++) {
+            const s = r.styles[i] || '';
+            if (s !== cur) { line += `\x1b[0m${s}`; cur = s; }
+            line += r.chars[i];
+          }
+          return line.replace(/[ \t]+$/, '');
+        }).join('\n');
+      },
+
+      xterm256ToRgb(n) {
+        const v = Math.max(0, Math.min(255, Number(n) || 0));
+        if (v < 16) {
+          const base = [[0,0,0],[128,0,0],[0,128,0],[128,128,0],[0,0,128],[128,0,128],[0,128,128],[192,192,192],[128,128,128],[255,0,0],[0,255,0],[255,255,0],[0,0,255],[255,0,255],[0,255,255],[255,255,255]];
+          return base[v];
+        }
+        if (v < 232) {
+          const i = v - 16;
+          const steps = [0, 95, 135, 175, 215, 255];
+          return [steps[Math.floor(i / 36)], steps[Math.floor((i % 36) / 6)], steps[i % 6]];
+        }
+        const g = 8 + (v - 232) * 10;
+        return [g, g, g];
+      },
+
+      renderAnsiHtml(rawText) {
+        const input = this.resolveTerminalScreen(rawText);
 
         const fgPalette = [
           '#1c1512', '#c8583c', '#7aa874', '#e5b24c', '#6a8eae', '#b57ba6', '#6ca8a0', '#e8dcc8',
@@ -5479,9 +5734,9 @@
             </div>
             ${term.error
               ? `<div class="card" style="border-color:var(--danger);color:var(--danger)"><strong>No disponible:</strong> ${this.escape(term.error)}</div>`
-              : `<div class="terminal-screen" id="term-screen-${termId}" tabindex="0" data-term-screen="${termId}" aria-label="Terminal interactiva">${this.renderAnsiHtml(term.rawOutput || '')}</div>
+              : `<div class="terminal-screen" id="term-screen-${termId}" tabindex="0" role="log" aria-live="polite" data-term-screen="${termId}" aria-label="Terminal interactiva">${this.renderAnsiHtml(term.rawOutput || '')}</div>
                  <div class="terminal-input-bar">
-                   <input class="input mono" id="term-cmd-${termId}" data-input="term-cmd" data-id="${termId}" value="${this.escapeAttr(term.cmdDraft || '')}" placeholder="Escribe un comando o haz clic arriba para escribir en tiempo real…" />
+                   <input class="input mono" id="term-cmd-${termId}" data-input="term-cmd" data-id="${termId}" aria-label="Comando para la terminal" value="${this.escapeAttr(term.cmdDraft || '')}" placeholder="Escribe un comando o haz clic arriba para escribir en tiempo real…" />
                    <button class="btn primary sm" data-act="term-send-cmd" data-id="${termId}">Ejecutar ↵</button>
                  </div>`
             }
@@ -5491,7 +5746,44 @@
         if (scr) {
           scr.scrollTop = scr.scrollHeight;
           this.ensureTerminalPoller();
+          this.observeTerminalResize(scr, termId);
         }
+      },
+
+      measureTerminalGrid(el) {
+        const cs = getComputedStyle(el);
+        const probe = document.createElement('span');
+        probe.textContent = 'M'.repeat(20);
+        probe.style.cssText = `position:absolute;visibility:hidden;white-space:pre;font:${cs.font};letter-spacing:${cs.letterSpacing}`;
+        el.appendChild(probe);
+        const charW = (probe.getBoundingClientRect().width / 20) || 8;
+        probe.remove();
+        const lineH = parseFloat(cs.lineHeight) || (parseFloat(cs.fontSize) * 1.35) || 16;
+        const cols = Math.max(20, Math.min(300, Math.floor((el.clientWidth - 10) / charW)));
+        const rows = Math.max(5, Math.min(120, Math.floor((el.clientHeight - 10) / lineH)));
+        return { cols, rows };
+      },
+
+      observeTerminalResize(scr, termId) {
+        const term = this.terminals[termId];
+        if (!term || !term.ptyId || !term.running) return;
+        if (typeof ResizeObserver === 'undefined') return;
+        if (this._termResizeObserver) this._termResizeObserver.disconnect();
+        const apply = () => {
+          const live = this.terminals[termId];
+          if (!live || !live.ptyId || !live.running) return;
+          const { cols, rows } = this.measureTerminalGrid(scr);
+          if (live.cols === cols && live.rows === rows) return;
+          live.cols = cols;
+          live.rows = rows;
+          this.api('/api/terminal/resize', {
+            method: 'POST',
+            body: JSON.stringify({ id: live.ptyId, cols, rows })
+          }).catch(() => {});
+        };
+        this._termResizeObserver = new ResizeObserver(apply);
+        this._termResizeObserver.observe(scr);
+        apply();
       },
 
       async hydrateMarkdownImages(rootEl, basePath) {
@@ -5551,6 +5843,29 @@
           if (!pv.loading && !pv.error) {
             this.hydrateMarkdownImages(document.getElementById(`preview-md-body-${previewId}`), pv.path);
           }
+          return;
+        }
+
+        if (pv.mode === 'image') {
+          vp.innerHTML = `
+            <div class="preview-layout">
+              <div class="preview-toolbar">
+                <div style="display:flex;align-items:center;gap:7px;min-width:0;flex-wrap:wrap">
+                  <strong>${this.escape(pv.title || 'Imagen')}</strong>
+                  <span class="badge accent">Imagen</span>
+                  <span class="mono hide-md" style="font-size:0.74rem;color:var(--text-muted)">${this.escape(pv.path || '')}</span>
+                </div>
+                <div style="display:flex;gap:5px;flex-wrap:wrap">
+                  ${pv.path ? `<button class="btn sm" data-act="preview-reload" data-id="${previewId}">↻ Recargar</button>` : ''}
+                </div>
+              </div>
+              ${pv.error
+                ? `<div class="card" style="border-color:var(--danger);color:var(--danger)">${this.escape(pv.error)}</div>`
+                : `<div class="preview-frame-shell"><div class="preview-frame-wrap" style="width:${vpWidth};display:flex;align-items:center;justify-content:center">${pv.loading || !pv.objectUrl
+                  ? '<span style="color:var(--text-muted)">Cargando imagen...</span>'
+                  : `<img src="${this.escapeAttr(pv.objectUrl)}" alt="${this.escapeAttr(pv.title || 'Imagen')}" referrerpolicy="no-referrer" style="max-width:100%;max-height:100%;object-fit:contain;display:block;margin:auto" />`}</div></div>`}
+            </div>
+          `;
           return;
         }
 
@@ -6119,7 +6434,7 @@
                 <strong>${this.escape(p.title)}</strong>
               </div>
               <div style="font-size:0.83rem;color:var(--text-secondary)">${this.escape(p.rationale)}</div>
-              <div class="mono" style="font-size:0.74rem;color:var(--text-muted);margin-top:3px">System-One: ${(p.confidence * 100).toFixed(1)}%</div>
+              <div class="mono" style="font-size:0.74rem;color:var(--text-muted);margin-top:3px">System-One: ${(Number(p.confidence || 0) * 100).toFixed(1)}%</div>
             </div>
             ${p.status === 'pending' ? `
               <div style="display:flex;gap:6px">
@@ -7918,7 +8233,7 @@ Arrastrar tab  Suelta cualquier pestaña en el otro panel para combinar vistas</
       renderHistoryView(vp) {
         const items = this.state.chatHistory || [];
         const previewId = this.state.historyPreview?.session_id || this.state.selectedSessionId || (items[0]?.session_id || null);
-        if (previewId && this.state.historyPreview?.session_id !== previewId && this._loadingHistoryPreview !== previewId) {
+        if (previewId && this.state.historyPreview?.session_id !== previewId && this._loadingHistoryPreview !== previewId && !(this._historyPreviewFailed && this._historyPreviewFailed.has(previewId))) {
           this.selectHistoryPreview(previewId);
         }
         const summary = items.find(x => x.session_id === previewId) || null;
@@ -8036,6 +8351,8 @@ Arrastrar tab  Suelta cualquier pestaña en el otro panel para combinar vistas</
           if (this.layout.showBottom) this.renderBottomDock();
           if (this.layout.showInspector) this.renderInspector();
         } catch (err) {
+          this._historyPreviewFailed = this._historyPreviewFailed || new Set();
+          this._historyPreviewFailed.add(sessionId);
           this.toast(`Error cargando historial: ${err.message}`, 'danger');
         } finally {
           if (this._loadingHistoryPreview === sessionId) this._loadingHistoryPreview = null;
@@ -8963,7 +9280,12 @@ Arrastrar tab  Suelta cualquier pestaña en el otro panel para combinar vistas</
           case 'confirm-new-workspace': this.confirmNewWorkspace(); break;
           case 'quick-prompt': this.quickPrompt(Number(d.id), d.prompt); break;
           case 'clear-chat':
-            if (this.chats[Number(d.id)]) { this.chats[Number(d.id)].messages = []; this.renderPanes(); }
+            if (this.chats[Number(d.id)]) {
+              const c = this.chats[Number(d.id)];
+              c.messages = [];
+              c.lastError = null;
+              this.renderPanes();
+            }
             break;
           case 'speak-msg': this.speakMessage(Number(d.id), Number(d.idx)); break;
           case 'send-chat': this.sendChatMessage(Number(d.id)); break;
@@ -9464,6 +9786,7 @@ Arrastrar tab  Suelta cualquier pestaña en el otro panel para combinar vistas</
 
       setupShortcuts() {
         window.addEventListener('keydown', (e) => {
+          if (e.defaultPrevented) return;
           if (this.state.jumpPalette?.open && document.getElementById('modal-backdrop')?.classList.contains('open')) {
             const jp = this.state.jumpPalette;
             if (e.key === 'Escape') {

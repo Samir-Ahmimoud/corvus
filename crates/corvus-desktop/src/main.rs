@@ -41,9 +41,9 @@ struct Cli {
     #[arg(long, value_name = "PATH", default_value_os_t = default_socket_path())]
     socket: PathBuf,
 
-    /// Modelo LLM por defecto al crear sesiones nuevas.
-    #[arg(long, value_name = "MODEL", default_value = DEFAULT_DESKTOP_MODEL)]
-    model: String,
+    /// Modelo LLM por defecto al crear sesiones nuevas (si se omite, se usa `default_model` de `desktop.toml`).
+    #[arg(long, value_name = "MODEL")]
+    model: Option<String>,
 
     /// Desactiva el arranque automático de `corvusd` al abrir la interfaz.
     #[arg(long)]
@@ -102,18 +102,20 @@ impl CorvusDesktopApp {
     pub fn from_creation_context(
         cc: &eframe::CreationContext<'_>,
         socket_path: PathBuf,
-        model: String,
+        model: Option<String>,
         no_autostart: bool,
         initial_workspace: Option<PathBuf>,
     ) -> Self {
         let config_path = default_desktop_config_path();
         let settings = load_settings_from(&config_path);
-        let effective_model =
-            if model == DEFAULT_DESKTOP_MODEL && !settings.default_model.trim().is_empty() {
-                settings.default_model.clone()
-            } else {
-                model
-            };
+        let effective_model = model
+            .map(|m| m.trim().to_string())
+            .filter(|m| !m.is_empty())
+            .or_else(|| {
+                let from_settings = settings.default_model.trim().to_string();
+                (!from_settings.is_empty()).then_some(from_settings)
+            })
+            .unwrap_or_else(|| DEFAULT_DESKTOP_MODEL.to_string());
         let auto_start = !no_autostart && settings.auto_start_daemon;
 
         let mut state = DesktopState::new_with_settings(
@@ -248,11 +250,12 @@ fn main() -> Result<()> {
     let initial_workspace = cli.workspace;
 
     if !cli.native {
+        let settings = load_settings_from(&default_desktop_config_path());
         return run_studio_desktop_app(StudioServerConfig {
             bind_addr: cli.bind,
             socket_path,
-            default_model: model,
-            auto_start_daemon: !no_autostart,
+            default_model: model.unwrap_or_default(),
+            auto_start_daemon: !no_autostart && settings.auto_start_daemon,
             auth_token: cli.token,
             open_browser: !cli.no_open,
             web_only: cli.web,
@@ -581,7 +584,7 @@ mod tests {
     fn cli_parses_defaults_and_custom_flags() {
         let default_cli = Cli::try_parse_from(["corvus-desktop"]).expect("parseo CLI por defecto");
         assert_eq!(default_cli.socket, default_socket_path());
-        assert_eq!(default_cli.model, DEFAULT_DESKTOP_MODEL);
+        assert!(default_cli.model.is_none());
         assert!(!default_cli.no_autostart);
         assert_eq!(
             default_cli.bind,
@@ -613,7 +616,7 @@ mod tests {
         ])
         .expect("parseo CLI con flags");
         assert_eq!(custom_cli.socket, PathBuf::from("/tmp/corvus-test.sock"));
-        assert_eq!(custom_cli.model, "qwen2.5-coder:14b");
+        assert_eq!(custom_cli.model.as_deref(), Some("qwen2.5-coder:14b"));
         assert!(custom_cli.no_autostart);
         assert_eq!(
             custom_cli.bind,

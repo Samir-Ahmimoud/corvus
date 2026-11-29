@@ -75,7 +75,27 @@ pub fn load_settings_from(path: &Path) -> DesktopSettings {
     let Ok(raw) = fs::read_to_string(path) else {
         return DesktopSettings::default();
     };
-    toml::from_str(&raw).unwrap_or_default()
+    match toml::from_str(&raw) {
+        Ok(settings) => settings,
+        Err(err) => {
+            // Un TOML inválido no puede resetear la configuración en silencio: se avisa y se
+            // conserva una copia del archivo roto para que el usuario pueda recuperarlo.
+            tracing::warn!(
+                path = %path.display(),
+                "Configuración TOML inválida ({err}); se usan valores por defecto"
+            );
+            let backup = path.with_extension("toml.invalid");
+            if let Err(copy_err) = fs::copy(path, &backup) {
+                tracing::warn!(
+                    backup = %backup.display(),
+                    "No se pudo respaldar la configuración inválida: {copy_err}"
+                );
+            } else {
+                tracing::warn!("Copia de la configuración inválida en {}", backup.display());
+            }
+            DesktopSettings::default()
+        }
+    }
 }
 
 /// Guarda la configuración de escritorio en formato TOML creando directorios padre si hace falta.
@@ -99,9 +119,26 @@ pub fn save_settings_to(path: &Path, settings: &DesktopSettings) -> Result<()> {
     let serialized = toml::to_string_pretty(settings)
         .context("Error serializando la configuración de escritorio a TOML")?;
 
-    fs::write(path, serialized).with_context(|| {
+    // Escritura atómica: un corte a mitad de `fs::write` dejaba un TOML truncado que
+    // `load_settings_from` descartaba, perdiendo toda la configuración.
+    let tmp_path = path.with_extension("toml.tmp");
+    fs::write(&tmp_path, serialized).with_context(|| {
         format!(
-            "No se pudo escribir el archivo de configuración {}",
+            "No se pudo escribir el archivo temporal de configuración {}",
+            tmp_path.display()
+        )
+    })?;
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600));
+    }
+
+    fs::rename(&tmp_path, path).with_context(|| {
+        let _ = fs::remove_file(&tmp_path);
+        format!(
+            "No se pudo reemplazar el archivo de configuración {}",
             path.display()
         )
     })?;
@@ -196,7 +233,16 @@ fn scan_dir_recursive(
         out.push(child);
 
         if recurse {
-            scan_dir_recursive(&child_path, depth + 1, expanded_dirs, max_entries, out)?;
+            // Un subdirectorio ilegible no puede vaciar el árbol completo: se omite su
+            // contenido y se conserva el resto de la exploración.
+            if let Err(err) =
+                scan_dir_recursive(&child_path, depth + 1, expanded_dirs, max_entries, out)
+            {
+                tracing::warn!(
+                    path = %child_path.display(),
+                    "No se pudo expandir el directorio: {err:#}"
+                );
+            }
         }
     }
 
@@ -1245,6 +1291,37 @@ mod tests {
 
         let fallback = load_settings_from(&tmp.path().join("no-existe.toml"));
         assert_eq!(fallback, DesktopSettings::default());
+    }
+
+    #[test]
+    fn invalid_toml_is_backed_up_and_defaults_are_used() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let path = tmp.path().join("desktop.toml");
+        fs::write(&path, "[appearance]\nui_font_size = \"grande\"\n").expect("write invalid");
+
+        let settings = load_settings_from(&path);
+        assert_eq!(settings.appearance.ui_font_size, 14.5);
+        assert!(
+            tmp.path().join("desktop.toml.invalid").is_file(),
+            "la configuración inválida debe respaldarse para poder recuperarla"
+        );
+    }
+
+    #[test]
+    fn save_settings_is_atomic_and_leaves_no_temp_file() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let path = tmp.path().join("desktop.toml");
+        let mut settings = DesktopSettings::default();
+        settings.appearance.ui_font_size = 18.0;
+
+        save_settings_to(&path, &settings).expect("save");
+        assert!(path.is_file());
+        assert!(
+            !tmp.path().join("desktop.toml.tmp").exists(),
+            "el temporal debe desaparecer tras el rename atómico"
+        );
+        let reloaded = load_settings_from(&path);
+        assert_eq!(reloaded.appearance.ui_font_size, 18.0);
     }
 
     #[test]

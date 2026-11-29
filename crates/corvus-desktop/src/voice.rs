@@ -18,6 +18,49 @@ const PLAYER_CANDIDATES: &[&str] = &["pw-play", "aplay"];
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+/// Tiempo máximo que puede tardar un backend STT antes de matarlo.
+const STT_TIMEOUT: Duration = Duration::from_secs(180);
+
+/// Ejecuta un comando capturando su salida con un límite de tiempo; si expira, mata el proceso.
+fn output_with_timeout(
+    mut cmd: Command,
+    label: &str,
+    timeout: Duration,
+) -> Result<std::process::Output> {
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .with_context(|| format!("Error ejecutando {label}"))?;
+
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) => {}
+            Err(err) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(anyhow::anyhow!("Error esperando a {label}: {err}"));
+            }
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            bail!(
+                "{label} no terminó en {}s y fue terminado. Revisa el binario configurado en Ajustes de Voz.",
+                timeout.as_secs()
+            );
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    child
+        .wait_with_output()
+        .with_context(|| format!("Error leyendo la salida de {label}"))
+}
+
 /// Backend local de reconocimiento de voz (Speech-to-Text).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum WhisperBackend {
@@ -394,12 +437,9 @@ pub fn transcribe_wav(wav_path: &Path, settings: &VoiceSettings) -> Result<Strin
                 );
             }
 
-            let output = Command::new(&bin)
-                .args(["-m", model, "-l", language, "-nt", "-f"])
-                .arg(wav_path)
-                .stdin(Stdio::null())
-                .output()
-                .with_context(|| format!("Error ejecutando whisper.cpp (`{bin}`)"))?;
+            let mut cmd = Command::new(&bin);
+            cmd.args(["-m", model, "-l", language, "-nt", "-f"]).arg(wav_path);
+            let output = output_with_timeout(cmd, "whisper.cpp", STT_TIMEOUT)?;
 
             if !output.status.success() {
                 let stderr = String::from_utf8_lossy(&output.stderr);
@@ -438,10 +478,7 @@ pub fn transcribe_wav(wav_path: &Path, settings: &VoiceSettings) -> Result<Strin
                 cmd.args(["--model", model]);
             }
 
-            let output = cmd
-                .stdin(Stdio::null())
-                .output()
-                .with_context(|| format!("Error ejecutando OpenAI Whisper (`{bin}`)"))?;
+            let output = output_with_timeout(cmd, "OpenAI Whisper", STT_TIMEOUT)?;
 
             if !output.status.success() {
                 let stderr = String::from_utf8_lossy(&output.stderr);
@@ -481,11 +518,9 @@ pub fn transcribe_wav(wav_path: &Path, settings: &VoiceSettings) -> Result<Strin
             let escaped_wav = shell_escape_posix(&wav_path.to_string_lossy());
             let command_line = template.replace("{wav}", &escaped_wav);
 
-            let output = Command::new("sh")
-                .args(["-c", &command_line])
-                .stdin(Stdio::null())
-                .output()
-                .context("Error ejecutando el comando personalizado de transcripción")?;
+            let mut cmd = Command::new("sh");
+            cmd.args(["-c", &command_line]);
+            let output = output_with_timeout(cmd, "el comando STT personalizado", STT_TIMEOUT)?;
 
             if !output.status.success() {
                 let stderr = String::from_utf8_lossy(&output.stderr);
@@ -827,6 +862,19 @@ mod tests {
         );
         assert!(diag.piper_model_ok);
         assert!(diag.notes.is_empty(), "notas inesperadas: {:?}", diag.notes);
+    }
+
+    #[test]
+    fn output_with_timeout_kills_a_hanging_command() {
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "sleep 30"]);
+        let started = std::time::Instant::now();
+        let err = output_with_timeout(cmd, "sleep de prueba", Duration::from_secs(1)).expect_err("debe expirar");
+        assert!(err.to_string().contains("no terminó"), "error: {err}");
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "el proceso colgado debe matarse mucho antes de los 30s"
+        );
     }
 
     #[test]

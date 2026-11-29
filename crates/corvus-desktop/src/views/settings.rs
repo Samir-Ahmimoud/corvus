@@ -273,11 +273,18 @@ fn render_daemon(ui: &mut egui::Ui, state: &mut DesktopState, commands: &mut Vec
     }
     ui.horizontal(|ui| {
         ui.label("Modelo por defecto:");
-        ui.add(
-            egui::TextEdit::singleline(&mut state.settings.default_model)
-                .hint_text("gemma4:e4b-it-qat")
-                .desired_width(260.0),
-        );
+        if ui
+            .add(
+                egui::TextEdit::singleline(&mut state.settings.default_model)
+                    .hint_text("gemma4:e4b-it-qat")
+                    .desired_width(260.0),
+            )
+            .changed()
+        {
+            // El chat elige el modelo con `new_session_model`; sin resincronizarlo el
+            // cambio en Ajustes no tenía ningún efecto en las sesiones nuevas.
+            state.new_session_model = state.settings.default_model.clone();
+        }
     });
 
     ui.horizontal(|ui| {

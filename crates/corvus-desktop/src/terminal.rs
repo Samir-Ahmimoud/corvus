@@ -6,7 +6,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU16, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -102,8 +102,8 @@ struct TerminalSession {
     title: String,
     shell_name: String,
     cwd: PathBuf,
-    cols: u16,
-    rows: u16,
+    cols: AtomicU16,
+    rows: AtomicU16,
     master: Mutex<Box<dyn MasterPty + Send>>,
     writer: Mutex<Box<dyn Write + Send>>,
     child: Mutex<Box<dyn Child + Send + Sync>>,
@@ -136,8 +136,8 @@ impl TerminalSession {
             title: self.title.clone(),
             shell_name: self.shell_name.clone(),
             cwd: self.cwd.display().to_string(),
-            cols: self.cols,
-            rows: self.rows,
+            cols: self.cols.load(Ordering::Relaxed),
+            rows: self.rows.load(Ordering::Relaxed),
             running,
             exit_code,
         }
@@ -240,6 +240,7 @@ pub fn resolve_default_shell() -> ShellSpec {
 pub struct TerminalManager {
     next_id: AtomicU64,
     sessions: Mutex<HashMap<u64, Arc<TerminalSession>>>,
+    spawn_lock: Mutex<()>,
 }
 
 impl Default for TerminalManager {
@@ -264,6 +265,7 @@ impl TerminalManager {
         Self {
             next_id: AtomicU64::new(1),
             sessions: Mutex::new(HashMap::new()),
+            spawn_lock: Mutex::new(()),
         }
     }
 
@@ -271,7 +273,7 @@ impl TerminalManager {
     #[must_use]
     pub fn list(&self) -> Vec<TerminalSummary> {
         let sessions: Vec<Arc<TerminalSession>> = {
-            let guard = self.sessions.lock().expect("lock terminal sessions");
+            let guard = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
             guard.values().cloned().collect()
         };
         let mut out: Vec<TerminalSummary> = sessions.iter().map(|s| s.summary()).collect();
@@ -281,6 +283,10 @@ impl TerminalManager {
 
     /// Inicia una nueva terminal interactiva PTY en `cwd` usando el shell del dispositivo.
     pub fn spawn(&self, cwd: PathBuf, cols: u16, rows: u16) -> Result<TerminalSummary> {
+        // Serializa el alta: el conteo del límite y la inserción deben ser atómicos entre
+        // conexiones concurrentes, que corren cada una en su propia tarea.
+        let _spawn_guard = self.spawn_lock.lock().unwrap_or_else(|e| e.into_inner());
+
         let resolved_cwd = std::fs::canonicalize(&cwd).unwrap_or(cwd);
         if !resolved_cwd.is_dir() {
             bail!(
@@ -289,8 +295,14 @@ impl TerminalManager {
             );
         }
 
-        let current_count = self.sessions.lock().expect("lock terminal sessions").len();
-        if current_count >= MAX_TERMINALS {
+        let running_count = {
+            let guard = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+            guard
+                .values()
+                .filter(|s| s.refresh_exit_status().0)
+                .count()
+        };
+        if running_count >= MAX_TERMINALS {
             bail!(
                 "Se alcanzó el límite de {MAX_TERMINALS} terminales simultáneas; cierra una pestaña antes de abrir otra."
             );
@@ -340,7 +352,7 @@ impl TerminalManager {
         let output = Arc::new(Mutex::new(TerminalOutputBuffer::new()));
         let output_bg = Arc::clone(&output);
 
-        let _ = std::thread::Builder::new()
+        let reader_thread = std::thread::Builder::new()
             .name(format!("corvus-pty-{id}"))
             .spawn(move || {
                 let mut chunk = [0u8; 4096];
@@ -360,14 +372,22 @@ impl TerminalManager {
                     guard.exited = true;
                 }
             });
+        if let Err(err) = reader_thread {
+            let mut child = child;
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(anyhow!(
+                "No se pudo iniciar el hilo lector del PTY: {err}. La terminal no se abrió."
+            ));
+        }
 
         let session = Arc::new(TerminalSession {
             id,
             title,
             shell_name: shell.display_name,
             cwd: resolved_cwd,
-            cols,
-            rows,
+            cols: AtomicU16::new(cols),
+            rows: AtomicU16::new(rows),
             master: Mutex::new(pair.master),
             writer: Mutex::new(writer),
             child: Mutex::new(child),
@@ -377,15 +397,36 @@ impl TerminalManager {
         let summary = session.summary();
         self.sessions
             .lock()
-            .expect("lock terminal sessions")
+            .unwrap_or_else(|e| e.into_inner())
             .insert(id, session);
+        self.prune_finished_sessions();
         Ok(summary)
+    }
+
+    /// Descarta sesiones ya finalizadas cuando el mapa supera la retención máxima,
+    /// conservando las más recientes para que la UI aún pueda leer su salida final.
+    fn prune_finished_sessions(&self) {
+        const RETENTION: usize = MAX_TERMINALS * 3;
+        let mut guard = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.len() <= RETENTION {
+            return;
+        }
+        let mut finished: Vec<u64> = guard
+            .iter()
+            .filter(|(_, s)| !s.refresh_exit_status().0)
+            .map(|(id, _)| *id)
+            .collect();
+        finished.sort_unstable();
+        let excess = guard.len().saturating_sub(RETENTION);
+        for id in finished.into_iter().take(excess) {
+            guard.remove(&id);
+        }
     }
 
     fn get_session(&self, id: u64) -> Result<Arc<TerminalSession>> {
         self.sessions
             .lock()
-            .expect("lock terminal sessions")
+            .unwrap_or_else(|e| e.into_inner())
             .get(&id)
             .cloned()
             .ok_or_else(|| anyhow!("No existe la sesión de terminal #{id}"))
@@ -396,7 +437,7 @@ impl TerminalManager {
         let session = self.get_session(id)?;
         let (running, exit_code) = session.refresh_exit_status();
         let (data, new_cursor, truncated) = {
-            let guard = session.output.lock().expect("lock pty output");
+            let guard = session.output.lock().unwrap_or_else(|e| e.into_inner());
             guard.read_since(cursor)
         };
         Ok(TerminalPollResponse {
@@ -417,7 +458,7 @@ impl TerminalManager {
             bail!("La entrada supera el máximo permitido ({MAX_INPUT_BYTES} bytes) por operación.");
         }
         let session = self.get_session(id)?;
-        let mut writer = session.writer.lock().expect("lock pty writer");
+        let mut writer = session.writer.lock().unwrap_or_else(|e| e.into_inner());
         writer
             .write_all(data.as_bytes())
             .context("Error escribiendo al PTY")?;
@@ -428,15 +469,21 @@ impl TerminalManager {
     /// Ajusta las dimensiones visibles (`cols` × `rows`) del PTY.
     pub fn resize(&self, id: u64, cols: u16, rows: u16) -> Result<()> {
         let session = self.get_session(id)?;
-        let master = session.master.lock().expect("lock pty master");
-        master
-            .resize(PtySize {
-                rows: rows.clamp(5, 120),
-                cols: cols.clamp(20, 300),
-                pixel_width: 0,
-                pixel_height: 0,
-            })
-            .context("Error redimensionando el PTY")?;
+        let cols = cols.clamp(20, 300);
+        let rows = rows.clamp(5, 120);
+        {
+            let master = session.master.lock().unwrap_or_else(|e| e.into_inner());
+            master
+                .resize(PtySize {
+                    rows,
+                    cols,
+                    pixel_width: 0,
+                    pixel_height: 0,
+                })
+                .context("Error redimensionando el PTY")?;
+        }
+        session.cols.store(cols, Ordering::Relaxed);
+        session.rows.store(rows, Ordering::Relaxed);
         Ok(())
     }
 
@@ -445,7 +492,7 @@ impl TerminalManager {
         let removed = self
             .sessions
             .lock()
-            .expect("lock terminal sessions")
+            .unwrap_or_else(|e| e.into_inner())
             .remove(&id);
         if let Some(session) = removed {
             if let Ok(mut child) = session.child.lock() {
@@ -517,6 +564,16 @@ mod tests {
         mgr.write_input(summary.id, "echo CORVUS_PTY_MARKER_42\n")
             .expect("write echo");
         mgr.resize(summary.id, 110, 32).expect("resize PTY");
+        let resized = mgr
+            .list()
+            .into_iter()
+            .find(|s| s.id == summary.id)
+            .expect("resumen tras resize");
+        assert_eq!(
+            (resized.cols, resized.rows),
+            (110, 32),
+            "resize debe reflejarse en el resumen de la sesión"
+        );
 
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut cursor = 0;
@@ -557,5 +614,42 @@ mod tests {
         for id in ids {
             let _ = mgr.close(id);
         }
+    }
+
+    #[test]
+    fn finished_sessions_do_not_hold_the_terminal_limit() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mgr = TerminalManager::new();
+        let mut ids = Vec::new();
+        for _ in 0..MAX_TERMINALS {
+            let s = mgr
+                .spawn(tmp.path().to_path_buf(), 80, 24)
+                .expect("spawn within cap");
+            ids.push(s.id);
+        }
+        for id in &ids {
+            mgr.write_input(*id, "exit\n").expect("write exit");
+        }
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline {
+            let running = mgr.list().into_iter().filter(|s| s.running).count();
+            if running == 0 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(
+            mgr.list().into_iter().filter(|s| s.running).count(),
+            0,
+            "todos los shells debieron terminar"
+        );
+        let fresh = mgr
+            .spawn(tmp.path().to_path_buf(), 80, 24)
+            .expect("una terminal nueva debe caber aunque las anteriores sigan en el mapa");
+        assert!(fresh.running);
+        for id in ids {
+            let _ = mgr.close(id);
+        }
+        let _ = mgr.close(fresh.id);
     }
 }

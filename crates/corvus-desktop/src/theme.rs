@@ -584,12 +584,20 @@ fn apply_font_slot(
             )),
         }
     } else if let Some(sys_path) = system_path {
-        if let Ok(bytes) = std::fs::read(sys_path)
-            && !bytes.is_empty()
-        {
-            insert_font_front(defs, family, font_key, bytes);
+        match std::fs::read(sys_path) {
+            Ok(bytes) if !bytes.is_empty() => {
+                insert_font_front(defs, family, font_key, bytes);
+                None
+            }
+            Ok(_) => Some(format!(
+                "La fuente de sistema {slot_label} '{}' está vacía.",
+                sys_path
+            )),
+            Err(err) => Some(format!(
+                "No se pudo cargar la fuente de sistema {slot_label} '{sys_path}': {err}. \
+                 Instálala o elige otra tipografía."
+            )),
         }
-        None
     } else {
         None
     }
@@ -779,6 +787,22 @@ mod tests {
         });
         assert!(!output.shapes.is_empty());
         output.drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn apply_font_slot_warns_when_system_font_is_missing() {
+        let mut defs = egui::FontDefinitions::default();
+        let warn = apply_font_slot(
+            &mut defs,
+            egui::FontFamily::Proportional,
+            "corvus-ui-test",
+            Some("/nonexistent/corvus/Lato-Medium.ttf"),
+            false,
+            "",
+            "UI",
+        );
+        let warn = warn.expect("una fuente de sistema ausente debe avisar");
+        assert!(warn.contains("No se pudo cargar"), "aviso: {warn}");
     }
 
     #[test]

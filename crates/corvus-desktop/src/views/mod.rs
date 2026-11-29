@@ -75,6 +75,9 @@ fn handle_global_shortcuts(
     state: &mut DesktopState,
     commands: &mut Vec<DesktopCommand>,
 ) {
+    // Ctrl+S debe funcionar con el foco en el editor, pero el resto de atajos no pueden
+    // dispararse mientras el usuario escribe: Ctrl+W cerraba la pestaña y perdía el buffer.
+    let typing = ui.ctx().egui_wants_keyboard_input();
     let (ctrl_t, ctrl_n, ctrl_s, ctrl_w, ctrl_b) = ui.ctx().input(|i| {
         let cmd = i.modifiers.command || i.modifiers.ctrl;
         (
@@ -86,16 +89,16 @@ fn handle_global_shortcuts(
         )
     });
 
-    if ctrl_t {
+    if ctrl_t && !typing {
         let _ = state.new_chat_tab();
     }
-    if ctrl_n {
+    if ctrl_n && !typing {
         let _ = state.new_editor_tab();
     }
-    if ctrl_b {
+    if ctrl_b && !typing {
         state.settings.show_sidebar = !state.settings.show_sidebar;
     }
-    if ctrl_w {
+    if ctrl_w && !typing {
         let active_id = state.active_tab_id;
         if state.tabs.iter().any(|t| t.id == active_id && t.closable) {
             state.close_tab(active_id);
@@ -325,6 +328,7 @@ fn render_menu_bar(
                 state.settings.appearance.code_font_size =
                     (state.settings.appearance.code_font_size + 1.0).clamp(10.0, 22.0);
                 state.style_dirty = true;
+                let _ = save_settings_to(&state.config_path, &state.settings);
                 ui.close();
             }
             if ui.button("Reducir tamaño de fuente (-)").clicked() {
@@ -333,12 +337,14 @@ fn render_menu_bar(
                 state.settings.appearance.code_font_size =
                     (state.settings.appearance.code_font_size - 1.0).clamp(10.0, 22.0);
                 state.style_dirty = true;
+                let _ = save_settings_to(&state.config_path, &state.settings);
                 ui.close();
             }
             if ui.button("Restablecer tipografía").clicked() {
                 state.settings.appearance.ui_font_size = 14.5;
                 state.settings.appearance.code_font_size = 13.5;
                 state.style_dirty = true;
+                let _ = save_settings_to(&state.config_path, &state.settings);
                 ui.close();
             }
         });

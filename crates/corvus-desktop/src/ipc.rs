@@ -328,8 +328,27 @@ impl DesktopBridge {
     }
 }
 
+/// Tiempo máximo de espera para una petición IPC completa (conexión, escritura y respuesta).
+pub const IPC_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// Envía una petición [`IpcRequest`] a `corvusd` usando el protocolo JSON-lines sobre Unix socket.
 pub async fn send_ipc_request(socket_path: &Path, req: &IpcRequest) -> Result<IpcPayload> {
+    match tokio::time::timeout(
+        IPC_REQUEST_TIMEOUT,
+        send_ipc_request_inner(socket_path, req),
+    )
+    .await
+    {
+        Ok(result) => result,
+        Err(_) => Err(anyhow!(
+            "`corvusd` no respondió en {}s ({}). El daemon puede estar colgado; reinícialo desde la barra superior.",
+            IPC_REQUEST_TIMEOUT.as_secs(),
+            socket_path.display()
+        )),
+    }
+}
+
+async fn send_ipc_request_inner(socket_path: &Path, req: &IpcRequest) -> Result<IpcPayload> {
     debug!(socket = %socket_path.display(), "Enviando petición IPC a corvusd");
     let stream = match UnixStream::connect(socket_path).await {
         Ok(stream) => stream,
