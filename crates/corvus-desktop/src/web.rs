@@ -632,16 +632,26 @@ pub fn run_studio_desktop_app(mut cfg: StudioServerConfig) -> Result<()> {
             .context("El servidor interno Studio finalizó inesperadamente")??;
         let url = format!("http://127.0.0.1:{}/?token={token}", addr.port());
 
-        return crate::webview_gtk::run_native_webview_window(
+        let webview_result = crate::webview_gtk::run_native_webview_window(
             crate::webview_gtk::NativeWindowConfig {
                 title: "Corvus ADE — Entorno de Desarrollo Agéntico".to_string(),
-                url,
+                url: url.clone(),
                 width: 1440,
                 height: 900,
                 icon_svg: STUDIO_ICON_SVG,
                 icon_png: STUDIO_ICON_PNG_256,
             },
         );
+        if let Err(err) = webview_result {
+            tracing::warn!(
+                "No se pudo abrir la ventana nativa GTK/WebKit ({err:#}); usando el navegador del sistema"
+            );
+            try_open_app_window(&url);
+            loop {
+                std::thread::park();
+            }
+        }
+        return Ok(());
     }
 
     let rt = tokio::runtime::Builder::new_multi_thread()

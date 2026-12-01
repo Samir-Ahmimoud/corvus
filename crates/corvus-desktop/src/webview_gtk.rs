@@ -730,8 +730,90 @@ mod linux {
         has_display || has_wayland
     }
 
+    /// Comprueba si el esquema GSettings que GTK3 consulta al arrancar contiene la clave
+    /// `antialiasing`. En GNOME recientes esa clave se eliminó y GTK3 aborta con
+    /// `GLib-GIO-ERROR` (SIGABRT) al leerla, por lo que la ventana WebView nativa no es viable.
+    fn gtk_xsettings_schema_has_antialiasing() -> bool {
+        use std::ffi::{CString, c_char, c_int, c_void};
+
+        type FnSourceGetDefault = unsafe extern "C" fn() -> *mut c_void;
+        type FnSourceLookup =
+            unsafe extern "C" fn(*mut c_void, *const c_char, c_int) -> *mut c_void;
+        type FnSchemaHasKey = unsafe extern "C" fn(*mut c_void, *const c_char) -> c_int;
+        type FnSchemaUnref = unsafe extern "C" fn(*mut c_void);
+
+        let Ok(lib_name) = CString::new("libgio-2.0.so.0") else {
+            return true;
+        };
+        // SAFETY: `lib_name` es una cadena C terminada en NUL y válida.
+        let handle = unsafe { libc::dlopen(lib_name.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
+        if handle.is_null() {
+            return true;
+        }
+
+        // SAFETY: se resuelven símbolos de libgio, se comprueba cada puntero antes de usarlo y
+        // `schema` se libera con `g_settings_schema_unref` cuando está disponible.
+        unsafe {
+            let sym = |name: &std::ffi::CStr| libc::dlsym(handle, name.as_ptr());
+            let get_default_ptr = sym(c"g_settings_schema_source_get_default");
+            let lookup_ptr = sym(c"g_settings_schema_source_lookup");
+            let has_key_ptr = sym(c"g_settings_schema_has_key");
+            let unref_ptr = sym(c"g_settings_schema_unref");
+            if get_default_ptr.is_null() || lookup_ptr.is_null() || has_key_ptr.is_null() {
+                return true;
+            }
+            let get_default: FnSourceGetDefault = std::mem::transmute_copy(&get_default_ptr);
+            let lookup: FnSourceLookup = std::mem::transmute_copy(&lookup_ptr);
+            let has_key: FnSchemaHasKey = std::mem::transmute_copy(&has_key_ptr);
+            let unref: Option<FnSchemaUnref> = if unref_ptr.is_null() {
+                None
+            } else {
+                Some(std::mem::transmute_copy(&unref_ptr))
+            };
+
+            let source = get_default();
+            if source.is_null() {
+                return true;
+            }
+            let Ok(schema_id) = CString::new("org.gnome.settings-daemon.plugins.xsettings") else {
+                return true;
+            };
+            let Ok(key) = CString::new("antialiasing") else {
+                return true;
+            };
+            let schema = lookup(source, schema_id.as_ptr(), 1);
+            if schema.is_null() {
+                return true;
+            }
+            let present = has_key(schema, key.as_ptr()) != 0;
+            if let Some(unref) = unref {
+                unref(schema);
+            }
+            present
+        }
+    }
+
     pub fn is_native_webview_available() -> bool {
-        has_graphical_session() && WebKitApi::cached().is_ok()
+        if std::env::var("CORVUS_DISABLE_GTK_WEBVIEW").as_deref() == Ok("1") {
+            tracing::info!("WebView GTK desactivada por CORVUS_DISABLE_GTK_WEBVIEW=1");
+            return false;
+        }
+        if !has_graphical_session() {
+            return false;
+        }
+        if !gtk_xsettings_schema_has_antialiasing() {
+            tracing::warn!(
+                "Esquema GSettings sin la clave 'antialiasing'; se usará el navegador en lugar de GTK/WebKit"
+            );
+            return false;
+        }
+        WebKitApi::cached().is_ok()
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn xsettings_schema_probe_returns_bool_without_panicking() {
+        let _ = gtk_xsettings_schema_has_antialiasing();
     }
 
     #[cfg(test)]
